@@ -1,0 +1,146 @@
+from typing import Annotated, List
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from lks_idprovider import AuthContext
+from sqlalchemy.orm import Session
+
+from db.database import get_db
+from routers.controls.role_authorization import AppRole, require_min_role
+from schemas.memory_schemas import (
+    DefaultPromptSchema,
+    MemoryCreateSchema,
+    MemoryDetailSchema,
+    MemoryListItemSchema,
+    MemoryUpdateSchema,
+)
+from services.memory_errors import MemoryConflictError, MemoryPurgeIncompleteError
+from services.memory_service import MemoryService
+from tools.memory.settings import get_default_extraction_prompt
+from utils.error_handlers import ValidationError
+from utils.logger import get_logger
+from .auth_utils import get_current_user_oauth
+
+logger = get_logger(__name__)
+
+MEMORY_NOT_FOUND_ERROR = "Memory not found"
+_PURGE_INCOMPLETE_MSG = "Memory data removal is incomplete (agent links are already detached); retry the request shortly."
+
+memories_router = APIRouter()
+
+
+def _purge_incomplete(exc: MemoryPurgeIncompleteError) -> HTTPException:
+    logger.warning("memory purge incomplete failed_silos=%d", len(exc.failed_ids))
+    return HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, _PURGE_INCOMPLETE_MSG, headers={"Retry-After": "5"})
+
+
+@memories_router.get("/", summary="List memories", response_model=List[MemoryListItemSchema])
+def list_memories(
+    app_id: int,
+    auth_context: Annotated[AuthContext, Depends(get_current_user_oauth)],
+    db: Annotated[Session, Depends(get_db)],
+    role: Annotated[AppRole, Depends(require_min_role("viewer"))],
+):
+    """List the memories of an app."""
+    return MemoryService.list_memories(db, app_id)
+
+
+@memories_router.get("/default-prompt", summary="Default extraction prompt", response_model=DefaultPromptSchema)
+def get_default_prompt(
+    app_id: int,
+    auth_context: Annotated[AuthContext, Depends(get_current_user_oauth)],
+    role: Annotated[AppRole, Depends(require_min_role("viewer"))],
+):
+    """Default extraction prompt, to preload the create form."""
+    return DefaultPromptSchema(extraction_prompt=get_default_extraction_prompt())
+
+
+@memories_router.get("/{memory_id}", summary="Get memory details", response_model=MemoryDetailSchema)
+def get_memory(
+    app_id: int,
+    memory_id: int,
+    auth_context: Annotated[AuthContext, Depends(get_current_user_oauth)],
+    db: Annotated[Session, Depends(get_db)],
+    role: Annotated[AppRole, Depends(require_min_role("viewer"))],
+):
+    """Get one memory of the app, with the agents that use it."""
+    detail = MemoryService.get_memory_detail(db, app_id, memory_id)
+    if detail is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, MEMORY_NOT_FOUND_ERROR)
+    return detail
+
+
+@memories_router.post("/", summary="Create memory", response_model=MemoryDetailSchema,
+                      status_code=status.HTTP_201_CREATED)
+def create_memory(
+    app_id: int,
+    data: MemoryCreateSchema,
+    auth_context: Annotated[AuthContext, Depends(get_current_user_oauth)],
+    db: Annotated[Session, Depends(get_db)],
+    role: Annotated[AppRole, Depends(require_min_role("editor"))],
+):
+    """Create a memory."""
+    try:
+        return MemoryService.create_memory(db, app_id, data)
+    except ValidationError as e:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
+    except MemoryConflictError as e:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(e))
+
+
+@memories_router.put("/{memory_id}", summary="Update memory", response_model=MemoryDetailSchema)
+def update_memory(
+    app_id: int,
+    memory_id: int,
+    data: MemoryUpdateSchema,
+    auth_context: Annotated[AuthContext, Depends(get_current_user_oauth)],
+    db: Annotated[Session, Depends(get_db)],
+    role: Annotated[AppRole, Depends(require_min_role("editor"))],
+):
+    """Update a memory (scope, vector DB and embedding service are immutable)."""
+    try:
+        detail = MemoryService.update_memory(db, app_id, memory_id, data)
+    except ValidationError as e:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
+    except MemoryConflictError as e:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(e))
+    if detail is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, MEMORY_NOT_FOUND_ERROR)
+    return detail
+
+
+# Sync ``def``: the purge is blocking, so FastAPI runs these two in the thread pool (off the event loop).
+@memories_router.delete("/{memory_id}", summary="Delete memory")
+def delete_memory(
+    app_id: int,
+    memory_id: int,
+    auth_context: Annotated[AuthContext, Depends(get_current_user_oauth)],
+    db: Annotated[Session, Depends(get_db)],
+    role: Annotated[AppRole, Depends(require_min_role("administrator"))],
+):
+    """Delete a memory with everything stored in it (every user/key) and its agent links."""
+    try:
+        deleted = MemoryService.delete_memory(db, app_id, memory_id)
+    except MemoryPurgeIncompleteError as e:
+        raise _purge_incomplete(e)
+    if not deleted:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, MEMORY_NOT_FOUND_ERROR)
+    return {"message": "Memory deleted successfully"}
+
+
+@memories_router.post("/{memory_id}/reset", summary="Reset memory")
+def reset_memory(
+    app_id: int,
+    memory_id: int,
+    auth_context: Annotated[AuthContext, Depends(get_current_user_oauth)],
+    db: Annotated[Session, Depends(get_db)],
+    role: Annotated[AppRole, Depends(require_min_role("administrator"))],
+):
+    """Erase everything stored in a memory (all users/keys); the memory and its agent links stay."""
+    db.commit()  # same cached session as the role check: end its transaction, no idle-in-transaction during purge
+    try:
+        found = MemoryService.reset_memory(app_id, memory_id)
+    except MemoryPurgeIncompleteError as e:
+        raise _purge_incomplete(e)
+    if not found:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, MEMORY_NOT_FOUND_ERROR)
+    return {"message": "Memory reset successfully"}

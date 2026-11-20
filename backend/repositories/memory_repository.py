@@ -1,10 +1,11 @@
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from sqlalchemy import and_, column, delete, func, select, table, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from models.memory import AgentMemory, Memory
+from models.agent import Agent
+from models.memory import AgentMemory, Memory, MemoryPendingTurn
 from models.silo import Silo
 from repositories.internal_chat_repository import set_local_timeouts
 
@@ -152,6 +153,42 @@ class MemoryRepository:
         # Filter through Memory so ix_silo_memory_id is used (Silo.app_id is not indexed).
         return db.query(func.count(Silo.silo_id)).filter(
             Silo.memory_id.in_(select(Memory.memory_id).where(Memory.app_id == app_id))).scalar() or 0
+
+    @staticmethod
+    def count_silos_for_memory(db: Session, memory_id: int, app_id: int) -> int:
+        """Silo count of one memory (uses ix_silo_memory_id)."""
+        return db.query(func.count(Silo.silo_id)).filter(
+            Silo.memory_id == memory_id, Silo.app_id == app_id).scalar() or 0
+
+    @staticmethod
+    def delete_pending_turns_for_memory(db: Session, memory_id: int) -> None:
+        """Bulk-delete the buffered turns of a memory (no commit): no extraction can recreate its silos."""
+        db.query(MemoryPendingTurn).filter(MemoryPendingTurn.memory_id == memory_id).delete(
+            synchronize_session=False)
+
+    @staticmethod
+    def delete_bounded(db: Session, memory: Memory, lock_timeout_ms: int = 5000,
+                       statement_timeout_ms: int = 15000) -> None:
+        """Delete a memory row with bounded lock wait / statement time, then commit."""
+        set_local_timeouts(db, lock_timeout_ms, statement_timeout_ms)
+        db.delete(memory)
+        db.commit()
+
+    @staticmethod
+    def count_agents_by_memory(db: Session, app_id: int) -> Dict[int, int]:
+        """Number of agents linked to each memory of an app (one grouped query)."""
+        rows = db.query(AgentMemory.memory_id, func.count(AgentMemory.agent_id)).filter(
+            AgentMemory.memory_id.in_(select(Memory.memory_id).where(Memory.app_id == app_id)),
+            AgentMemory.agent_id.in_(select(Agent.agent_id).where(Agent.visible_clause()))
+        ).group_by(AgentMemory.memory_id).all()
+        return {memory_id: n for memory_id, n in rows}
+
+    @staticmethod
+    def list_agents_for_memory(db: Session, memory_id: int, app_id: int) -> List[Tuple[int, str]]:
+        """``(agent_id, name)`` of the app's agents linked to a memory (one join)."""
+        rows = db.query(Agent.agent_id, Agent.name).join(AgentMemory, AgentMemory.agent_id == Agent.agent_id).filter(
+            AgentMemory.memory_id == memory_id, Agent.app_id == app_id, Agent.visible_clause()).order_by(Agent.name, Agent.agent_id).all()
+        return [(agent_id, name) for agent_id, name in rows]
 
     @staticmethod
     def count_silos_by_memory(db: Session, app_id: int) -> Dict[int, int]:

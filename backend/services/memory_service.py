@@ -1,0 +1,278 @@
+"""Memory CRUD, reset and delete.
+
+Anything that purges vector collections (``delete_memory``, ``reset_memory``) can take minutes: purge work
+ALWAYS runs on its own ``SessionLocal`` (never the request session) and callers must run these methods off the
+event loop (sync ``def`` endpoint or ``asyncio.to_thread``). Role checks belong to the router.
+"""
+from typing import List, Optional
+
+from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
+from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
+from sqlalchemy.orm import Session
+
+from db.database import SessionLocal
+from models.memory import Memory
+from repositories.ai_service_repository import AIServiceRepository
+from repositories.embedding_service_repository import EmbeddingServiceRepository
+from repositories.memory_repository import MemoryRepository
+from schemas.memory_schemas import (
+    MemoryAgentRefSchema,
+    MemoryCreateSchema,
+    MemoryDetailSchema,
+    MemoryListItemSchema,
+    MemoryUpdateSchema,
+)
+from services.memory_errors import MemoryConflictError, MemoryPurgeIncompleteError
+from services.memory_silo_service import MemorySiloService
+from services.silo_service import SiloService
+from utils.error_handlers import ValidationError
+from utils.logger import get_logger
+from utils.service_lifecycle import (
+    SERVICE_KIND_AI,
+    SERVICE_KIND_EMBEDDING,
+    RetiredServiceAssignmentError,
+    ensure_assignable,
+)
+from utils.vector_db_immutability import assert_embedding_service_immutable, assert_vector_db_type_immutable
+
+logger = get_logger(__name__)
+
+_DUPLICATE_NAME_MSG = "A memory with this name already exists in this app"
+_NAME_CONSTRAINT = "uq_memory_app_lower_name"
+_RETRYABLE_SQLSTATES = ("55P03", "57014", "40P01")  # lock_timeout, statement_timeout, deadlock
+
+
+def _pg_code(exc: SQLAlchemyError) -> Optional[str]:
+    orig = getattr(exc, "orig", None)
+    return getattr(orig, "pgcode", None) or getattr(orig, "sqlstate", None)
+
+
+def _is_duplicate_name(exc: IntegrityError) -> bool:
+    diag = getattr(getattr(exc, "orig", None), "diag", None)
+    return getattr(diag, "constraint_name", None) == _NAME_CONSTRAINT
+
+
+class MemoryService:
+    """Business logic for Memory entities."""
+
+    # ---- helpers ----
+
+    @staticmethod
+    def _check_embedding_service(db: Session, app_id: int, service_id: int) -> None:
+        """App-owned or system embedding service that is not retired (create only: it is immutable)."""
+        service = EmbeddingServiceRepository.get_by_id(db, service_id)
+        SiloService.ensure_embedding_service_owned(service, app_id)
+        try:
+            ensure_assignable(service, None, "embedding_service_id", SERVICE_KIND_EMBEDDING)
+        except RetiredServiceAssignmentError as exc:
+            raise ValidationError(str(exc)) from exc
+
+    @staticmethod
+    def _check_ai_service(db: Session, app_id: int, service_id: int, current_id: Optional[int]) -> None:
+        """App-owned or system AI service; a retired one can only be kept, not newly selected."""
+        service = AIServiceRepository.get_by_id(db, service_id)
+        if service is None or service.app_id not in (None, app_id):
+            # Same message for missing and foreign services: no cross-tenant id probing.
+            raise ValidationError("ai_service_id does not exist or does not belong to this app")
+        try:
+            ensure_assignable(service, current_id, "ai_service_id", SERVICE_KIND_AI)
+        except RetiredServiceAssignmentError as exc:
+            raise ValidationError(str(exc)) from exc
+
+    @staticmethod
+    def _name_taken(db: Session, app_id: int, name: str, exclude_id: Optional[int] = None) -> bool:
+        existing = MemoryRepository.get_by_name_and_app_id(db, name, app_id)
+        return existing is not None and existing.memory_id != exclude_id
+
+    @staticmethod
+    def _detail(db: Session, memory: Memory) -> MemoryDetailSchema:
+        """Detail with explicit queries (never the lazy ``silos`` / ``agent_associations`` relationships)."""
+        silos = MemoryRepository.count_silos_for_memory(db, memory.memory_id, memory.app_id)
+        agents = [MemoryAgentRefSchema(agent_id=i, name=n)
+                  for i, n in MemoryRepository.list_agents_for_memory(db, memory.memory_id, memory.app_id)]
+        detail = MemoryDetailSchema.model_validate(memory)
+        detail.silo_count = silos
+        detail.agent_count = len(agents)
+        detail.agents = agents
+        return detail
+
+    # ---- reads ----
+
+    @staticmethod
+    def list_memories(db: Session, app_id: int) -> List[MemoryListItemSchema]:
+        """List an app's memories with silo/agent counts (two grouped queries, no N+1)."""
+        silos = MemoryRepository.count_silos_by_memory(db, app_id)
+        agents = MemoryRepository.count_agents_by_memory(db, app_id)
+        items = []
+        for memory in MemoryRepository.get_all_by_app_id(db, app_id):
+            item = MemoryListItemSchema.model_validate(memory)
+            item.silo_count = silos.get(memory.memory_id, 0)
+            item.agent_count = agents.get(memory.memory_id, 0)
+            items.append(item)
+        return items
+
+    @staticmethod
+    def get_memory_detail(db: Session, app_id: int, memory_id: int) -> Optional[MemoryDetailSchema]:
+        """Memory detail with its agents (None when missing or in another app)."""
+        memory = MemoryRepository.get_by_id_and_app_id(db, memory_id, app_id)
+        return None if memory is None else MemoryService._detail(db, memory)
+
+    # ---- writes ----
+
+    @staticmethod
+    def create_memory(db: Session, app_id: int, data: MemoryCreateSchema) -> MemoryDetailSchema:
+        """Create a memory.
+
+        Raises:
+            ValidationError: embedding/AI service missing, foreign, or retired (not selectable).
+            MemoryConflictError: name already used in the app (case-insensitive).
+        """
+        MemoryService._check_embedding_service(db, app_id, data.embedding_service_id)
+        if data.ai_service_id is not None:
+            MemoryService._check_ai_service(db, app_id, data.ai_service_id, None)
+        if MemoryService._name_taken(db, app_id, data.name):
+            raise MemoryConflictError(_DUPLICATE_NAME_MSG)
+        memory = Memory(app_id=app_id, **data.model_dump())
+        try:
+            MemoryRepository.create(db, memory)
+        except IntegrityError as exc:  # lost a race against uq_memory_app_lower_name
+            db.rollback()
+            if not _is_duplicate_name(exc):
+                raise
+            raise MemoryConflictError(_DUPLICATE_NAME_MSG) from exc
+        return MemoryService._detail(db, memory)
+
+    @staticmethod
+    def update_memory(db: Session, app_id: int, memory_id: int,
+                      data: MemoryUpdateSchema) -> Optional[MemoryDetailSchema]:
+        """Update a memory; nothing changes when validation fails.
+
+        Returns:
+            The updated memory, or None if it does not exist in the app.
+
+        Raises:
+            ValidationError: scope / vector_db_type / embedding_service_id differ from the current value,
+                or the AI service is missing, foreign or newly selected while retired.
+            MemoryConflictError: name already used.
+        """
+        memory = MemoryRepository.get_by_id_and_app_id(db, memory_id, app_id)
+        if memory is None:
+            return None
+        changes = data.model_dump(exclude_unset=True)
+
+        # Immutable whether or not silos exist (AD-11); sending the same value is accepted.
+        assert_vector_db_type_immutable(memory.vector_db_type, changes.get('vector_db_type'), "memory")
+        assert_embedding_service_immutable(memory.embedding_service_id, changes.get('embedding_service_id'), "memory")
+        if changes.get('scope') is not None and changes['scope'] != memory.scope:
+            raise ValidationError(
+                "scope cannot be changed after a memory has been created. "
+                "Delete and recreate the memory to use a different scope.")
+        for field in ('scope', 'vector_db_type', 'embedding_service_id'):
+            changes.pop(field, None)
+
+        if changes.get('ai_service_id') is not None:
+            MemoryService._check_ai_service(db, app_id, changes['ai_service_id'], memory.ai_service_id)
+        if changes.get('name') is not None and MemoryService._name_taken(db, app_id, changes['name'], memory_id):
+            raise MemoryConflictError(_DUPLICATE_NAME_MSG)
+
+        # NOT NULL columns ignore explicit nulls; description and ai_service_id may be cleared.
+        for field, value in changes.items():
+            if value is not None or field in ('description', 'ai_service_id'):
+                setattr(memory, field, value)
+        try:
+            MemoryRepository.update(db, memory)
+            return MemoryService._detail(db, memory)
+        except IntegrityError as exc:
+            db.rollback()
+            if not _is_duplicate_name(exc):
+                raise
+            raise MemoryConflictError(_DUPLICATE_NAME_MSG) from exc
+        except (StaleDataError, ObjectDeletedError):  # deleted by a concurrent request
+            db.rollback()
+            return None
+
+    # ---- erasure ----
+
+    @staticmethod
+    def _purge_in_own_session(memory_id: int, app_id: int, reset_only: bool = False) -> bool:
+        """Purge (or only empty, when ``reset_only``) a memory's silos on a dedicated session.
+
+        Returns:
+            False if the memory does not exist in the app.
+
+        Raises:
+            MemoryPurgeIncompleteError: at least one silo could not be removed (retryable).
+        """
+        purge_db = SessionLocal()
+        try:
+            memory = MemoryRepository.get_by_id_and_app_id(purge_db, memory_id, app_id)
+            if memory is None:
+                return False
+            if reset_only:
+                result = MemorySiloService.reset_memory(purge_db, memory)
+            else:
+                result = MemorySiloService.delete_memory_silos(purge_db, memory)
+        except SQLAlchemyError as exc:
+            purge_db.rollback()
+            logger.error("memory purge db error memory_id=%s error=%s", memory_id, type(exc).__name__)
+            raise MemoryPurgeIncompleteError([]) from exc
+        finally:
+            purge_db.close()
+        if not result.complete:
+            raise MemoryPurgeIncompleteError(result.failed_ids)
+        return True
+
+    @staticmethod
+    def reset_memory(app_id: int, memory_id: int) -> bool:
+        """Empty every silo of a memory (all users/keys); the memory and its agent links stay.
+
+        Pending turns are untouched (processed turns no longer exist). Blocking: run off the event loop.
+
+        Returns:
+            False if the memory does not exist in the app.
+
+        Raises:
+            MemoryPurgeIncompleteError: purge incomplete (retryable).
+        """
+        return MemoryService._purge_in_own_session(memory_id, app_id, reset_only=True)
+
+    @staticmethod
+    def delete_memory(db: Session, app_id: int, memory_id: int) -> bool:
+        """Delete a memory: unlink agents, purge silos/collections (own session), then delete the row.
+
+        Agent links go first (committed) so no new turn can resolve the memory while purging. If the purge is
+        incomplete the memory row is kept, its agent links are ALREADY detached and its pending turns dropped, and
+        the delete must be retried.
+        Blocking: run off the event loop.
+
+        Returns:
+            False if the memory does not exist in the app.
+
+        Raises:
+            MemoryPurgeIncompleteError: purge incomplete, or a writer recreated a silo meanwhile (retryable).
+        """
+        memory = MemoryRepository.get_by_id_and_app_id(db, memory_id, app_id)
+        if memory is None:
+            return False
+        MemoryRepository.delete_agent_associations_for_memory(db, memory_id)
+        MemoryRepository.delete_pending_turns_for_memory(db, memory_id)
+        db.commit()  # also leaves the request session without pending work
+
+        MemoryService._purge_in_own_session(memory_id, app_id)
+
+        try:
+            db.expire_all()
+            memory = MemoryRepository.get_by_id_and_app_id(db, memory_id, app_id)
+            if memory is not None:
+                MemoryRepository.delete_bounded(db, memory)
+        except OperationalError as exc:
+            db.rollback()
+            if _pg_code(exc) not in _RETRYABLE_SQLSTATES:
+                raise
+            logger.warning("memory delete timed out memory_id=%s code=%s", memory_id, _pg_code(exc))
+            raise MemoryPurgeIncompleteError([]) from exc
+        except IntegrityError as exc:  # a silo was created after the purge's last re-list (FK NO ACTION)
+            db.rollback()
+            logger.error("memory delete blocked by late silo memory_id=%s", memory_id)
+            raise MemoryPurgeIncompleteError([]) from exc
+        return True

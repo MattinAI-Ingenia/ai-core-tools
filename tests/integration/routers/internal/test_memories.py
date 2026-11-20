@@ -1,0 +1,229 @@
+"""Integration tests for /internal/apps/{app_id}/memories (step_004)."""
+import pytest
+from sqlalchemy.orm import Session
+
+from models.conversation import Conversation
+from models.memory import Memory, MemoryPendingTurn
+from models.silo import Silo, SiloType
+from services.memory_silo_service import MemorySiloService, PurgeResult
+from tests.factories import (
+    AgentMemoryFactory,
+    AIServiceFactory,
+    EmbeddingServiceFactory,
+    MemoryFactory,
+    configure_factories,
+)
+from tests.integration.routers.internal._eos_helpers import make_app, past
+from tools.memory.settings import get_default_extraction_prompt
+
+
+def url(app_id, tail=""):
+    return f"/internal/apps/{app_id}/memories{tail}"
+
+
+@pytest.fixture
+def emb(db, fake_app):
+    configure_factories(db)
+    return EmbeddingServiceFactory(app=fake_app)
+
+
+def payload(emb, **kw):
+    base = dict(name="Prefs", scope="user", embedding_service_id=emb.service_id, extraction_prompt="Extract facts.")
+    base.update(kw)
+    return base
+
+
+@pytest.fixture
+def own_session(db, monkeypatch):
+    """The purge session sees the uncommitted test data: same connection, savepoint mode."""
+    import services.memory_service as svc
+    monkeypatch.setattr(svc, "SessionLocal",
+                        lambda: Session(bind=db.get_bind(), join_transaction_mode="create_savepoint"))
+
+
+def test_default_prompt_and_empty_prompt_422(client, fake_app, owner_headers, emb):
+    r = client.get(url(fake_app.app_id, "/default-prompt"), headers=owner_headers)
+    assert r.status_code == 200 and r.json()["extraction_prompt"] == get_default_extraction_prompt()
+    for bad in ("", "   "):
+        r = client.post(url(fake_app.app_id, "/"), json=payload(emb, extraction_prompt=bad), headers=owner_headers)
+        assert r.status_code == 422
+
+
+def test_create_get_list_update(client, db, fake_app, owner_headers, emb):
+    r = client.post(url(fake_app.app_id, "/"), json=payload(emb), headers=owner_headers)
+    assert r.status_code == 201, r.text
+    body = r.json()
+    mid = body["memory_id"]
+    assert body["recall_k"] == 5 and body["ai_service_id"] is None and body["agents"] == []
+    configure_factories(db)
+    AgentMemoryFactory(memory=db.get(Memory, mid), agent__app=fake_app)
+    ai = AIServiceFactory(app=fake_app)
+    db.flush()
+
+    listed = client.get(url(fake_app.app_id, "/"), headers=owner_headers).json()
+    assert [(m["memory_id"], m["silo_count"], m["agent_count"]) for m in listed] == [(mid, 0, 1)]
+    detail = client.get(url(fake_app.app_id, f"/{mid}"), headers=owner_headers).json()
+    assert len(detail["agents"]) == 1 and detail["extraction_prompt"] == "Extract facts."
+
+    r = client.put(url(fake_app.app_id, f"/{mid}"), headers=owner_headers,
+                   json={"recall_k": 9, "ai_service_id": ai.service_id, "scope": "user"})
+    assert r.status_code == 200 and r.json()["recall_k"] == 9 and r.json()["ai_service_id"] == ai.service_id
+    r = client.put(url(fake_app.app_id, f"/{mid}"), headers=owner_headers, json={"ai_service_id": None})
+    assert r.json()["ai_service_id"] is None and r.json()["recall_k"] == 9
+
+
+def test_duplicate_name_case_insensitive_and_other_app(client, db, fake_app, owner_headers, emb):
+    a = url(fake_app.app_id, "/")
+    assert client.post(a, json=payload(emb, name="Prefs"), headers=owner_headers).status_code == 201
+    assert client.post(a, json=payload(emb, name="PREFS"), headers=owner_headers).status_code == 409
+    # same name in another App is fine
+    from models.app_collaborator import AppCollaborator, CollaborationRole, CollaborationStatus
+    other = make_app(db)
+    db.add(AppCollaborator(app_id=other.app_id, user_id=fake_app.owner_id, role=CollaborationRole.OWNER,
+                           status=CollaborationStatus.ACCEPTED))
+    other_emb = EmbeddingServiceFactory(app=other)
+    db.flush()
+    r = client.post(url(other.app_id, "/"), json=payload(other_emb, name="Prefs"), headers=owner_headers)
+    assert r.status_code == 201, r.text
+
+
+def test_roles(client, db, fake_app, emb, own_session, app_viewer_headers, app_editor_headers, app_admin_headers):
+    memory = MemoryFactory(app=fake_app, embedding_service=emb)
+    db.flush()
+    mid, a = memory.memory_id, fake_app.app_id
+    assert client.get(url(a, "/"), headers=app_viewer_headers).status_code == 200
+    assert client.get(url(a, f"/{mid}"), headers=app_viewer_headers).status_code == 200
+    assert client.get(url(a, "/default-prompt"), headers=app_viewer_headers).status_code == 200
+    assert client.post(url(a, "/"), json=payload(emb), headers=app_viewer_headers).status_code == 403
+    assert client.put(url(a, f"/{mid}"), json={"recall_k": 3}, headers=app_viewer_headers).status_code == 403
+    assert client.post(url(a, "/"), json=payload(emb, name="E"), headers=app_editor_headers).status_code == 201
+    assert client.delete(url(a, f"/{mid}"), headers=app_editor_headers).status_code == 403
+    assert client.post(url(a, f"/{mid}/reset"), headers=app_editor_headers).status_code == 403
+    assert client.post(url(a, f"/{mid}/reset"), headers=app_admin_headers).status_code == 200
+    assert client.delete(url(a, f"/{mid}"), headers=app_admin_headers).status_code == 200
+
+
+def test_other_app_memory_is_404(client, db, fake_app, owner_headers, own_session):
+    other = make_app(db)
+    foreign = MemoryFactory(app=other)
+    db.flush()
+    mid, a = foreign.memory_id, fake_app.app_id
+    assert client.get(url(a, f"/{mid}"), headers=owner_headers).status_code == 404
+    assert client.put(url(a, f"/{mid}"), json={"recall_k": 3}, headers=owner_headers).status_code == 404
+    assert client.delete(url(a, f"/{mid}"), headers=owner_headers).status_code == 404
+    assert client.post(url(a, f"/{mid}/reset"), headers=owner_headers).status_code == 404
+    assert db.get(Memory, mid) is not None
+
+
+def test_immutable_fields(client, db, fake_app, owner_headers, emb):
+    memory = MemoryFactory(app=fake_app, embedding_service=emb, scope="user")
+    other_emb = EmbeddingServiceFactory(app=fake_app)
+    db.flush()
+    u = url(fake_app.app_id, f"/{memory.memory_id}")
+    for change in ({"scope": "open"}, {"vector_db_type": "QDRANT"}, {"embedding_service_id": other_emb.service_id}):
+        assert client.put(u, json=change, headers=owner_headers).status_code == 400
+    r = client.put(u, json={"scope": "user", "vector_db_type": "PGVECTOR",
+                            "embedding_service_id": emb.service_id, "name": "Renamed"}, headers=owner_headers)
+    assert r.status_code == 200 and r.json()["name"] == "Renamed"
+
+
+def test_service_ownership_and_retired(client, db, fake_app, owner_headers, emb):
+    other = make_app(db)
+    foreign_ai = AIServiceFactory(app=other)
+    retired_ai = AIServiceFactory(app=fake_app, end_of_service_at=past())
+    retired_emb = EmbeddingServiceFactory(app=fake_app, end_of_service_at=past())
+    foreign_emb = EmbeddingServiceFactory(app=other)
+    db.flush()
+    a = url(fake_app.app_id, "/")
+    for bad in (payload(emb, ai_service_id=foreign_ai.service_id), payload(emb, ai_service_id=retired_ai.service_id),
+                payload(retired_emb), payload(foreign_emb)):
+        assert client.post(a, json=bad, headers=owner_headers).status_code == 400
+    memory = MemoryFactory(app=fake_app, embedding_service=emb)
+    db.flush()
+    u = url(fake_app.app_id, f"/{memory.memory_id}")
+    assert client.put(u, json={"ai_service_id": retired_ai.service_id}, headers=owner_headers).status_code == 400
+    # a retired service that is already selected can be kept
+    memory.ai_service_id = retired_ai.service_id
+    db.flush()
+    r = client.put(u, json={"ai_service_id": retired_ai.service_id, "recall_k": 2}, headers=owner_headers)
+    assert r.status_code == 200
+
+
+def _memory_with_silo(db, app, emb):
+    memory = MemoryFactory(app=app, embedding_service=emb)
+    db.flush()
+    silo = Silo(name="s", app_id=app.app_id, silo_type=SiloType.MEMORY.value, memory_id=memory.memory_id,
+                external_id="a" * 64, embedding_service_id=emb.service_id)
+    db.add(silo)
+    db.flush()
+    return memory, silo
+
+
+def test_delete_purges_silos_then_404(client, db, fake_app, owner_headers, emb, own_session):
+    memory, silo = _memory_with_silo(db, fake_app, emb)
+    AgentMemoryFactory(memory=memory, agent__app=fake_app)
+    db.flush()
+    mid, sid = memory.memory_id, silo.silo_id
+    u = url(fake_app.app_id, f"/{mid}")
+    assert client.delete(u, headers=owner_headers).status_code == 200
+    db.expire_all()
+    assert db.get(Memory, mid) is None and db.get(Silo, sid) is None
+    assert client.delete(u, headers=owner_headers).status_code == 404
+
+
+def test_delete_incomplete_purge_503_then_retry(client, db, fake_app, owner_headers, emb, own_session, monkeypatch):
+    memory, silo = _memory_with_silo(db, fake_app, emb)
+    AgentMemoryFactory(memory=memory, agent__app=fake_app)
+    db.flush()
+    mid, sid = memory.memory_id, silo.silo_id
+    real = MemorySiloService.delete_memory_silos
+    monkeypatch.setattr(MemorySiloService, "delete_memory_silos", lambda d, m: PurgeResult(failed_ids=[sid]))
+    r = client.delete(url(fake_app.app_id, f"/{mid}"), headers=owner_headers)
+    assert r.status_code == 503 and r.headers["Retry-After"] == "5"
+    assert db.get(Memory, mid) is not None
+    assert client.get(url(fake_app.app_id, f"/{mid}"), headers=owner_headers).json()["agent_count"] == 0
+    monkeypatch.setattr(MemorySiloService, "delete_memory_silos", real)
+    assert client.delete(url(fake_app.app_id, f"/{mid}"), headers=owner_headers).status_code == 200
+    db.expire_all()
+    assert db.get(Memory, mid) is None and db.get(Silo, sid) is None
+
+
+def test_delete_late_silo_integrity_error_is_503(client, db, fake_app, owner_headers, emb, own_session, monkeypatch):
+    memory, _silo = _memory_with_silo(db, fake_app, emb)
+    # purge "completes" but a silo row is still there: the Memory DELETE hits the NO ACTION FK
+    monkeypatch.setattr(MemorySiloService, "delete_memory_silos", lambda d, m: PurgeResult())
+    r = client.delete(url(fake_app.app_id, f"/{memory.memory_id}"), headers=owner_headers)
+    assert r.status_code == 503 and r.headers["Retry-After"] == "5"
+
+
+def test_reset_keeps_memory_and_associations(client, db, fake_app, owner_headers, emb, own_session):
+    memory, _silo = _memory_with_silo(db, fake_app, emb)
+    AgentMemoryFactory(memory=memory, agent__app=fake_app)
+    db.flush()
+    mid = memory.memory_id
+    r = client.post(url(fake_app.app_id, f"/{mid}/reset"), headers=owner_headers)
+    assert r.status_code == 200, r.text
+    detail = client.get(url(fake_app.app_id, f"/{mid}"), headers=owner_headers).json()
+    assert detail["agent_count"] == 1
+
+
+def test_create_lost_name_race_is_409_and_session_usable(client, db, fake_app, owner_headers, emb, monkeypatch):
+    from services.memory_service import MemoryService
+    a = url(fake_app.app_id, "/")
+    assert client.post(a, json=payload(emb, name="Race"), headers=owner_headers).status_code == 201
+    monkeypatch.setattr(MemoryService, "_name_taken", staticmethod(lambda *args, **kw: False))
+    assert client.post(a, json=payload(emb, name="RACE"), headers=owner_headers).status_code == 409
+    assert client.get(a, headers=owner_headers).status_code == 200
+
+
+def test_delete_removes_pending_turns(client, db, fake_app, owner_headers, emb, own_session):
+    link = AgentMemoryFactory(memory=MemoryFactory(app=fake_app, embedding_service=emb), agent__app=fake_app)
+    db.flush()
+    conv = Conversation(agent_id=link.agent_id, session_id="pending-turn-test")
+    db.add(conv)
+    db.flush()
+    mid = link.memory_id
+    db.add(MemoryPendingTurn(conversation_id=conv.conversation_id, memory_id=mid, user_text="hi"))
+    db.flush()
+    assert client.delete(url(fake_app.app_id, f"/{mid}"), headers=owner_headers).status_code == 200
+    assert db.query(MemoryPendingTurn).filter(MemoryPendingTurn.memory_id == mid).count() == 0
