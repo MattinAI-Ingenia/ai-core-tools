@@ -4,7 +4,7 @@ from typing import Optional
 from datetime import datetime
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
-from models.silo import Silo
+from models.silo import Silo, SiloType
 from models.embedding_service import EmbeddingService
 from models.output_parser import OutputParser
 from schemas.export_schemas import SiloExportFileSchema
@@ -22,6 +22,13 @@ import logging
 from utils.service_lifecycle import SERVICE_KIND_EMBEDDING, RetiredServiceAssignmentError, ensure_assignable
 
 logger = logging.getLogger(__name__)
+
+
+def _importable_type(silo_type: Optional[str]) -> Optional[str]:
+    """MEMORY is reserved for agent-memory silos: an imported silo of that type becomes CUSTOM."""
+    if SiloType.is_reserved(silo_type):
+        return SiloType.CUSTOM.value
+    return silo_type
 
 
 class SiloImportService:
@@ -367,7 +374,7 @@ class SiloImportService:
                         counter += 1
             elif conflict_mode == ConflictMode.OVERRIDE:
                 # Update existing silo (CRITICAL: preserve vectors!)
-                existing_silo.silo_type = export_data.silo.type
+                existing_silo.silo_type = _importable_type(export_data.silo.type)
                 existing_silo.vector_db_type = export_data.silo.vector_db_type
                 existing_silo.embedding_service_id = embedding_service_id
                 existing_silo.metadata_definition_id = metadata_definition_id
@@ -399,7 +406,7 @@ class SiloImportService:
         new_silo = Silo(
             app_id=app_id,
             name=final_name,
-            silo_type=export_data.silo.type,  # Map type -> silo_type
+            silo_type=_importable_type(export_data.silo.type),  # Map type -> silo_type
             vector_db_type=export_data.silo.vector_db_type,
             embedding_service_id=embedding_service_id,
             metadata_definition_id=metadata_definition_id,

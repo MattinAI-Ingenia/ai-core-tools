@@ -3,6 +3,7 @@ from sqlalchemy.orm import relationship
 from db.database import Base
 from enum import Enum
 from datetime import datetime
+from typing import Optional
 
 class SiloType(Enum):
     CUSTOM = "CUSTOM"
@@ -10,6 +11,11 @@ class SiloType(Enum):
     DOMAIN = "DOMAIN"
     SHAREPOINT = "SHAREPOINT"
     MEMORY = "MEMORY"
+
+    @staticmethod
+    def is_reserved(value: Optional[str]) -> bool:
+        """Whether ``value`` is the reserved MEMORY type (only the memory code may set it)."""
+        return value is not None and value.strip().upper() == SiloType.MEMORY.value
     
 class Silo(Base):
     __tablename__ = 'Silo'

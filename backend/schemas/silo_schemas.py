@@ -1,6 +1,7 @@
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from typing import Optional, List, Dict, Any
 from datetime import datetime
+from models.silo import SiloType
 from schemas.embedding_service_schemas import EmbeddingServiceOptionSchema
 from schemas.service_lifecycle_schemas import ServiceLifecycleWarningSchema
 
@@ -49,6 +50,13 @@ class SiloDetailSchema(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+def _reject_reserved_type(v: Optional[str]) -> Optional[str]:
+    """MEMORY is reserved for agent-memory silos (hidden, created only by the memory code)."""
+    if SiloType.is_reserved(v):
+        raise ValueError("Silo type MEMORY is reserved")
+    return v
+
+
 class CreateSiloSchema(BaseModel):
     """Schema for creating a new silo (vector_db_type is settable on creation only)"""
     name: str
@@ -61,6 +69,11 @@ class CreateSiloSchema(BaseModel):
     transcription_service_id: Optional[int] = None
     video_ai_service_id: Optional[int] = None
 
+    @field_validator("type")
+    @classmethod
+    def reject_reserved_type(cls, v: Optional[str]) -> Optional[str]:
+        return _reject_reserved_type(v)
+
 
 class UpdateSiloSchema(BaseModel):
     """Schema for updating an existing silo (vector_db_type and embedding_service_id are immutable after creation)"""
@@ -71,6 +84,11 @@ class UpdateSiloSchema(BaseModel):
     # Optional media services; omitted fields keep their value, null clears them
     transcription_service_id: Optional[int] = None
     video_ai_service_id: Optional[int] = None
+
+    @field_validator("type")
+    @classmethod
+    def reject_reserved_type(cls, v: Optional[str]) -> Optional[str]:
+        return _reject_reserved_type(v)
 
 
 # Kept for backward compatibility with the public API router

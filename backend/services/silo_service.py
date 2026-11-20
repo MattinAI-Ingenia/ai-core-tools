@@ -435,7 +435,7 @@ class SiloService:
     
     @staticmethod
     def is_temp_silo(silo_id: int, db: Session) -> bool:
-        """Whether ``silo_id`` is the hidden temp silo of a playground / Chat conversation (never user-addressable)."""
+        """Whether ``silo_id`` is a hidden silo (conversation temp or agent-memory silo; never user-addressable)."""
         return SiloRepository.is_temp_silo(silo_id, db)
 
     @staticmethod

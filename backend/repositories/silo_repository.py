@@ -1,5 +1,5 @@
 from typing import Optional, List
-from sqlalchemy import exists, select
+from sqlalchemy import and_, exists, not_, select
 from sqlalchemy.orm import Session
 from models.repository import PLAYGROUND_MEDIA_REPO_TYPE, Repository
 from models.silo import Silo
@@ -24,24 +24,24 @@ class SiloRepository:
     
     @staticmethod
     def visible_clause():
-        """SQL clause: the silo is NOT the hidden temp silo of a playground / Chat conversation.
+        """SQL clause: the silo is NOT hidden (hidden = conversation temp silo or agent-memory silo).
 
         Temp silos (the silo of a ``Repository`` of type ``playground_media``) belong to ONE conversation of ONE user
         and are reachable only through ``PlaygroundMediaService``. Every App-scoped listing / lookup that a user, an
         API key or an agent form can reach must add this clause; internal paths (media service, cleanup, App delete
         cascade, lifecycle counts) deliberately do not.
+        Memory silos (``memory_id`` set) are reachable only through the memory services/repository.
         """
-        return ~exists().where(
-            Repository.silo_id == Silo.silo_id, Repository.type == PLAYGROUND_MEDIA_REPO_TYPE
+        return and_(
+            Silo.memory_id.is_(None),
+            ~exists().where(Repository.silo_id == Silo.silo_id, Repository.type == PLAYGROUND_MEDIA_REPO_TYPE),
         )
 
     @staticmethod
     def is_temp_silo(silo_id: int, db: Session) -> bool:
-        """Whether ``silo_id`` is the hidden temp silo of a playground / Chat conversation."""
+        """Whether ``silo_id`` is a hidden silo: a conversation temp silo or an agent-memory silo."""
         return db.execute(
-            select(
-                exists().where(Repository.silo_id == silo_id, Repository.type == PLAYGROUND_MEDIA_REPO_TYPE)
-            )
+            select(exists().where(Silo.silo_id == silo_id, not_(SiloRepository.visible_clause())))
         ).scalar_one()
 
     @staticmethod
