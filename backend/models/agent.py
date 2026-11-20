@@ -90,6 +90,8 @@ class Agent(Base):
                         nullable=True)
 
     has_memory = Column(Boolean)
+    # Switch for the shared long-term Memory entities (not the conversation memory above)
+    memory_enabled = Column(Boolean, nullable=False, default=True, server_default=text('true'))
     enable_code_interpreter = Column(Boolean, default=False, nullable=False, server_default='false')
     skill_router_enabled = Column(Boolean, nullable=False, server_default=text('false'), default=False)
     server_tools = Column(JSON, default=list, nullable=False, server_default='[]')
@@ -228,6 +230,13 @@ class Agent(Base):
                                           order_by=AgentMiddleware.order,
                                           cascade='all, delete-orphan',
                                           passive_deletes=True)
+
+    # Long-term memories (M:N, with a per-association tool description)
+    memory_associations = relationship('AgentMemory',
+                                       primaryjoin='Agent.agent_id == AgentMemory.agent_id',
+                                       back_populates='agent',
+                                       cascade='all, delete-orphan',
+                                       passive_deletes=True)
 
     # Marketplace profile (1:1)
     marketplace_profile = relationship(

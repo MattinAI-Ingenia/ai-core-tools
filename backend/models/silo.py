@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, Boolean, ForeignKey, DateTime
+from sqlalchemy import Column, Integer, String, Text, Boolean, ForeignKey, DateTime, CheckConstraint, Index, text
 from sqlalchemy.orm import relationship
 from db.database import Base
 from enum import Enum
@@ -9,6 +9,7 @@ class SiloType(Enum):
     REPO = "REPO"
     DOMAIN = "DOMAIN"
     SHAREPOINT = "SHAREPOINT"
+    MEMORY = "MEMORY"
     
 class Silo(Base):
     __tablename__ = 'Silo'
@@ -38,3 +39,34 @@ class Silo(Base):
     agents = relationship('Agent', lazy=True)
     repository = relationship('Repository', back_populates='silo')
     domain = relationship('Domain', back_populates='silo') 
+
+    # Memory materialisation (silo_type MEMORY). user_id keeps default NO ACTION on purpose (D-6):
+    # erasure is explicit in UserService.delete_user, never turning a private silo into an open one.
+    memory_id = Column(Integer, ForeignKey('Memory.memory_id'), nullable=True)
+    user_id = Column(Integer, ForeignKey('User.user_id'), nullable=True)
+    external_id = Column(String(64), nullable=True)  # sha256 hex
+    memory = relationship('Memory', back_populates='silos')
+
+    __table_args__ = (
+        CheckConstraint('NOT (user_id IS NOT NULL AND external_id IS NOT NULL)',
+                        name='ck_silo_memory_user_not_both_external'),
+        CheckConstraint("(COALESCE(silo_type, '') = 'MEMORY') = (memory_id IS NOT NULL)",
+                        name='ck_silo_memory_type_consistency'),
+        CheckConstraint('memory_id IS NOT NULL OR (user_id IS NULL AND external_id IS NULL)',
+                        name='ck_silo_memory_keys_require_memory'),
+        Index('uq_silo_memory_user', 'memory_id', 'user_id', unique=True,
+              postgresql_where=text('user_id IS NOT NULL'),
+              sqlite_where=text('user_id IS NOT NULL')),
+        Index('uq_silo_memory_external', 'memory_id', 'external_id', unique=True,
+              postgresql_where=text('external_id IS NOT NULL'),
+              sqlite_where=text('external_id IS NOT NULL')),
+        Index('uq_silo_memory_open', 'memory_id', unique=True,
+              postgresql_where=text('memory_id IS NOT NULL AND user_id IS NULL AND external_id IS NULL'),
+              sqlite_where=text('memory_id IS NOT NULL AND user_id IS NULL AND external_id IS NULL')),
+        Index('ix_silo_memory_id', 'memory_id',
+              postgresql_where=text('memory_id IS NOT NULL'),
+              sqlite_where=text('memory_id IS NOT NULL')),
+        Index('ix_silo_user_id', 'user_id',
+              postgresql_where=text('user_id IS NOT NULL'),
+              sqlite_where=text('user_id IS NOT NULL')),
+    )

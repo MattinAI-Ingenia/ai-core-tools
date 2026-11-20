@@ -1,6 +1,6 @@
 import enum
 
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Index, Text, Enum, text
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Index, Text, Enum, Boolean, text
 from sqlalchemy.orm import backref, relationship
 from datetime import datetime
 from db.database import Base
@@ -36,6 +36,8 @@ class Conversation(Base):
     # Set for conversations owned by a scheduled task (user_id is then NULL).
     scheduled_task_id = Column(Integer, ForeignKey('scheduled_task.id', ondelete='CASCADE'), nullable=True)
     api_key_hash = Column(String(64), nullable=True)  # SHA-256 hash of the API key (utils.security.hash_api_key); user_id is null for API-key requests
+
+    memory_excluded = Column(Boolean, nullable=False, default=False, server_default=text('false'))
 
     source = Column(
         Enum(ConversationSource),

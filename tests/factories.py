@@ -27,6 +27,7 @@ from models.agent import Agent
 from models.api_key import APIKey
 from models.app_collaborator import AppCollaborator, CollaborationRole, CollaborationStatus
 from models.silo import Silo
+from models.memory import Memory, AgentMemory
 from models.skill import Skill, SkillFile
 
 
@@ -226,6 +227,50 @@ class SiloFactory(BaseFactory):
 
 
 # ---------------------------------------------------------------------------
+# Memory / AgentMemory
+# ---------------------------------------------------------------------------
+
+class MemoryFactory(BaseFactory):
+    class Meta:
+        model = Memory
+
+    name = factory.Sequence(lambda n: f"Memory {n}")
+    description = "A test memory"
+    scope = "user"
+    vector_db_type = "PGVECTOR"
+    extraction_prompt = "Extract durable facts."
+    write_every_n_turns = 5
+    recall_k = 5
+    app = factory.SubFactory(AppFactory)
+    embedding_service = factory.SubFactory(EmbeddingServiceFactory, app=factory.SelfAttribute('..app'))
+
+    @factory.lazy_attribute
+    def app_id(self):
+        return self.app.app_id if self.app else None
+
+    @factory.lazy_attribute
+    def embedding_service_id(self):
+        return self.embedding_service.service_id if self.embedding_service else None
+
+
+class AgentMemoryFactory(BaseFactory):
+    class Meta:
+        model = AgentMemory
+
+    description = "Recall facts about the user."
+    agent = factory.SubFactory(AgentFactory)
+    memory = factory.SubFactory(MemoryFactory, app=factory.SelfAttribute('..agent.app'))
+
+    @factory.lazy_attribute
+    def agent_id(self):
+        return self.agent.agent_id
+
+    @factory.lazy_attribute
+    def memory_id(self):
+        return self.memory.memory_id
+
+
+# ---------------------------------------------------------------------------
 # Skill / SystemSkill / SkillFile
 # ---------------------------------------------------------------------------
 
@@ -323,6 +368,8 @@ def configure_factories(session) -> None:
         APIKeyFactory,
         AppCollaboratorFactory,
         SiloFactory,
+        MemoryFactory,
+        AgentMemoryFactory,
         SkillFactory,
         SystemSkillFactory,
         SkillFileFactory,

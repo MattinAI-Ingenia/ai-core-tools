@@ -43,6 +43,7 @@ class App(Base):
                                cascade='all, delete-orphan', passive_deletes=True)
 
     silos = relationship('Silo', back_populates='app', lazy=True)
+    memories = relationship('Memory', back_populates='app', passive_deletes='all')
     ai_services = relationship('AIService', back_populates='app', lazy=True)
     embedding_services = relationship('EmbeddingService', back_populates='app',
                         foreign_keys='EmbeddingService.app_id', lazy=True)

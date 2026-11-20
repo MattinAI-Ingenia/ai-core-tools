@@ -10,6 +10,7 @@ from .mcp_config import MCPConfig
 from .silo import Silo
 from .skill import Skill, SkillFile
 from .middleware import Middleware, AgentMiddleware
+from .memory import Memory, AgentMemory, MemoryPendingTurn
 from .agent import Agent
 from .agent_marketplace_profile import AgentMarketplaceProfile
 from .conversation_starter import ConversationStarter
@@ -66,4 +67,5 @@ __all__ = [
     'AgentToolCall',
     'A2AContextLink',
     'ConversationTurn', 'ChatUserDefault', 'ChatConversationState',
+    'Memory', 'AgentMemory', 'MemoryPendingTurn',
 ]
