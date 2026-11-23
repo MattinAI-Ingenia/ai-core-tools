@@ -5,6 +5,7 @@ import json
 import re
 from typing import List, Optional, Dict
 from numpy import isin
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy import and_, or_, desc, update
 from datetime import datetime
@@ -12,6 +13,8 @@ from datetime import datetime
 from models.conversation import Conversation, ConversationSource
 from repositories.conversation_repository import ConversationRepository
 from models.agent import Agent
+from repositories.internal_chat_repository import set_local_timeouts
+from routers.controls.purge_incomplete import is_lock_timeout, purge_incomplete_http_error
 from schemas.conversation_schemas import ConversationCreate, ConversationUpdate
 from services.agent_cache_service import CheckpointerCacheService
 from utils.error_handlers import ValidationError
@@ -431,9 +434,16 @@ class ConversationService:
         ConversationService.release_conversation_resources(db, conversation)
         await ConversationService.delete_conversation_history(conversation)
 
-        # Delete the conversation record
-        db.delete(conversation)
-        db.commit()
+        # Delete the conversation record (its buffered memory turns go by FK cascade: bounded wait on a writer's lock)
+        try:
+            set_local_timeouts(db, 2000, 5000)
+            db.delete(conversation)
+            db.commit()
+        except OperationalError as exc:
+            db.rollback()
+            if is_lock_timeout(exc):
+                raise purge_incomplete_http_error("Conversation is busy; retry shortly.") from None
+            raise
         
         logger.info(f"Deleted conversation {conversation_id}")
         return True

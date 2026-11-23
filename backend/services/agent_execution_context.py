@@ -117,3 +117,10 @@ class AgentExecutionContext:
     @property
     def is_chat_turn(self) -> bool:
         return is_chat_turn(self)
+
+
+def _quota_user_id(user_context: Optional[Dict]) -> Any:
+    """User charged for system-LLM usage: scheduled tasks bill their creator (billing_user_id)."""
+    if not user_context:
+        return None
+    return user_context.get('billing_user_id') or user_context.get('user_id')

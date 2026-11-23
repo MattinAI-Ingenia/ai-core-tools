@@ -3,7 +3,7 @@ from fastapi.responses import StreamingResponse
 import os
 from typing import Annotated, Any, AsyncGenerator, List, Optional
 from lks_idprovider import AuthContext
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 import json
 
@@ -38,6 +38,7 @@ from services.playground_media_service import PlaygroundMediaService
 from routers.internal.auth_utils import get_current_user_oauth
 from routers.controls.file_size_limit import enforce_file_size_limit
 from routers.controls.role_authorization import require_min_role, AppRole
+from routers.controls.purge_incomplete import is_lock_timeout, purge_incomplete_http_error
 from models.agent import MarketplaceVisibility
 
 from utils.logger import get_logger
@@ -482,6 +483,11 @@ async def create_or_update_agent(
             # e.g. a memory deleted concurrently between validation and write
             db.rollback()
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid memory selection")
+        except OperationalError as exc:
+            db.rollback()
+            if is_lock_timeout(exc):
+                raise purge_incomplete_http_error("Memory cleanup is busy; retry shortly.") from None
+            raise
 
     # Return updated agent (reuse the GET logic)
     return await get_agent(app_id, created_agent_id, auth_context, role, db, agent_service)

@@ -24,6 +24,7 @@ from services.agent_execution_context import (
     TurnCompleted,
     TurnCompletedHook,
     TurnOutcome,
+    _quota_user_id,  # noqa: F401  (re-exported: tests and callers import it from here)
     is_chat_turn,
     notify_before_model,
     tracing_kwargs,
@@ -45,6 +46,9 @@ from tools.ocrAgentTools import (
     get_document_data_from_pages
 )
 from tools.aiServiceTools import get_llm
+from repositories.internal_chat_repository import set_local_timeouts
+from repositories.memory_repository import MemoryRepository
+from services.memory_write_service import complete_paused_turn, record_paused_turn, record_turn
 from tools.memory_tools import apply_turn_exclusion, aresolve_active_memories
 from tools.outputParserTools import create_model_from_json_schema
 from services.agent_service import AgentService
@@ -911,13 +915,6 @@ def last_ai_message_id(state: Any, *, current_turn_only: bool = False) -> Option
     return None
 
 
-def _quota_user_id(user_context: Optional[Dict]) -> Any:
-    """User charged for system-LLM usage: scheduled tasks bill their creator (billing_user_id)."""
-    if not user_context:
-        return None
-    return user_context.get('billing_user_id') or user_context.get('user_id')
-
-
 def _inject_file_markers(text: str, files: list) -> str:
     """Replace [Image saved: x] placeholders with file:// markdown markers.
 
@@ -1115,13 +1112,14 @@ class AgentExecutionService:
                     memories=ctx.memories,
                 )
             except RunPausedForApproval as paused:
-                return await self._handle_pause(ctx, paused, db, channel)
+                return await self._handle_pause(ctx, paused, db, channel, resume=resume_approval is not None)
 
             result = await self._finalize_turn(
                 ctx, response, db,
                 assistant_message_id=turn_outcome.assistant_message_id,
                 on_turn_completed=on_turn_completed,
                 execution_event_id=turn_outcome.execution_event_id,
+                memory_resume=resume_approval is not None,
             )
             result["status"] = "completed"
             return result
@@ -1242,6 +1240,7 @@ class AgentExecutionService:
 
     async def _handle_pause(
         self, ctx: AgentExecutionContext, paused: RunPausedForApproval, db: Session, channel: ApprovalChannel,
+        resume: bool = False,
     ) -> Dict[str, Any]:
         """Record the pause; return it to interactive callers, reject it for everyone else."""
         from tools.middleware.factory import human_in_the_loop_config
@@ -1269,6 +1268,7 @@ class AgentExecutionService:
             raise HTTPException(status_code=500, detail="Agent execution failed")
 
         if answerable:
+            record_paused_turn(db, ctx, resume=resume)  # AD-9: the turn is completed (and extracted) when the approval is answered
             return {
                 "status": "requires_approval",
                 "response": "",
@@ -1996,6 +1996,7 @@ class AgentExecutionService:
         assistant_message_id: Optional[str] = None,
         on_turn_completed: Optional[TurnCompletedHook] = None,
         execution_event_id: Optional[str] = None,
+        memory_resume: bool = False,
     ) -> Dict[str, Any]:
         """Run all post-processing steps for one agent chat turn.
 
@@ -2009,6 +2010,10 @@ class AgentExecutionService:
         7. Increment the conversation message count.
         8. Chat turns only: add ``assistant_message_id`` to the result and run the
            ``on_turn_completed`` hook (see below).
+
+        Agent memory (after step 7, fail-soft, never for chat turns): the finished turn is buffered for fact
+        extraction; with ``memory_resume`` (the turn answers an approval) the paused turn's rows are completed
+        instead.
 
         Completion hook contract (chat turns): ``await hook(TurnCompleted(...))`` runs exactly
         once per completed turn, after the conversation counters were committed (step 7), in the
@@ -2136,6 +2141,13 @@ class AgentExecutionService:
                 last_message=last_message_preview,
                 increment_by=2,
             )
+
+        # 7b. Agent memory write path: buffer the turn (or complete the paused one). Never fails the turn.
+        if not ctx.is_chat_turn:
+            if memory_resume:
+                complete_paused_turn(db, ctx, parsed_response)
+            else:
+                record_turn(db, ctx, parsed_response)
 
         result = {
             "response": parsed_response,
@@ -2418,6 +2430,13 @@ class AgentExecutionService:
             # the reset path does not duplicate (and mis-key) that logic.
             if conversation and db:
                 try:
+                    set_local_timeouts(db, 2000, 5000)  # bounded: never stall the event loop on a writer's lock
+                    MemoryRepository.delete_pending_for_conversation(db, conversation.conversation_id)
+                    db.commit()
+                except Exception as e:
+                    db.rollback()
+                    logger.warning("Reset: buffered memory turns not deleted: %s", type(e).__name__)
+                try:  # the conversation delete is bounded too (503 on a busy writer, caught below)
                     await ConversationService.delete_conversation(
                         db, conversation_id, user_context
                     )

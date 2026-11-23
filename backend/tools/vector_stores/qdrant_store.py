@@ -154,6 +154,35 @@ class QdrantStore(VectorStoreInterface):
         ids = vector_store.add_documents(documents)
         logger.info(f"Successfully added {len(ids)} documents with embeddings to collection {collection_name}")
     
+    _PRECOMPUTED_TIMEOUT_S = 10
+
+    def index_precomputed(
+        self,
+        collection_name: str,
+        documents: List[Document],
+        vectors: List[List[float]],
+        embedding_service=None
+    ) -> None:
+        """Upsert points (id = ``Document.id``) with precomputed vectors: no embedding call.
+
+        Same layout as QdrantVectorStore (``page_content`` / ``metadata`` payload keys, unnamed dense vector).
+        """
+        if not documents:
+            return
+        from qdrant_client.models import Distance, PointStruct, VectorParams
+        try:  # one short call; an existing collection (409) is the normal case
+            self.client.create_collection(
+                collection_name=collection_name,
+                vectors_config=VectorParams(size=len(vectors[0]), distance=Distance.COSINE),
+                timeout=self._PRECOMPUTED_TIMEOUT_S)
+        except Exception as exc:
+            if getattr(exc, "status_code", None) != 409 and "already exists" not in str(exc).lower():
+                raise
+        # Short per-call timeout: callers hold locks around this call (the client default is 60 s).
+        self.client.upsert(collection_name=collection_name, timeout=self._PRECOMPUTED_TIMEOUT_S, points=[
+            PointStruct(id=d.id, vector=v, payload={"page_content": d.page_content, "metadata": d.metadata})
+            for d, v in zip(documents, vectors)])
+
     # Top-level keys that identify an already-formatted Qdrant native filter
     _QDRANT_NATIVE_KEYS: frozenset = frozenset({'must', 'should', 'must_not', 'min_should'})
 

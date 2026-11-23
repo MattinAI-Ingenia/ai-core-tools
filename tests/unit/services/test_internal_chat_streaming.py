@@ -141,7 +141,7 @@ async def test_standard_turn_has_no_chat_keys():
     assert {"session_id", "agent_id", "agent_name"} <= set(events[0].data)  # the playground keeps them
     assert "assistant_message_id" not in events[-1].data and "turn" not in events[-1].data
     assert rec["ai_service_override"] is None
-    assert es._finalize_turn.call_args.kwargs == {}
+    assert es._finalize_turn.call_args.kwargs == {"memory_resume": False}
 
 
 @pytest.mark.asyncio

@@ -49,27 +49,30 @@ def get_output_parser(agent):
 # Legacy functions removed - now using create_agent from agentTools.py
 # This provides full tool support, MCP integration, and LangSmith tracing
 
-def create_llm_from_service(ai_service, temperature=0, is_vision=False):
+def create_llm_from_service(ai_service, temperature=0, is_vision=False, timeout=None, max_retries=None):
     """
     Create an LLM instance from an AIService model
     Args:
         ai_service: AIService model instance
         temperature: float
         is_vision: boolean
+        timeout: optional client request timeout in seconds (default: the provider SDK's own)
+        max_retries: optional client retry count (default: the provider SDK's own)
     Raises:
         ServiceRetiredError: if the service is past its end of service
     """
     ensure_service_active(ai_service, SERVICE_KIND_AI)
+    lim = {"timeout": timeout, "max_retries": max_retries}  # only passed to a builder when given
     provider_builders = {
-        ProviderEnum.OpenAI.value: lambda: _build_openai_llm(ai_service, temperature),
-        ProviderEnum.Anthropic.value: lambda: _build_anthropic_llm(ai_service, temperature),
-        ProviderEnum.MistralAI.value: lambda: _build_mistral_llm(ai_service, temperature, is_vision),
-        ProviderEnum.Custom.value: lambda: _build_custom_llm(ai_service, temperature),
-        ProviderEnum.Azure.value: lambda: _build_azure_llm(ai_service, temperature),
-        ProviderEnum.Google.value: lambda: _build_google_llm(ai_service, temperature),
-        ProviderEnum.GoogleCloud.value: lambda: _build_google_cloud_llm(ai_service, temperature),
-        ProviderEnum.OpenRouter.value: lambda: _build_openrouter_llm(ai_service, temperature),
-        ProviderEnum.Bedrock.value: lambda: _build_bedrock_llm(ai_service, temperature),
+        ProviderEnum.OpenAI.value: lambda: _build_openai_llm(ai_service, temperature, lim),
+        ProviderEnum.Anthropic.value: lambda: _build_anthropic_llm(ai_service, temperature, lim),
+        ProviderEnum.MistralAI.value: lambda: _build_mistral_llm(ai_service, temperature, is_vision, lim),
+        ProviderEnum.Custom.value: lambda: _build_custom_llm(ai_service, temperature, lim),
+        ProviderEnum.Azure.value: lambda: _build_azure_llm(ai_service, temperature, lim),
+        ProviderEnum.Google.value: lambda: _build_google_llm(ai_service, temperature, lim),
+        ProviderEnum.GoogleCloud.value: lambda: _build_google_cloud_llm(ai_service, temperature, lim),
+        ProviderEnum.OpenRouter.value: lambda: _build_openrouter_llm(ai_service, temperature, lim),
+        ProviderEnum.Bedrock.value: lambda: _build_bedrock_llm(ai_service, temperature, lim),
     }
 
     # Handle case where provider might be an Enum object instead of string
@@ -137,7 +140,12 @@ def _openai_temperature(model, temperature):
     return temperature
 
 
-def _build_openai_llm(ai_service, temperature):
+def _given(lim, **names):
+    """Client limit kwargs (``lim`` key -> provider kwarg name) for the limits that were actually given."""
+    return {kw: lim[k] for k, kw in names.items() if lim and lim.get(k) is not None}
+
+
+def _build_openai_llm(ai_service, temperature, lim=None):
     base_url = ai_service.endpoint if ai_service.endpoint else None
     return ChatOpenAI(
         model=ai_service.description,
@@ -152,6 +160,7 @@ def _build_openai_llm(ai_service, temperature):
         # already expect. Only for OpenAI itself: a custom endpoint is an OpenAI-compatible
         # gateway, and those speak /v1/chat/completions but not necessarily /v1/responses.
         use_responses_api=base_url is None,
+        **_given(lim, timeout="timeout", max_retries="max_retries"),
     )
 
 
@@ -159,7 +168,7 @@ def _build_openai_llm(ai_service, temperature):
 _OPENROUTER_DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 
 
-def _build_openrouter_llm(ai_service, temperature):
+def _build_openrouter_llm(ai_service, temperature, lim=None):
     """Build a ChatOpenAI instance pointed at OpenRouter's API.
 
     OpenRouter speaks the OpenAI chat completions protocol, so we reuse
@@ -182,6 +191,7 @@ def _build_openrouter_llm(ai_service, temperature):
         api_key=ai_service.api_key,
         base_url=base_url,
         default_headers=default_headers,
+        **_given(lim, timeout="timeout", max_retries="max_retries"),
     )
 
 
@@ -200,15 +210,16 @@ def _anthropic_temperature(model, temperature):
     return temperature
 
 
-def _build_anthropic_llm(ai_service, temperature):
+def _build_anthropic_llm(ai_service, temperature, lim=None):
     return ChatAnthropic(
         model=ai_service.description,
         temperature=_anthropic_temperature(ai_service.description, temperature),
         api_key=ai_service.api_key,
+        **_given(lim, timeout="default_request_timeout", max_retries="max_retries"),
     )
 
 
-def _build_mistral_llm(ai_service, temperature, is_vision):
+def _build_mistral_llm(ai_service, temperature, is_vision, lim=None):
     if is_vision:
         mistral_client = Mistral(api_key=ai_service.api_key)
         return MistralWrapper(client=mistral_client, model_name=ai_service.description)
@@ -216,6 +227,7 @@ def _build_mistral_llm(ai_service, temperature, is_vision):
         model=ai_service.description,
         temperature=temperature,
         api_key=ai_service.api_key,
+        **_given(lim, timeout="timeout", max_retries="max_retries"),
     )
 
 
@@ -247,8 +259,8 @@ def build_ollama_auth_headers(api_key: str | None, endpoint: str | None) -> dict
     return headers
 
 
-def _build_custom_llm(ai_service, temperature):
-    client_kwargs = {"verify": False}
+def _build_custom_llm(ai_service, temperature, lim=None):
+    client_kwargs = {"verify": False, **_given(lim, timeout="timeout")}  # Ollama client has no retry knob
     headers = build_ollama_auth_headers(ai_service.api_key, ai_service.endpoint)
     if headers:
         client_kwargs["headers"] = headers
@@ -263,8 +275,14 @@ def _build_custom_llm(ai_service, temperature):
     return service
 
 
-def _build_azure_llm(ai_service, temperature):
+def _build_azure_llm(ai_service, temperature, lim=None):
+    client_kwargs = {}
+    if lim and lim.get("timeout") is not None:
+        client_kwargs.update(read_timeout=lim["timeout"], connection_timeout=min(lim["timeout"], 10))
+    if lim and lim.get("max_retries") is not None:
+        client_kwargs["retry_total"] = lim["max_retries"]
     return AzureAIChatCompletionsModel(
+        **({"client_kwargs": client_kwargs} if client_kwargs else {}),
         model=ai_service.description,
         temperature=temperature,
         credential=ai_service.api_key,
@@ -273,7 +291,7 @@ def _build_azure_llm(ai_service, temperature):
     )
 
 
-def _build_bedrock_llm(ai_service, temperature):
+def _build_bedrock_llm(ai_service, temperature, lim=None):
     from langchain_aws import ChatBedrockConverse
 
     from tools.aws_bedrock_utils import resolve_bedrock_credentials
@@ -288,6 +306,15 @@ def _build_bedrock_llm(ai_service, temperature):
     endpoint_raw = (ai_service.endpoint or "").strip()
     if endpoint_raw:
         bedrock_kwargs["endpoint_url"] = endpoint_raw
+
+    if lim and (lim.get("timeout") is not None or lim.get("max_retries") is not None):
+        from botocore.config import Config as BotoConfig
+        boto = {}
+        if lim.get("timeout") is not None:
+            boto.update(read_timeout=lim["timeout"], connect_timeout=min(lim["timeout"], 10))
+        if lim.get("max_retries") is not None:
+            boto["retries"] = {"total_max_attempts": lim["max_retries"] + 1}
+        bedrock_kwargs["config"] = BotoConfig(**boto)
 
     return ChatBedrockConverse(**bedrock_kwargs)
 
@@ -327,11 +354,12 @@ def _resolve_google_client_options(endpoint_raw, service_name):
     return {"api_endpoint": f"https://{host}"}
 
 
-def _build_google_llm(ai_service, temperature):
+def _build_google_llm(ai_service, temperature, lim=None):
     google_kwargs = {
         "model": ai_service.description,
         "temperature": temperature,
         "api_key": ai_service.api_key,
+        **_given(lim, timeout="timeout", max_retries="max_retries"),
     }
 
     endpoint_raw = (ai_service.endpoint or "").strip()
@@ -344,7 +372,7 @@ def _build_google_llm(ai_service, temperature):
 
     return ChatGoogleGenerativeAI(**google_kwargs)
 
-def _build_google_cloud_llm(ai_service, temperature):
+def _build_google_cloud_llm(ai_service, temperature, lim=None):
     import json, os
     from google.oauth2 import service_account
 
@@ -372,4 +400,5 @@ def _build_google_cloud_llm(ai_service, temperature):
         project=project_id,
         location=location,
         vertexai=True,
+        **_given(lim, timeout="timeout", max_retries="max_retries"),
     )

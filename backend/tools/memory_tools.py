@@ -48,6 +48,7 @@ class ResolvedMemory:
     recall_k: int
     key: SiloKey
     app_id: int
+    write_every_n_turns: int = 1  # the memory's extraction cadence (the writer schedules only when due)
 
 
 class RecallInput(BaseModel):
@@ -117,7 +118,8 @@ def resolve_active_memories(
                 continue
             resolved.append(ResolvedMemory(
                 memory_id=memory.memory_id, name=memory.name, description=(description or "").strip(),
-                recall_k=memory.recall_k, key=key, app_id=app_id))
+                recall_k=memory.recall_k, key=key, app_id=app_id,
+                write_every_n_turns=memory.write_every_n_turns))
         except Exception as exc:  # fail-soft: one broken memory must not break the turn
             logger.warning("memory %s inactive this turn: %s", memory.memory_id, type(exc).__name__)
             _log_inactive("error", agent_id, memory.memory_id)
@@ -185,23 +187,28 @@ def _tool_names(resolved: List[ResolvedMemory], taken_names: Iterable[str] = ())
 
 
 # Bracket lookalikes that survive NFKC (map to space) and invisible variation selectors (dropped).
-_BRACKET_LOOKALIKES = dict.fromkeys(map(ord, "‹›⟨⟩〈〉˂˃ᐸᐳ"), " ")
+_BRACKET_LOOKALIKES = dict.fromkeys(map(ord, "‹›⟨⟩〈〉˂˃ᐸᐳ«»"), " ")
 _VARIATION_SELECTORS = {c for c in range(0xFE00, 0xFE10)} | {c for c in range(0xE0100, 0xE01F0)}
 _NOTES_TOKEN = re.compile(r"(?i)/?\s*memory[\s_-]*notes")
 
 
-def _neutralise(text: str) -> str:
-    """Make a stored fact inert inside the data block: NFKC, drop format chars / variation selectors, map bracket
-    lookalikes to space, drop angle brackets (so no tag, however obfuscated, can survive), strip the block token
-    itself, collapse whitespace. Entities stay literal text."""
+def neutralise_untrusted(text: str) -> str:
+    """Make untrusted text inert inside a delimited data block (read AND write path): NFKC, drop format chars /
+    variation selectors, map bracket lookalikes to space, drop angle brackets (so no tag, however obfuscated, can
+    survive), collapse whitespace. Entities stay literal text."""
     text = unicodedata.normalize("NFKC", text or "")
     text = "".join(c for c in text if unicodedata.category(c) != "Cf" and ord(c) not in _VARIATION_SELECTORS)
     text = text.translate(_BRACKET_LOOKALIKES).replace("<", "").replace(">", "")
+    return " ".join(text.split())
+
+
+def _neutralise(text: str) -> str:
+    """Read path: neutralise a stored fact and strip the ``memory_notes`` block token itself."""
+    text = neutralise_untrusted(text)
     prev = None
     while prev != text:  # removal can splice a new token together
         prev, text = text, _NOTES_TOKEN.sub("", text)
     return " ".join(text.split())
-
 
 
 def _format_notes(contents: List[str]) -> str:
@@ -330,10 +337,20 @@ def apply_turn_exclusion(db: Session, conversation: Any, user_context: Optional[
     if requested is None or bool(requested) == current:
         return current
     requested = bool(requested)
+    conversation_id = conversation.conversation_id
     try:
         conversation.memory_excluded = requested
         db.commit()
     except Exception as exc:
         db.rollback()
         logger.warning("memory exclusion not persisted: reason=exclude_persist_failed error=%s", type(exc).__name__)
+        return requested
+    if requested:  # best effort, second short transaction: excluding drops what is buffered for the conversation
+        try:
+            set_local_timeouts(db, _LOCK_TIMEOUT_MS, _STATEMENT_TIMEOUT_MS)
+            MemoryRepository.delete_pending_for_conversation(db, conversation_id)
+            db.commit()
+        except Exception as exc:  # the extractor skips excluded conversations anyway
+            db.rollback()
+            logger.warning("memory exclusion: buffer not dropped: error=%s", type(exc).__name__)
     return requested

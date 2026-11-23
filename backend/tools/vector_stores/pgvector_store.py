@@ -144,6 +144,19 @@ class PGVectorStore(VectorStoreInterface):
         vector_store = self._get_vector_store(collection_name, embedding_service)
         vector_store.add_documents(documents)
     
+    def index_precomputed(
+        self,
+        collection_name: str,
+        documents: List[Document],
+        vectors: List[List[float]],
+        embedding_service=None
+    ) -> None:
+        """Upsert documents (by ``Document.id``) with precomputed embeddings: no embedding call."""
+        if not documents:
+            return
+        self._get_vector_store(collection_name, embedding_service).add_embeddings(
+            [d.page_content for d in documents], vectors, [d.metadata for d in documents], [d.id for d in documents])
+
     def delete_documents(
         self, 
         collection_name: str, 

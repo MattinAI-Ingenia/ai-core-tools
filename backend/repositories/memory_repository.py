@@ -15,6 +15,16 @@ from repositories.internal_chat_repository import set_local_timeouts
 MEMORY_SILO_LOCK_NS = 0x4D454D53
 
 
+def _lease_key(conversation_id: int, memory_id: int) -> int:
+    """bigint advisory key of the extraction lease of one (conversation, memory).
+
+    Advisory keys share one namespace per database with every other user of ``pg_advisory_lock(bigint)``; this
+    one only overlaps the fixed single-key locks of langchain_postgres (e.g. its collection/table creation lock)
+    if ``conversation_id << 31 | memory_id`` equals that constant, which needs a conversation id in the billions.
+    The two-int ``MEMORY_SILO_LOCK_NS`` locks live in a separate key space."""
+    return (int(conversation_id) << 31) | int(memory_id)
+
+
 class MemoryRepository:
     """Data access for Memory and AgentMemory. Every Memory lookup is app-scoped."""
 
@@ -343,3 +353,142 @@ class MemoryRepository:
             joinedload(Memory.embedding_service)).filter(
             AgentMemory.agent_id == agent_id, Memory.app_id == app_id).order_by(Memory.name, Memory.memory_id).all()
         return [(description, memory) for description, memory in rows]
+
+    # ---- write path (turn buffer + extraction claim) ----
+
+    @staticmethod
+    def delete_incomplete_pending(db: Session, conversation_id: int) -> None:
+        """Bulk-delete a conversation's paused (``assistant_text IS NULL``) buffered turns (no commit)."""
+        db.query(MemoryPendingTurn).filter(
+            MemoryPendingTurn.conversation_id == conversation_id,
+            MemoryPendingTurn.assistant_text.is_(None),
+        ).delete(synchronize_session=False)
+
+    @staticmethod
+    def delete_pending_for_conversation(db: Session, conversation_id: int) -> None:
+        """Bulk-delete every buffered turn of a conversation (no commit; conversation reset)."""
+        db.query(MemoryPendingTurn).filter(
+            MemoryPendingTurn.conversation_id == conversation_id).delete(synchronize_session=False)
+
+    @staticmethod
+    def add_pending_turns(db: Session, rows: List[Dict]) -> None:
+        """Insert buffered turns (no commit)."""
+        db.add_all([MemoryPendingTurn(**row) for row in rows])
+        db.flush()
+
+    @staticmethod
+    def trim_pending(db: Session, conversation_id: int, memory_id: int, cap: int) -> int:
+        """Delete the oldest buffered turns of (conversation, memory) beyond ``cap`` (no commit).
+
+        The overflow ids are found without locks; only those rows are locked (``FOR UPDATE SKIP LOCKED``: rows a
+        writer is working on are left alone) and deleted. Returns the number deleted.
+        """
+        overflow = db.execute(
+            select(MemoryPendingTurn.id).where(
+                MemoryPendingTurn.conversation_id == conversation_id, MemoryPendingTurn.memory_id == memory_id)
+            .order_by(MemoryPendingTurn.id.desc()).offset(cap)
+        ).scalars().all()
+        if not overflow:
+            return 0
+        ids = db.execute(
+            select(MemoryPendingTurn.id).where(MemoryPendingTurn.id.in_(overflow)).with_for_update(skip_locked=True)
+        ).scalars().all()
+        if ids:
+            db.query(MemoryPendingTurn).filter(MemoryPendingTurn.id.in_(ids)).delete(synchronize_session=False)
+        return len(ids)
+
+    @staticmethod
+    def complete_paused_turns(db: Session, conversation_id: int, assistant_text: str) -> int:
+        """Fill the paused turns of a conversation with the final answer (no commit). Returns rows updated."""
+        return db.query(MemoryPendingTurn).filter(
+            MemoryPendingTurn.conversation_id == conversation_id,
+            MemoryPendingTurn.assistant_text.is_(None),
+        ).update({MemoryPendingTurn.assistant_text: assistant_text}, synchronize_session=False)
+
+    @staticmethod
+    def count_complete_pending(db: Session, conversation_id: int, memory_id: int) -> int:
+        """Completed buffered turns of (conversation, memory)."""
+        return db.query(func.count(MemoryPendingTurn.id)).filter(
+            MemoryPendingTurn.conversation_id == conversation_id,
+            MemoryPendingTurn.memory_id == memory_id,
+            MemoryPendingTurn.assistant_text.isnot(None),
+        ).scalar() or 0
+
+    @staticmethod
+    def pending_counts(db: Session, conversation_id: int, memory_ids: List[int]) -> Dict[int, Tuple[int, int]]:
+        """``{memory_id: (buffered, completed)}`` for a conversation (one grouped indexed query)."""
+        rows = db.query(
+            MemoryPendingTurn.memory_id, func.count(MemoryPendingTurn.id),
+            func.count(MemoryPendingTurn.assistant_text),
+        ).filter(MemoryPendingTurn.conversation_id == conversation_id,
+                 MemoryPendingTurn.memory_id.in_(memory_ids)).group_by(MemoryPendingTurn.memory_id).all()
+        return {memory_id: (total, complete) for memory_id, total, complete in rows}
+
+    @staticmethod
+    def read_complete_batch(db: Session, conversation_id: int, memory_id: int, limit: int) -> List[MemoryPendingTurn]:
+        """The oldest ``limit`` completed buffered turns of (conversation, memory). Plain read: no row locks."""
+        return db.query(MemoryPendingTurn).filter(
+            MemoryPendingTurn.conversation_id == conversation_id,
+            MemoryPendingTurn.memory_id == memory_id,
+            MemoryPendingTurn.assistant_text.isnot(None),
+        ).order_by(MemoryPendingTurn.id).limit(limit).all()
+
+    @staticmethod
+    def lock_existing_pending(db: Session, ids: List[int]) -> List[int]:
+        """Ids among ``ids`` that still exist, locked ``FOR UPDATE`` until the caller's commit (short transactions
+        under a bounded ``lock_timeout`` only). Rows deleted meanwhile (reset, unlink, purge) are not returned."""
+        return list(db.execute(
+            select(MemoryPendingTurn.id).where(MemoryPendingTurn.id.in_(ids))
+            .order_by(MemoryPendingTurn.id).with_for_update()).scalars().all())
+
+    @staticmethod
+    def get_conversation_exclusion(db: Session, conversation_id: int) -> Optional[bool]:
+        """``memory_excluded`` of a conversation, ``None`` when it no longer exists."""
+        return db.execute(select(Conversation.memory_excluded).where(
+            Conversation.conversation_id == conversation_id)).scalar_one_or_none()
+
+    @staticmethod
+    def try_acquire_lease(db: Session, conversation_id: int, memory_id: int):
+        """Non-blocking SESSION-level advisory lock for one (conversation, memory) extraction.
+
+        Pinned to a dedicated connection (a pooled session would hand the lock to another checkout) that is NOT in
+        a transaction while held. Returns that connection, or ``None`` when another worker holds the lease. The
+        caller must pass it to :meth:`release_lease`. Key space: the single-bigint form never overlaps the
+        two-int ``MEMORY_SILO_LOCK_NS`` locks.
+        """
+        conn = db.get_bind().connect()
+        try:
+            got = conn.execute(select(func.pg_try_advisory_lock(_lease_key(conversation_id, memory_id)))).scalar()
+            conn.commit()  # end the transaction; a session-level lock survives it
+        except Exception:
+            conn.invalidate()
+            conn.close()
+            raise
+        if not got:
+            conn.close()
+            return None
+        return conn
+
+    @staticmethod
+    def release_lease(conn, conversation_id: int, memory_id: int) -> None:
+        """Release the lease and return the connection; a failed unlock drops the physical connection (which
+        releases every session lock it holds)."""
+        try:
+            conn.execute(select(func.pg_advisory_unlock(_lease_key(conversation_id, memory_id))))
+            conn.commit()
+        except Exception:
+            conn.invalidate()
+        finally:
+            conn.close()
+
+    @staticmethod
+    def delete_pending_by_ids(db: Session, ids: List[int]) -> None:
+        """Bulk-delete buffered turns by id (no commit)."""
+        if ids:
+            db.query(MemoryPendingTurn).filter(MemoryPendingTurn.id.in_(ids)).delete(synchronize_session=False)
+
+    @staticmethod
+    def association_exists(db: Session, agent_id: int, memory_id: int) -> bool:
+        """True while the memory is still associated with the agent."""
+        return db.query(AgentMemory.memory_id).filter(
+            AgentMemory.agent_id == agent_id, AgentMemory.memory_id == memory_id).first() is not None

@@ -16,6 +16,10 @@ if not DATABASE_URL:
 # max_connections minus its reserved slots. Each pool is sized on its own env vars.
 # pool_timeout is short on purpose: a saturated pool fails fast as 503 (main.py)
 # rather than blocking 30s.
+# Memory extraction (services/memory_write_service.py): the pinned lease connection is held for the whole extraction
+# (1) and the worker session uses one more in each short transaction (2); during a write the silo writer
+# (get_or_create_silo) and the vector store engine add up to 2 more (4). Total: up to 4 x
+# AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS, on top of the request pool.
 DB_POOL_SIZE = int(os.getenv('DB_POOL_SIZE', '20'))
 DB_MAX_OVERFLOW = int(os.getenv('DB_MAX_OVERFLOW', '10'))
 # The async engine only serves the A2A store and async pgvector calls.

@@ -48,6 +48,7 @@ from tools.streaming_utils import (
     SSE_HITL_INTERRUPT,
 )
 from services.agent_execution_context import TurnCompletedHook, is_chat_turn, notify_before_model, tracing_kwargs
+from services.memory_write_service import record_paused_turn
 from services.agent_execution_service import (
     finish_if_agent_unavailable,
     AgentExecutionService,
@@ -635,6 +636,7 @@ class AgentStreamingService:
                     answerable=answerable,
                 )
                 if answerable:
+                    record_paused_turn(effective_db, ctx, resume=resume is not None)  # AD-9: completed when the approval is answered
                     yield AgentStreamEvent(SSE_HITL_INTERRUPT, approvals.sse_payload(approval))
                     terminal_event_yielded = True
                     yield AgentStreamEvent(
@@ -673,7 +675,7 @@ class AgentStreamingService:
             # 7. Post-processing phase — delegates to AgentExecutionService
             # ----------------------------------------------------------------
 
-            finalize_kwargs: dict = {}
+            finalize_kwargs: dict = {} if chat_turn else {"memory_resume": resume is not None}
             if chat_turn:
                 assistant_message_id = last_ai_message_id({"messages": run_ai_messages})
                 if assistant_message_id is None:

@@ -41,6 +41,19 @@ class VectorStoreInterface(ABC):
         """
         pass
     
+    def index_precomputed(
+        self,
+        collection_name: str,
+        documents: List[Document],
+        vectors: List[List[float]],
+        embedding_service=None
+    ) -> None:
+        """Index documents with already computed embeddings (no embedding call: usable under a short lock).
+
+        Documents carrying an ``id`` are upserted by it. Optional: backends that cannot raise NotImplementedError.
+        """
+        raise NotImplementedError
+
     @abstractmethod
     def delete_documents(
         self, 

@@ -21,7 +21,7 @@ def _public(ext=None):
 
 def _memory(memory_id=3, name="Prefs", scope="user", retired=False):
     svc = SimpleNamespace(end_of_service_at=None)
-    return SimpleNamespace(memory_id=memory_id, name=name, scope=scope, recall_k=4, embedding_service=svc)
+    return SimpleNamespace(memory_id=memory_id, name=name, scope=scope, recall_k=4, write_every_n_turns=5, embedding_service=svc)
 
 
 @pytest.fixture
@@ -38,7 +38,7 @@ def _resolve(ctx, *pairs, agent=AGENT, expected_app_id=None):
 
 def test_internal_user_scope_resolves_user_key():
     out = _resolve(INTERNAL, ("my desc", _memory()))
-    assert out == [ResolvedMemory(3, "Prefs", "my desc", 4, SiloKey("u", 7, None), 10)]
+    assert out == [ResolvedMemory(3, "Prefs", "my desc", 4, SiloKey("u", 7, None), 10, 5)]
 
 
 def test_internal_open_scope_resolves_common_key():
@@ -262,7 +262,7 @@ async def test_subagent_passes_parent_app_and_fails_closed_without_it():
 
 
 def _conv(excluded=False):
-    return SimpleNamespace(memory_excluded=excluded)
+    return SimpleNamespace(memory_excluded=excluded, conversation_id=1)
 
 
 def _ctx(exclude):
@@ -275,7 +275,7 @@ def test_exclusion_commits_only_when_changed():
     assert memory_tools.apply_turn_exclusion(db, conv, _ctx(False), None) is False
     db.commit.assert_not_called()
     assert memory_tools.apply_turn_exclusion(db, conv, _ctx(True), None) is True
-    assert conv.memory_excluded is True and db.commit.call_count == 1
+    assert conv.memory_excluded is True and db.commit.call_count == 2  # flag, then the best-effort buffer drop
 
 
 def test_exclusion_skipped_for_chat_turn_or_no_identity():

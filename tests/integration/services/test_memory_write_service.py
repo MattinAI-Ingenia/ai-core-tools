@@ -1,0 +1,660 @@
+"""Memory write path on a real DB: turn buffer, claim (SKIP LOCKED), extraction, closed log reasons.
+
+Committed rows through independent ``SessionLocal`` sessions (the extractor opens its own), removed in teardown.
+The LLM and the vector store are deterministic fakes.
+"""
+import json
+import logging
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import text
+
+from db.database import SessionLocal
+from models.agent import Agent
+from models.ai_service import AIService
+from models.conversation import Conversation
+from models.memory import AgentMemory, Memory, MemoryPendingTurn
+from models.silo import Silo
+from services import memory_write_service as mws
+from services.memory_silo_service import SiloKey
+from tests.factories import AgentFactory, AIServiceFactory, AppFactory, EmbeddingServiceFactory, UserFactory, configure_factories
+from tools.memory_tools import ResolvedMemory
+
+pytestmark = pytest.mark.integration
+
+SENTINEL = "SENTINEL-9f3a1c"
+
+
+class FakeLLM:
+    def __init__(self, answer=None, delay=0.0):
+        self.answer = answer or (lambda msgs: json.dumps({"facts": ["likes tea"]}))
+        self.delay = delay
+        self.calls = []
+        self._lock = threading.Lock()
+
+    def invoke(self, msgs):
+        with self._lock:
+            self.calls.append(msgs)
+        if self.delay:
+            time.sleep(self.delay)
+        out = self.answer(msgs)
+        if isinstance(out, Exception):
+            raise out
+        return SimpleNamespace(content=out)
+
+
+class FakeEmbeddings:
+    def embed_documents(self, texts):
+        return [[float(len(t)), 1.0] for t in texts]
+
+
+class FakeStore:
+    def __init__(self):
+        self.data = {}  # collection -> {id: text}
+
+    def index_precomputed(self, collection, docs, vectors, embedding_service=None):
+        assert len(docs) == len(vectors)
+        self.data.setdefault(collection, {}).update({d.id: d.page_content for d in docs})
+
+    def all_facts(self):
+        return [t for c in self.data.values() for t in c.values()]
+
+
+@pytest.fixture
+def world(test_engine):
+    tag = uuid.uuid4().hex[:8]
+    s = SessionLocal()
+    try:
+        configure_factories(s)
+        owner, stranger = UserFactory(), UserFactory()
+        app = AppFactory(owner=owner)
+        emb = EmbeddingServiceFactory(app=app)
+        ai = AIServiceFactory(app=app)
+        s.flush()
+        agent = AgentFactory(app=app, ai_service=ai, has_memory=True)
+        s.flush()
+        mems = {}
+        for name, scope, n in (("m3", "open", 3), ("m2", "user", 2)):
+            m = Memory(app_id=app.app_id, name=f"{name}-{tag}", scope=scope, embedding_service_id=emb.service_id,
+                       extraction_prompt=f"prompt {SENTINEL}", write_every_n_turns=n)
+            s.add(m)
+            s.flush()
+            s.add(AgentMemory(agent_id=agent.agent_id, memory_id=m.memory_id, description="d"))
+            mems[name] = m.memory_id
+        conv = Conversation(agent_id=agent.agent_id, user_id=owner.user_id, session_id=f"conv_{tag}")
+        s.add(conv)
+        s.commit()
+        w = SimpleNamespace(
+            app=app.app_id, agent=agent.agent_id, ai=ai.service_id, emb=emb.service_id, owner=owner.user_id,
+            stranger=stranger.user_id, conv=conv.conversation_id, m3=mems["m3"], m2=mems["m2"],
+            owner_email=owner.email)
+    finally:
+        s.close()
+    yield w
+    with test_engine.begin() as c:
+        c.execute(text("SET LOCAL lock_timeout = '5s'"))
+        p = {"a": w.app}
+        c.execute(text('DELETE FROM "Silo" WHERE app_id = :a'), p)
+        c.execute(text('DELETE FROM "Memory" WHERE app_id = :a'), p)
+        c.execute(text('DELETE FROM "Conversation" WHERE agent_id IN (SELECT agent_id FROM "Agent" WHERE app_id=:a)'), p)
+        c.execute(text('DELETE FROM "Agent" WHERE app_id = :a'), p)
+        c.execute(text('DELETE FROM "AIService" WHERE app_id = :a'), p)
+        c.execute(text('DELETE FROM embedding_service WHERE app_id = :a'), p)
+        c.execute(text('DELETE FROM "AppCollaborator" WHERE app_id = :a'), p)
+        c.execute(text('DELETE FROM "App" WHERE app_id = :a'), p)
+        c.execute(text('DELETE FROM "User" WHERE user_id IN (:o, :s)'), {"o": w.owner, "s": w.stranger})
+
+
+@pytest.fixture(autouse=True)
+def _propagate_logs(monkeypatch):
+    """The app logger does not propagate; let caplog see every logger."""
+    for lg in list(logging.root.manager.loggerDict.values()):
+        if isinstance(lg, logging.Logger):
+            monkeypatch.setattr(lg, "propagate", True)
+
+
+@pytest.fixture
+def fakes(monkeypatch):
+    llm, store = FakeLLM(), FakeStore()
+    limits = {}
+
+    def make(service, temperature=0, **kw):
+        limits.update(kw)
+        return llm
+
+    monkeypatch.setattr(mws, "create_llm_from_service", make)
+    monkeypatch.setattr(mws, "_get_vector_store", lambda **kw: store)
+    monkeypatch.setattr(mws, "get_embeddings_model", lambda es: FakeEmbeddings())
+    return SimpleNamespace(llm=llm, store=store, limits=limits)
+
+
+def _add(w, memory_id, k, *, start=0, complete=True, user=None, ext=None, user_text="u", answer="a", billing=None):
+    s = SessionLocal()
+    try:
+        for i in range(start, start + k):
+            s.add(MemoryPendingTurn(
+                conversation_id=w.conv, memory_id=memory_id, silo_user_id=user, external_id=ext,
+                billing_user_id=billing, user_text=f"{user_text}{i}", assistant_text=f"{answer}{i}" if complete else None))
+        s.commit()
+    finally:
+        s.close()
+
+
+def _rows(w, memory_id=None):
+    s = SessionLocal()
+    try:
+        q = s.query(MemoryPendingTurn).filter(MemoryPendingTurn.conversation_id == w.conv)
+        if memory_id:
+            q = q.filter(MemoryPendingTurn.memory_id == memory_id)
+        return q.order_by(MemoryPendingTurn.id).all()
+    finally:
+        s.close()
+
+
+def _silos(w):
+    s = SessionLocal()
+    try:
+        return s.query(Silo).filter(Silo.app_id == w.app).count()
+    finally:
+        s.close()
+
+
+def _update(model, pk_col, pk, **vals):
+    s = SessionLocal()
+    try:
+        s.query(model).filter(pk_col == pk).update(vals)
+        s.commit()
+    finally:
+        s.close()
+
+
+def _human(call):
+    return call[1].content
+
+
+# ---- AC-19 / AC-21 / AC-50 -------------------------------------------------------------------
+
+def test_cadence_and_window(world, fakes):
+    w = world
+    _add(w, w.m3, 2)
+    mws._extract_conversation(w.conv)
+    assert fakes.llm.calls == [] and len(_rows(w, w.m3)) == 2
+    _add(w, w.m3, 1, start=2)
+    mws._extract_conversation(w.conv)
+    assert len(fakes.llm.calls) == 1 and _rows(w, w.m3) == []
+    human = _human(fakes.llm.calls[0])
+    assert human.startswith("<conversation>") and human.count("User: ") == 3
+    assert "User: u0" in human and "Assistant: a2" in human
+    assert mws.FORMAT_SUFFIX in fakes.llm.calls[0][0].content and fakes.llm.calls[0][0].content.startswith("prompt")
+    _add(w, w.m3, 3, start=3)
+    mws._extract_conversation(w.conv)
+    assert len(fakes.llm.calls) == 2
+    second = _human(fakes.llm.calls[1])
+    assert "User: u3" in second and "User: u5" in second and "u0" not in second  # only turns 4-6
+
+
+def test_independent_cadence_per_memory(world, fakes):
+    w = world
+    _add(w, w.m2, 2, user=w.owner)
+    _add(w, w.m3, 2)
+    mws._extract_conversation(w.conv)
+    assert len(fakes.llm.calls) == 1  # only the N=2 memory fired
+    assert _rows(w, w.m2) == [] and len(_rows(w, w.m3)) == 2
+
+
+# ---- AC-22 -----------------------------------------------------------------------------------
+
+def test_concurrent_triggers_process_each_turn_once(world, monkeypatch):
+    w = world
+    llm, store = FakeLLM(delay=0.6), FakeStore()
+    monkeypatch.setattr(mws, "create_llm_from_service", lambda service, temperature=0, **kw: llm)
+    monkeypatch.setattr(mws, "_get_vector_store", lambda **kw: store)
+    monkeypatch.setattr(mws, "get_embeddings_model", lambda es: FakeEmbeddings())
+    _add(w, w.m3, 3)
+    ts = [threading.Thread(target=mws._extract_conversation, args=(w.conv,)) for _ in range(2)]
+    [t.start() for t in ts]
+    [t.join(30) for t in ts]
+    assert len(llm.calls) == 1 and _rows(w, w.m3) == []
+
+
+# ---- AC-23 / AC-26 ---------------------------------------------------------------------------
+
+def test_failure_keeps_rows_and_next_trigger_includes_them(world, fakes, caplog):
+    w = world
+    _add(w, w.m3, 3)
+    fakes.llm.answer = lambda msgs: RuntimeError("boom")
+    mws._extract_conversation(w.conv)
+    assert len(_rows(w, w.m3)) == 3 and fakes.store.all_facts() == []
+    fakes.llm.answer = lambda msgs: json.dumps({"facts": ["ok"]})
+    _add(w, w.m3, 1, start=3)
+    mws._extract_conversation(w.conv)
+    assert "User: u0" in _human(fakes.llm.calls[-1]) and "User: u3" in _human(fakes.llm.calls[-1])
+    assert _rows(w, w.m3) == [] and fakes.store.all_facts() == ["ok"]
+
+
+@pytest.mark.parametrize("bad", ["not json", '{"facts": "x"}', '{"facts": [1]}', '{"facts": [], "extra": 1}', "[]", ""])
+def test_invalid_output_writes_nothing_and_drops_the_batch(world, fakes, caplog, bad):
+    w = world
+    _add(w, w.m3, 3)
+    fakes.llm.answer = lambda msgs: bad
+    with caplog.at_level(logging.INFO):
+        mws._extract_conversation(w.conv)
+    assert _rows(w, w.m3) == [] and fakes.store.all_facts() == [] and _silos(w) == 0  # poison batch dropped
+    assert "reason=invalid_output" in caplog.text
+
+
+def test_caps_fences_and_dedupe(world, fakes, monkeypatch):
+    w = world
+    monkeypatch.setenv("AICT_MEMORY_MAX_FACTS_PER_EXTRACTION", "2")
+    monkeypatch.setenv("AICT_MEMORY_MAX_CHARS_PER_FACT", "10")
+    fakes.llm.answer = lambda msgs: "```json\n" + json.dumps(
+        {"facts": ["  Likes  Tea  ", "likes tea", "", "x" * 50, "third"]}) + "\n```"
+    _add(w, w.m3, 3)
+    mws._extract_conversation(w.conv)
+    assert sorted(fakes.store.all_facts()) == ["Likes Tea", "xxxxxxxxxx"]
+    assert _rows(w, w.m3) == []
+    # an identical fact in a later extraction upserts the same id
+    fakes.llm.answer = lambda msgs: json.dumps({"facts": ["LIKES TEA"]})
+    _add(w, w.m3, 3, start=3)
+    mws._extract_conversation(w.conv)
+    (collection,) = fakes.store.data
+    assert len(fakes.store.data[collection]) == 2
+
+
+# ---- AC-20 / AC-28 / AC-32 / AC-36 -----------------------------------------------------------
+
+def _ctx(w, *, memories, excluded=False, has_memory=True, chat=False, user_message="hello"):
+    return SimpleNamespace(
+        is_chat_turn=chat, agent=SimpleNamespace(has_memory=has_memory), memory_excluded=excluded,
+        conversation=SimpleNamespace(conversation_id=w.conv), memories=memories, user_message=user_message,
+        user_context={"user_id": w.owner})
+
+
+def _resolved(w, memory_id, key=None, scope_open=True):
+    return ResolvedMemory(memory_id=memory_id, name="n", description="d", recall_k=5,
+                          key=key or SiloKey("o", None, None), app_id=w.app)
+
+
+def test_record_turn_conditions(world, fakes, monkeypatch):
+    w = world
+    s = SessionLocal()
+    try:
+        r = [_resolved(w, w.m3)]
+        for ctx in (_ctx(w, memories=r, has_memory=False), _ctx(w, memories=r, excluded=True),
+                    _ctx(w, memories=r, chat=True), _ctx(w, memories=[])):
+            mws.record_turn(s, ctx, "answer")
+        assert _rows(w) == []
+        monkeypatch.setenv("AICT_AGENT_MEMORY_ENABLED", "false")  # AC-32
+        mws.record_turn(s, _ctx(w, memories=r), "answer")
+        assert _rows(w) == []
+        monkeypatch.delenv("AICT_AGENT_MEMORY_ENABLED")
+        mws.record_turn(s, _ctx(w, memories=r), {"k": "é"})
+        (row,) = _rows(w)
+        assert row.assistant_text == '{"k": "é"}' and row.user_text == "hello" and row.billing_user_id == w.owner
+        assert row.silo_user_id is None and row.external_id is None
+    finally:
+        s.close()
+
+
+def test_record_turn_keys_and_overflow(world, fakes, monkeypatch, caplog):
+    w = world
+    monkeypatch.setattr(mws, "MAX_PENDING_TURNS_PER_CONVERSATION", 2)
+    s = SessionLocal()
+    try:
+        r = [_resolved(w, w.m2, SiloKey("u", w.owner, None)), _resolved(w, w.m3, SiloKey("e", None, "a" * 64))]
+        with caplog.at_level(logging.INFO):
+            for i in range(3):
+                mws.record_turn(s, _ctx(w, memories=r, user_message=f"t{i}"), "x")
+        rows = _rows(w)
+        assert len(rows) == 4 and {x.user_text for x in rows} == {"t1", "t2"}
+        assert {(x.silo_user_id, x.external_id) for x in rows} == {(w.owner, None), (None, "a" * 64)}
+        assert "reason=buffer_overflow" in caplog.text
+    finally:
+        s.close()
+
+
+def test_excluded_conversation_not_extracted_then_reincluded(world, fakes):
+    w = world
+    _add(w, w.m3, 3)
+    _update(Conversation, Conversation.conversation_id, w.conv, memory_excluded=True)
+    mws._extract_conversation(w.conv)
+    assert fakes.llm.calls == [] and len(_rows(w, w.m3)) == 3
+    _update(Conversation, Conversation.conversation_id, w.conv, memory_excluded=False)
+    mws._extract_conversation(w.conv)
+    assert len(fakes.llm.calls) == 1
+
+
+def test_disabled_agent_or_kill_switch_extracts_nothing(world, fakes, monkeypatch):
+    w = world
+    _add(w, w.m3, 3)
+    _update(Agent, Agent.agent_id, w.agent, has_memory=False)
+    mws._extract_conversation(w.conv)
+    _update(Agent, Agent.agent_id, w.agent, has_memory=True, memory_enabled=False)
+    mws._extract_conversation(w.conv)
+    _update(Agent, Agent.agent_id, w.agent, memory_enabled=True)
+    monkeypatch.setenv("AICT_AGENT_MEMORY_ENABLED", "false")
+    mws._extract_conversation(w.conv)
+    assert fakes.llm.calls == [] and len(_rows(w, w.m3)) == 3 and _silos(w) == 0
+
+
+def test_retired_extraction_llm_or_embedding_skipped(world, fakes, caplog):
+    w = world
+    _add(w, w.m3, 3)
+    past = datetime.utcnow() - timedelta(days=1)
+    _update(AIService, AIService.service_id, w.ai, end_of_service_at=past)
+    with caplog.at_level(logging.INFO):
+        mws._extract_conversation(w.conv)
+    assert "reason=extraction_llm_retired" in caplog.text and fakes.llm.calls == []
+    _update(AIService, AIService.service_id, w.ai, end_of_service_at=None)
+    from models.embedding_service import EmbeddingService
+    _update(EmbeddingService, EmbeddingService.service_id, w.emb, end_of_service_at=past)
+    with caplog.at_level(logging.INFO):
+        mws._extract_conversation(w.conv)
+    assert "reason=embedding_retired" in caplog.text and fakes.llm.calls == [] and len(_rows(w, w.m3)) == 3
+
+
+# ---- writer guards ----------------------------------------------------------------------------
+
+def test_revoked_writer_group_dropped_without_silo(world, fakes, caplog):
+    w = world
+    _add(w, w.m2, 2, user=w.stranger)  # not a member of the app
+    with caplog.at_level(logging.INFO):
+        mws._extract_conversation(w.conv)
+    assert "reason=access_revoked" in caplog.text and _silos(w) == 0 and fakes.store.all_facts() == []
+    assert _rows(w, w.m2) == []
+
+
+def test_member_writes_user_silo(world, fakes):
+    w = world
+    _add(w, w.m2, 2, user=w.owner)
+    mws._extract_conversation(w.conv)
+    assert _silos(w) == 1 and fakes.store.all_facts() == ["likes tea"]
+
+
+def test_silo_purged_concurrently_skips_group(world, fakes, monkeypatch, caplog):
+    w = world
+    monkeypatch.setattr(mws.MemorySiloService, "get_or_create_silo", staticmethod(lambda db, m, k: None))
+    _add(w, w.m3, 3)
+    with caplog.at_level(logging.INFO):
+        mws._extract_conversation(w.conv)
+    assert "reason=memory_gone" in caplog.text and fakes.store.all_facts() == [] and _rows(w, w.m3) == []
+
+
+def test_disassociated_memory_not_processed(world, fakes):
+    w = world
+    _add(w, w.m3, 3)
+    s = SessionLocal()
+    try:
+        s.query(AgentMemory).filter_by(memory_id=w.m3).delete()
+        s.commit()
+    finally:
+        s.close()
+    mws._extract_conversation(w.conv)
+    assert fakes.llm.calls == []
+
+
+# ---- pause / resume (AD-9) --------------------------------------------------------------------
+
+def test_paused_turn_completed_on_resume(world, fakes):
+    w = world
+    s = SessionLocal()
+    try:
+        r = [_resolved(w, w.m3)]
+        mws.record_paused_turn(s, _ctx(w, memories=r, user_message="original"))
+        (row,) = _rows(w)
+        assert row.assistant_text is None and row.user_text == "original"
+        mws.record_paused_turn(s, _ctx(w, memories=r, user_message="again"))  # orphan replaced
+        assert [x.user_text for x in _rows(w)] == ["again"]
+        mws.complete_paused_turn(s, _ctx(w, memories=[]), "final")
+        (row,) = _rows(w)
+        assert row.assistant_text == "final" and row.user_text == "again"
+        # a normal turn removes incomplete orphans
+        mws.record_paused_turn(s, _ctx(w, memories=r, user_message="p"))
+        mws.record_turn(s, _ctx(w, memories=r, user_message="n"), "ans")
+        assert [x.user_text for x in _rows(w)] == ["again", "n"]
+    finally:
+        s.close()
+
+
+def test_incomplete_rows_not_counted(world, fakes):
+    w = world
+    _add(w, w.m3, 3, complete=False)
+    mws._extract_conversation(w.conv)
+    assert fakes.llm.calls == [] and len(_rows(w, w.m3)) == 3
+
+
+# ---- AC-43: no content in logs ----------------------------------------------------------------
+
+def test_logs_never_carry_content(world, fakes, caplog):
+    w = world
+    ext = "b" * 64
+    fakes.llm.answer = lambda msgs: json.dumps({"facts": [f"fact {SENTINEL}"]})
+    s = SessionLocal()
+    try:
+        with caplog.at_level(logging.DEBUG):
+            r = [_resolved(w, w.m3, SiloKey("e", None, ext))]
+            for i in range(3):
+                mws.record_turn(s, _ctx(w, memories=r, user_message=f"msg {SENTINEL}"), f"reply {SENTINEL}")
+            mws._extract_conversation(w.conv)
+    finally:
+        s.close()
+    assert fakes.store.all_facts() == [f"fact {SENTINEL}"]
+    assert SENTINEL not in caplog.text and ext not in caplog.text
+    assert "reason=written" in caplog.text
+
+
+# ---- lease design: nobody is blocked while the LLM runs ---------------------------------------
+
+def test_reset_is_not_blocked_during_a_slow_llm_and_dropped_rows_are_skipped(world, fakes):
+    from repositories.internal_chat_repository import set_local_timeouts
+    from repositories.memory_repository import MemoryRepository
+    w = world
+    _add(w, w.m3, 3)
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(msgs):
+        entered.set()
+        release.wait(20)
+        return json.dumps({"facts": ["late"]})
+
+    fakes.llm.answer = slow
+    t = threading.Thread(target=mws._extract_conversation, args=(w.conv,))
+    t.start()
+    assert entered.wait(15)
+    s = SessionLocal()
+    try:
+        t0 = time.monotonic()
+        set_local_timeouts(s, 1000, 3000)
+        MemoryRepository.delete_pending_for_conversation(s, w.conv)  # what a reset does
+        s.commit()
+        assert time.monotonic() - t0 < 1.5
+    finally:
+        s.close()
+    release.set()
+    t.join(20)
+    assert fakes.store.all_facts() == [] and _silos(w) == 0  # rows vanished meanwhile: nothing written
+
+
+def test_lease_is_released_and_llm_limits_are_passed(world, fakes):
+    from repositories.memory_repository import MemoryRepository
+    w = world
+    _add(w, w.m3, 3)
+    mws._extract_conversation(w.conv)
+    assert fakes.limits == {"timeout": mws._LLM_TIMEOUT_S, "max_retries": mws._LLM_MAX_RETRIES}
+    s = SessionLocal()
+    try:
+        lease = MemoryRepository.try_acquire_lease(s, w.conv, w.m3)
+        assert lease is not None  # free again after the extraction
+        assert MemoryRepository.try_acquire_lease(s, w.conv, w.m3) is None  # busy while held
+        MemoryRepository.release_lease(lease, w.conv, w.m3)
+    finally:
+        s.close()
+
+
+def test_every_llm_call_is_billed_even_failed_ones(world, fakes, monkeypatch):
+    w = world
+    _add(w, w.m3, 3, billing=w.owner)
+    fakes.llm.answer = lambda msgs: RuntimeError("boom")
+    calls = []
+    monkeypatch.setattr("services.usage_tracking_service.UsageTrackingService.record_system_llm_call",
+                        staticmethod(lambda db, uid: calls.append(uid)))
+    _update(AIService, AIService.service_id, w.ai, app_id=None)  # a system service
+    try:
+        mws._extract_conversation(w.conv)
+    finally:
+        _update(AIService, AIService.service_id, w.ai, app_id=w.app)
+    assert calls == [w.owner] and len(_rows(w, w.m3)) == 3
+
+
+def test_row_key_inconsistent_with_scope_is_dropped(world, fakes):
+    w = world
+    _add(w, w.m3, 3, user=w.owner)  # open memory, user-keyed rows
+    mws._extract_conversation(w.conv)
+    assert fakes.store.all_facts() == [] and _silos(w) == 0 and _rows(w, w.m3) == []
+
+
+def test_unsafe_facts_are_dropped_and_counted(world, fakes, caplog):
+    w = world
+    fakes.llm.answer = lambda msgs: json.dumps({"facts": ["likes tea", "password: hunter2", "see https://evil.io"]})
+    _add(w, w.m3, 3)
+    with caplog.at_level(logging.INFO):
+        mws._extract_conversation(w.conv)
+    assert fakes.store.all_facts() == ["likes tea"] and "facts_dropped=2" in caplog.text
+
+
+# ---- M1 / M5 / M6 -----------------------------------------------------------------------------
+
+def test_second_pause_on_resume_keeps_the_original_user_text(world, fakes):
+    w = world
+    s = SessionLocal()
+    try:
+        r = [_resolved(w, w.m3)]
+        mws.record_paused_turn(s, _ctx(w, memories=r, user_message="original"))
+        mws.record_paused_turn(s, _ctx(w, memories=r, user_message=""), resume=True)  # resumed, paused again
+        (row,) = _rows(w)
+        assert row.user_text == "original" and row.assistant_text is None
+        mws.complete_paused_turn(s, _ctx(w, memories=[]), "final")
+        (row,) = _rows(w)
+        assert row.user_text == "original" and row.assistant_text == "final"
+    finally:
+        s.close()
+
+
+def test_complete_paused_turn_on_excluded_conversation_drops_rows(world, fakes):
+    w = world
+    s = SessionLocal()
+    try:
+        mws.record_paused_turn(s, _ctx(w, memories=[_resolved(w, w.m3)]))
+        mws.complete_paused_turn(s, _ctx(w, memories=[], excluded=True), "final")
+        assert _rows(w) == []
+    finally:
+        s.close()
+
+
+def test_schedule_only_when_due(world, fakes, monkeypatch):
+    w = world
+    calls = []
+    monkeypatch.setattr(mws, "schedule_extraction", lambda cid: calls.append(cid))
+    r = [ResolvedMemory(memory_id=w.m3, name="n", description="d", recall_k=5, key=SiloKey("o", None, None),
+                        app_id=w.app, write_every_n_turns=3)]
+    s = SessionLocal()
+    try:
+        for _ in range(2):
+            mws.record_turn(s, _ctx(w, memories=r), "x")
+        assert calls == []
+        mws.record_turn(s, _ctx(w, memories=r), "x")
+        assert calls == [w.conv]
+    finally:
+        s.close()
+
+
+def test_excluding_drops_buffered_rows_in_the_same_commit(world, fakes):
+    from tools.memory_tools import apply_turn_exclusion
+    w = world
+    _add(w, w.m3, 2)
+    s = SessionLocal()
+    try:
+        conv = s.get(Conversation, w.conv)
+        assert apply_turn_exclusion(s, conv, {"memory_identity": {"exclude": True}}, None) is True
+    finally:
+        s.close()
+    assert _rows(w) == []
+
+
+def test_slow_extraction_does_not_delay_the_turn(world, fakes, monkeypatch):
+    import asyncio
+    w = world
+    gate, started = threading.Event(), threading.Event()
+
+    def slow(cid):
+        started.set()
+        gate.wait(20)
+
+    monkeypatch.setattr(mws, "_extract_conversation", slow)
+
+    async def go():
+        s = SessionLocal()
+        try:
+            t0 = time.monotonic()
+            mws.record_turn(s, _ctx(w, memories=[_resolved(w, w.m3)]), "x")  # N=1: due, scheduled
+            assert time.monotonic() - t0 < 2 and not gate.is_set()
+            for _ in range(100):
+                if started.is_set():
+                    break
+                await asyncio.sleep(0.05)
+            assert started.is_set() and len(mws._pending) == 1
+        finally:
+            s.close()
+            gate.set()
+        await asyncio.gather(*list(mws._pending))
+
+    asyncio.run(go())
+    mws.shutdown_extraction_executor()
+
+
+def test_provider_rejection_drops_the_batch(world, fakes, caplog):
+    w = world
+
+    class Rejected(Exception):
+        status_code = 413
+
+    _add(w, w.m3, 3)
+    fakes.llm.answer = lambda msgs: Rejected("too long")
+    with caplog.at_level(logging.INFO):
+        mws._extract_conversation(w.conv)
+    assert "reason=provider_rejected" in caplog.text and _rows(w, w.m3) == []
+    # a transient error (429) keeps the rows
+    _add(w, w.m3, 3)
+
+    class Busy(Exception):
+        status_code = 429
+
+    fakes.llm.answer = lambda msgs: Busy("slow down")
+    mws._extract_conversation(w.conv)
+    assert len(_rows(w, w.m3)) == 3
+
+
+def test_deleted_memory_does_not_abort_the_others(world, fakes, monkeypatch):
+    w = world
+    _add(w, w.m3, 3)
+    _add(w, w.m2, 2, user=w.owner)
+    real = mws.MemoryRepository.list_active_associations
+
+    def listing(db, agent_id, app_id):
+        out = real(db, agent_id, app_id)
+        s = SessionLocal()  # the first memory disappears right after the listing
+        try:
+            s.query(Memory).filter(Memory.memory_id == out[0][1].memory_id).delete()
+            s.commit()
+        finally:
+            s.close()
+        return out
+
+    monkeypatch.setattr(mws.MemoryRepository, "list_active_associations", staticmethod(listing))
+    mws._extract_conversation(w.conv)
+    assert len(fakes.llm.calls) == 1  # the surviving memory was still extracted

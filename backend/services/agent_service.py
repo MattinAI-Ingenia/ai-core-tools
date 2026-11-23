@@ -1,5 +1,6 @@
 from typing import Union, List, Dict, Any, Optional, Set, Tuple
 from sqlalchemy.orm import Session
+from repositories.internal_chat_repository import set_local_timeouts
 from models.agent import Agent, DEFAULT_AGENT_TEMPERATURE, DEFAULT_MEMORY_SUMMARIZE_THRESHOLD, DEFAULT_PROMPT_TEMPLATE
 from models.ocr_agent import OCRAgent
 from schemas.agent_schemas import AgentListItemSchema, AgentDetailSchema, AgentMemoryRef
@@ -1199,6 +1200,8 @@ class AgentService:
         self._ensure_not_internal(agent)
         existing = {a.memory_id: a for a in MemoryRepository.get_agent_associations(db, agent_id)}
         removed = [mid for mid in existing if mid not in requested]
+        if removed:
+            set_local_timeouts(db, 2000, 5000)  # bounded wait on an extraction's row locks
         for memory_id in removed:
             MemoryRepository.delete_agent_association(db, existing[memory_id])
         MemoryRepository.delete_pending_for_agent_memories(db, agent_id, removed)

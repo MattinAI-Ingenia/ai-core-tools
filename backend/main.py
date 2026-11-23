@@ -220,6 +220,12 @@ async def lifespan(app: FastAPI):
             logger.warning("File cleanup worker shutdown failed: %s", exc, exc_info=True)
 
         try:
+            from services.memory_write_service import shutdown_extraction_executor
+            shutdown_extraction_executor()  # wait=False, cancel_futures=True: a hung provider call must not block exit
+        except Exception as exc:
+            logger.warning("Memory extraction executor shutdown failed: %s", exc, exc_info=True)
+
+        try:
             from services.chat_attachment_service import shutdown_indexing_executor
             shutdown_indexing_executor()  # wait=False, cancel_futures=True: a hung provider call must not block exit
         except Exception as exc:
