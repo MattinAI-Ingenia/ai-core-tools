@@ -413,6 +413,7 @@ class AgentStreamingService:
                     temp_silo_ids=temp_silo_ids or None,
                     user_message=message,
                     turn_config=turn_config,
+                    memories=getattr(ctx, "memories", None),
                 )
                 agent_chain, mcp_client = create_agent_result[:2]
 

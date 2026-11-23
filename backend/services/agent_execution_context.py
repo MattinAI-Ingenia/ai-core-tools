@@ -108,6 +108,12 @@ class AgentExecutionContext:
     # must use its ``*_id`` / ``*_name`` / scalar snapshot fields.
     turn_config: Optional["ResolvedChatConfig"] = None
 
+    # Agent memory (never set for chat turns): the turn's user text and the memories active this turn
+    # (``tools.memory_tools.ResolvedMemory`` snapshots; empty when the channel has no memory identity).
+    user_message: str = ""
+    memories: List[Any] = field(default_factory=list)
+    memory_excluded: bool = False  # effective exclusion of the conversation for this turn (AD-13)
+
     @property
     def is_chat_turn(self) -> bool:
         return is_chat_turn(self)

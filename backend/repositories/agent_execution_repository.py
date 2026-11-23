@@ -37,6 +37,7 @@ class AgentExecutionRepository:
             joinedload(Agent.ai_service),
             joinedload(Agent.output_parser),
             joinedload(Agent.app),
+            selectinload(Agent.memory_associations),
             # Skill associations with nested skill data
             selectinload(Agent.skill_associations).joinedload(AgentSkill.skill),
             # Middleware chain (ordered by AgentMiddleware.order on the relationship)
@@ -45,6 +46,7 @@ class AgentExecutionRepository:
             selectinload(Agent.tool_associations).joinedload(AgentTool.tool).joinedload(Agent.ai_service),
             selectinload(Agent.tool_associations).joinedload(AgentTool.tool).joinedload(Agent.silo),
             selectinload(Agent.tool_associations).joinedload(AgentTool.tool).selectinload(Agent.mcp_associations).joinedload(AgentMCP.mcp),
+            selectinload(Agent.tool_associations).joinedload(AgentTool.tool).selectinload(Agent.memory_associations),
             selectinload(Agent.tool_associations).joinedload(AgentTool.tool).joinedload(Agent.tool_associations)
         ).filter(Agent.agent_id == agent_id).first()
         

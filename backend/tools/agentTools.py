@@ -44,6 +44,7 @@ from tools.skill_tools import (
     snapshot_skills,
 )
 from tools.chat_filter_scope import build_chat_filter_prompt_block
+from tools.memory_tools import attach_recall_tools, attach_subagent_memory
 from tools.sandbox import (
     create_sandbox_builtin_tools,
     create_sandbox_repl_tools,
@@ -446,6 +447,7 @@ async def create_agent(
     temp_silo_ids: Optional[List[int]] = None,
     user_message: Optional[str] = None,
     turn_config: Optional[ResolvedChatConfig] = None,
+    memories: Optional[List[Any]] = None,
 ):
     """Create a new agent instance with cached checkpointer if memory is enabled.
 
@@ -934,6 +936,11 @@ async def create_agent(
         )
         if skill_file_reader_tool:
             tools.append(skill_file_reader_tool)
+
+    # Agent memory recall tools (never on App Chat turns): attached LAST so their names cannot collide with
+    # (or be shadowed by) any other tool. ``memories`` was resolved in _prepare_turn from the channel identity.
+    if memories and turn_config is None:
+        system_prompt_content += attach_recall_tools(tools, memories)
 
     _tag_untyped_tools(tools)
 
@@ -1507,8 +1514,12 @@ class IACTTool(BaseTool):
             logger.debug("Full MCP tools loading error for sub-agent:", exc_info=True)
             instance.mcp_client = None
 
+        # Agent memory of the sub-agent, resolved with the turn's identity (fail-soft, no silos created).
+        # Sub-agent invocations never record turns (they do not go through _finalize_turn).
+        memory_hint = await attach_subagent_memory(tools, agent, user_context)
+
         # Build system prompt with optional skills section (LangChain v1 pattern)
-        tool_system_prompt = agent.system_prompt or ""
+        tool_system_prompt = (agent.system_prompt or "") + memory_hint
         # Inject current date to avoid need for a tool call
         current_date = datetime.now().strftime("%Y-%m-%d")
         tool_system_prompt += f"\n\nToday's date is {current_date}."

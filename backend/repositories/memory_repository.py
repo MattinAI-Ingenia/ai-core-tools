@@ -288,3 +288,17 @@ class MemoryRepository:
             MemoryPendingTurn.conversation_id.in_(
                 select(Conversation.conversation_id).where(Conversation.agent_id == agent_id)),
         ).delete(synchronize_session=False)
+
+    # ---- read path (per-turn resolution) ----
+
+    @staticmethod
+    def list_active_associations(db: Session, agent_id: int, app_id: int) -> List[Tuple[str, Memory]]:
+        """``(association description, Memory)`` of an agent, one join filtered by ``Memory.app_id``.
+
+        The embedding service is eager-loaded (lifecycle check) so no lazy load happens later.
+        """
+        rows = db.query(AgentMemory.description, Memory).join(
+            Memory, Memory.memory_id == AgentMemory.memory_id).options(
+            joinedload(Memory.embedding_service)).filter(
+            AgentMemory.agent_id == agent_id, Memory.app_id == app_id).order_by(Memory.name, Memory.memory_id).all()
+        return [(description, memory) for description, memory in rows]

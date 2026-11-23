@@ -789,6 +789,7 @@ async def chat_with_agent(
     file_references: Annotated[Optional[str], Form()] = None,
     search_params: Annotated[Optional[str], Form()] = None,
     conversation_id: Annotated[Optional[int], Form()] = None,
+    exclude_from_memory: Annotated[Optional[bool], Form()] = None,
 ):
     """
     Internal API: Chat with agent for playground (OAuth authentication)
@@ -825,6 +826,7 @@ async def chat_with_agent(
             "oauth": True,
             "app_id": app_id,
             "token": jwt_token,
+            "memory_identity": {"user_id": int(auth_context.identity.id), "exclude": exclude_from_memory},
         }
 
         ChatAttachmentService.require_owned_conversation(
@@ -887,6 +889,7 @@ async def chat_with_agent_stream(
     file_references: Annotated[Optional[str], Form()] = None,
     search_params: Annotated[Optional[str], Form()] = None,
     conversation_id: Annotated[Optional[int], Form()] = None,
+    exclude_from_memory: Annotated[Optional[bool], Form()] = None,
 ):
     """
     Internal API: Chat with agent using Server-Sent Events streaming (OAuth authentication)
@@ -911,6 +914,7 @@ async def chat_with_agent_stream(
             "oauth": True,
             "app_id": app_id,
             "token": jwt_token,
+            "memory_identity": {"user_id": int(auth_context.identity.id), "exclude": exclude_from_memory},
         }
 
         fms = FileManagementService()

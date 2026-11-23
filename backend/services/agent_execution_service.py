@@ -45,6 +45,7 @@ from tools.ocrAgentTools import (
     get_document_data_from_pages
 )
 from tools.aiServiceTools import get_llm
+from tools.memory_tools import apply_turn_exclusion, aresolve_active_memories
 from tools.outputParserTools import create_model_from_json_schema
 from services.agent_service import AgentService
 from services.file_management_service import FileManagementService
@@ -1111,6 +1112,7 @@ class AgentExecutionService:
                     resume=GraphResume.for_approval(resume_approval, resume_decisions),
                     turn_config=ctx.turn_config,
                     turn_outcome=turn_outcome,
+                    memories=ctx.memories,
                 )
             except RunPausedForApproval as paused:
                 return await self._handle_pause(ctx, paused, db, channel)
@@ -1552,10 +1554,20 @@ class AgentExecutionService:
                 conversation_id=session_suffix,
             )
 
+        # 6b. Memory exclusion (AD-13), before the agent reload so the commit cannot expire it; fails closed.
+        memory_excluded = apply_turn_exclusion(db, conversation, user_context, turn_config)
+
         # 7. Re-query agent with all relationships eagerly loaded
         fresh_agent = self.agent_execution_repo.get_agent_with_relationships(db, agent_id)
         if not fresh_agent:
             raise HTTPException(status_code=404, detail="Agent not found in database")
+
+        # 7b. Agent memory resolution (never on App Chat turns). Fail-soft, never creates silos;
+        # channels without ``memory_identity`` get [].
+        memories: list = []
+        if turn_config is None:
+            memories = await aresolve_active_memories(
+                fresh_agent, user_context, expected_app_id=(user_context or {}).get("app_id"))
 
         # 8. Build enhanced message + separate image files.
         await self._index_turn_uploads(fresh_agent, conversation, processed_files, db, turn_config=turn_config)
@@ -1774,6 +1786,9 @@ class AgentExecutionService:
             search_params=search_params,
             user_context=user_context,
             turn_config=turn_config,
+            user_message=message,
+            memories=memories,
+            memory_excluded=memory_excluded,
         )
 
     def _sandbox_turn_expected_seconds(self) -> int:
@@ -3019,6 +3034,7 @@ class AgentExecutionService:
         resume: "GraphResume | None" = None,
         turn_config: Optional["ResolvedChatConfig"] = None,
         turn_outcome: Optional[TurnOutcome] = None,
+        memories: Optional[List[Any]] = None,
     ) -> Any:
         """Execute agent in FastAPI's event loop using shared checkpointer pool.
 
@@ -3065,6 +3081,7 @@ class AgentExecutionService:
                 temp_silo_ids=temp_silo_ids,
                 user_message=message,
                 turn_config=turn_config,
+                memories=memories,
             )
 
             # Prepare configuration
