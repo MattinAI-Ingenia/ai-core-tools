@@ -30,6 +30,7 @@ class ConversationResponse(ConversationBase):
     updated_at: datetime
     last_message: Optional[str] = None
     message_count: int
+    memory_excluded: bool = False
     
     model_config = ConfigDict(from_attributes=True)
 
@@ -56,5 +57,6 @@ class MarketplaceConversationResponse(BaseModel):
     updated_at: datetime
     last_message: Optional[str]
     message_count: int
+    memory_excluded: bool = False
 
     model_config = ConfigDict(from_attributes=True)

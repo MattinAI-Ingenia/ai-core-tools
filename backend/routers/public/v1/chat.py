@@ -539,6 +539,7 @@ async def get_conversation_with_history(
             title=conversation.title,
             created_at=conversation.created_at,
             updated_at=conversation.updated_at,
+            memory_excluded=bool(conversation.memory_excluded),
             messages=history or [],
         )
 

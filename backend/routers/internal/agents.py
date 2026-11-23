@@ -3,6 +3,7 @@ from fastapi.responses import StreamingResponse
 import os
 from typing import Annotated, Any, AsyncGenerator, List, Optional
 from lks_idprovider import AuthContext
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 import json
 
@@ -439,6 +440,10 @@ async def create_or_update_agent(
         if a2a_field in agent_data.model_fields_set:
             agent_dict[a2a_field] = getattr(agent_data, a2a_field)
 
+    # Shared memory flag: only written when the caller sent it (partial update keeps the stored value).
+    if 'memory_enabled' in agent_data.model_fields_set and agent_data.memory_enabled is not None:
+        agent_dict['memory_enabled'] = agent_data.memory_enabled
+
     # Avoid logging full prompt bodies / filter values at INFO; log identity + shape only.
     logger.info(
         "Creating/updating agent id=%s app=%s type=%s name=%r silo_id=%s",
@@ -456,6 +461,9 @@ async def create_or_update_agent(
             # Chain not sent: it stays as is, but must still fit the agent's new settings
             # (e.g. memory cannot be turned off under a human-approval middleware).
             AgentService.validate_current_middlewares(db, app_id, agent_id, bool(agent_data.has_memory))
+        memory_refs = None
+        if agent_data.memories is not None:
+            memory_refs = AgentService.validate_memory_selection(db, app_id, agent_data.memories)
         # Create or update agent
         created_agent_id = agent_service.create_or_update_agent(db, agent_dict, agent_data.type)
     except ValueError as exc:
@@ -467,6 +475,13 @@ async def create_or_update_agent(
     agent_service.update_agent_skills(db, created_agent_id, agent_data.skill_ids, {})
     if middleware_ids is not None:
         agent_service.update_agent_middlewares(db, created_agent_id, middleware_ids)
+    if memory_refs is not None:
+        try:
+            agent_service.update_agent_memories(db, created_agent_id, memory_refs)
+        except (ValueError, IntegrityError):
+            # e.g. a memory deleted concurrently between validation and write
+            db.rollback()
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid memory selection")
 
     # Return updated agent (reuse the GET logic)
     return await get_agent(app_id, created_agent_id, auth_context, role, db, agent_service)

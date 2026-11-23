@@ -1,7 +1,7 @@
 import unicodedata
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from typing import Literal, Optional, List, Dict, Any
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from typing import Annotated, Literal, Optional, List, Dict, Any
 from datetime import datetime
 from models.agent import DEFAULT_AGENT_TEMPERATURE, DEFAULT_MEMORY_SUMMARIZE_THRESHOLD
 from schemas.service_lifecycle_schemas import ServiceLifecycleWarningSchema
@@ -270,6 +270,14 @@ class RuntimeSearchParamsSchema(BaseModel):
 
 # ==================== AGENT SCHEMAS ====================
 
+class AgentMemoryRef(BaseModel):
+    """Association of an agent with a Memory: how the agent uses it (recall tool description)."""
+    memory_id: int
+    description: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class AgentListItemSchema(BaseModel):
     """Schema for agent list items"""
     agent_id: int
@@ -343,6 +351,10 @@ class AgentDetailSchema(BaseModel):
     mcp_configs: List[Dict[str, Any]]
     skills: List[Dict[str, Any]]
     middlewares: List[Dict[str, Any]] = []
+    # Shared agent memory: associations, master switch and the app's memories offered by the form
+    memories: List[AgentMemoryRef] = []
+    memory_enabled: bool = True
+    available_memories: List[Dict[str, Any]] = []
     marketplace_visibility: Optional[str] = None
     marketplace_profile: Optional[Dict[str, Any]] = None
     is_frozen: bool = False
@@ -392,6 +404,9 @@ class CreateUpdateAgentSchema(RagConfigFieldsMixin, ExposedChatFiltersMixin, A2A
     skill_ids: Optional[List[int]] = []
     # None = leave the agent's middlewares untouched; a list replaces them (order = chain order).
     middleware_ids: Optional[List[int]] = None
+    # None = leave memory associations untouched; a list replaces them. memory_enabled: only written when sent.
+    memories: Optional[Annotated[List[AgentMemoryRef], Field(max_length=100)]] = None
+    memory_enabled: Optional[bool] = None
     # OCR-specific fields
     vision_service_id: Optional[int] = None
     vision_system_prompt: Optional[str] = None

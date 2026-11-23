@@ -5,6 +5,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from models.agent import Agent
+from models.conversation import Conversation
 from models.memory import AgentMemory, Memory, MemoryPendingTurn
 from models.silo import Silo
 from repositories.internal_chat_repository import set_local_timeouts
@@ -259,3 +260,31 @@ class MemoryRepository:
     def delete_silo_row(db: Session, silo_id: int) -> None:
         """Delete one memory silo row (no commit; the collection must already be gone)."""
         db.query(Silo).filter(Silo.silo_id == silo_id, Silo.memory_id.isnot(None)).delete(synchronize_session=False)
+
+    # ---- agent form / detail reads ----
+
+    @staticmethod
+    def list_agent_memory_refs(db: Session, agent_id: int, app_id: int) -> List[Tuple[int, str]]:
+        """``(memory_id, description)`` of an agent's associations, one join, app-scoped."""
+        rows = db.query(AgentMemory.memory_id, AgentMemory.description).join(
+            Memory, Memory.memory_id == AgentMemory.memory_id).filter(
+            AgentMemory.agent_id == agent_id, Memory.app_id == app_id).order_by(Memory.name, Memory.memory_id).all()
+        return [(memory_id, description) for memory_id, description in rows]
+
+    @staticmethod
+    def list_app_memory_options(db: Session, app_id: int) -> List[Tuple[int, str, str]]:
+        """``(memory_id, name, scope)`` of every memory of an app (agent form options)."""
+        rows = db.query(Memory.memory_id, Memory.name, Memory.scope).filter(
+            Memory.app_id == app_id).order_by(Memory.name, Memory.memory_id).all()
+        return [(memory_id, name, scope) for memory_id, name, scope in rows]
+
+    @staticmethod
+    def delete_pending_for_agent_memories(db: Session, agent_id: int, memory_ids: List[int]) -> None:
+        """Bulk-delete the buffered turns of the given memories in the conversations of one agent (no commit)."""
+        if not memory_ids:
+            return
+        db.query(MemoryPendingTurn).filter(
+            MemoryPendingTurn.memory_id.in_(memory_ids),
+            MemoryPendingTurn.conversation_id.in_(
+                select(Conversation.conversation_id).where(Conversation.agent_id == agent_id)),
+        ).delete(synchronize_session=False)

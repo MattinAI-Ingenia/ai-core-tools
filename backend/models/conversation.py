@@ -68,5 +68,6 @@ class Conversation(Base):
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
             "last_message": self.last_message,
-            "message_count": self.message_count
+            "message_count": self.message_count,
+            "memory_excluded": bool(self.memory_excluded)
         }

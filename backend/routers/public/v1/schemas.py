@@ -88,6 +88,7 @@ class PublicConversationSchema(BaseModel):
     title: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+    memory_excluded: bool = False
 
 class PublicConversationListResponseSchema(BaseModel):
     """Paginated list of conversations"""
@@ -101,6 +102,7 @@ class PublicConversationWithHistorySchema(BaseModel):
     title: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+    memory_excluded: bool = False
     messages: List[Dict[str, Any]] = []
 
 class CreateConversationRequestSchema(BaseModel):

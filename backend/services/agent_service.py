@@ -2,11 +2,12 @@ from typing import Union, List, Dict, Any, Optional, Set, Tuple
 from sqlalchemy.orm import Session
 from models.agent import Agent, DEFAULT_AGENT_TEMPERATURE, DEFAULT_MEMORY_SUMMARIZE_THRESHOLD, DEFAULT_PROMPT_TEMPLATE
 from models.ocr_agent import OCRAgent
-from schemas.agent_schemas import AgentListItemSchema, AgentDetailSchema
+from schemas.agent_schemas import AgentListItemSchema, AgentDetailSchema, AgentMemoryRef
 from repositories.agent_repository import AgentRepository
 from repositories.skill_repository import SkillRepository
 from services.metadata_values_cache_service import MetadataValuesCacheService
 from repositories.middleware_repository import MiddlewareRepository
+from repositories.memory_repository import MemoryRepository
 from models.middleware import AgentMiddleware, MiddlewareType
 from repositories.app_repository import AppRepository
 from services.a2a_server.lifecycle_service import schedule_owner_purge
@@ -154,6 +155,16 @@ class AgentService:
         
         # Get agent associations
         associations = self._get_agent_associations(db, agent_id)
+        # Shared memory: explicit queries (assoc join Memory + app options), never the lazy relationship
+        memory_refs = (
+            [AgentMemoryRef(memory_id=mid, description=desc)
+             for mid, desc in MemoryRepository.list_agent_memory_refs(db, agent_id, app_id)]
+            if agent_id != 0 else []
+        )
+        available_memories = [
+            {"memory_id": mid, "name": name, "scope": scope}
+            for mid, name, scope in MemoryRepository.list_app_memory_options(db, app_id)
+        ]
         
         # Get related information
         silo_info = self._get_silo_info(db, agent) if agent_id != 0 else None
@@ -237,6 +248,9 @@ class AgentService:
             mcp_configs=form_data['mcp_configs'],
             skills=form_data['skills'],
             middlewares=form_data.get('middlewares', []),
+            memories=memory_refs,
+            memory_enabled=_typed_attr(agent, 'memory_enabled', bool, True),
+            available_memories=available_memories,
             # Marketplace
             marketplace_visibility=(
                 agent.marketplace_visibility.value
@@ -861,6 +875,10 @@ class AgentService:
         if 'skill_router_enabled' in data:
             agent.skill_router_enabled = bool(data['skill_router_enabled'])
 
+        # Only written when present: a partial update without the flag keeps the stored value.
+        if data.get('memory_enabled') is not None:
+            agent.memory_enabled = bool(data['memory_enabled'])
+
         agent.server_tools = data.get('server_tools') or []
 
         # Memory management fields
@@ -1149,6 +1167,46 @@ class AgentService:
                 existing[mid].order = position
             else:
                 db.add(AgentMiddleware(agent_id=agent_id, middleware_id=mid, order=position))
+        db.commit()
+
+    @staticmethod
+    def validate_memory_selection(db: Session, app_id: int, refs: List[AgentMemoryRef]) -> Dict[int, str]:
+        """Return ``{memory_id: description}`` for a memory selection (duplicates: last wins).
+
+        Raises:
+            ValueError: If any memory id does not belong to ``app_id`` (nothing is written).
+        """
+        requested: Dict[int, str] = {}
+        for ref in refs or []:
+            requested[ref.memory_id] = ref.description
+        invalid = set(requested) - MemoryRepository.get_ids_in_app(db, set(requested), app_id)
+        if invalid:
+            raise ValueError(f"Invalid memory ids for this app: {sorted(invalid)}")
+        return requested
+
+    def update_agent_memories(self, db: Session, agent_id: int, requested: Dict[int, str]) -> None:
+        """Replace an agent's memory associations with ``requested`` (already validated, see
+        ``validate_memory_selection``) and update descriptions.
+
+        Unlinking a memory also drops its buffered (pending) turns in this agent's conversations.
+
+        Raises:
+            ValueError: If the agent is missing or hidden.
+        """
+        agent = db.get(Agent, agent_id)
+        if agent is None:
+            raise ValueError("Agent not found")
+        self._ensure_not_internal(agent)
+        existing = {a.memory_id: a for a in MemoryRepository.get_agent_associations(db, agent_id)}
+        removed = [mid for mid in existing if mid not in requested]
+        for memory_id in removed:
+            MemoryRepository.delete_agent_association(db, existing[memory_id])
+        MemoryRepository.delete_pending_for_agent_memories(db, agent_id, removed)
+        for memory_id, description in requested.items():
+            if memory_id in existing:
+                existing[memory_id].description = description
+            else:
+                MemoryRepository.create_agent_association(db, agent_id, memory_id, description)
         db.commit()
 
     def delete_agent(self, db: Session, agent_id: int) -> bool:

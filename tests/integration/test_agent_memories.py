@@ -1,0 +1,167 @@
+"""Agent-memory association, ``memory_enabled`` flag and ``memory_excluded`` exposure (AC-8, AC-31, AC-41)."""
+import pytest
+
+from models.agent import AGENT_KIND_INTERNAL_CHAT, Agent
+from models.conversation import Conversation
+from models.memory import AgentMemory, MemoryPendingTurn
+from tests.factories import (
+    AgentFactory, AIServiceFactory, AppFactory, EmbeddingServiceFactory, MemoryFactory, UserFactory,
+    configure_factories,
+)
+from tests.integration.routers.internal._eos_helpers import headers_for
+
+
+@pytest.fixture
+def scene(db):
+    configure_factories(db)
+    owner = UserFactory()
+    app = AppFactory(owner=owner)
+    other_app = AppFactory(owner=owner)
+    emb = EmbeddingServiceFactory(app=app)
+    other_emb = EmbeddingServiceFactory(app=other_app)
+    ai = AIServiceFactory(app=app)
+    db.flush()
+    m1 = MemoryFactory(app=app, embedding_service=emb, name="alpha", scope="user")
+    m2 = MemoryFactory(app=app, embedding_service=emb, name="beta", scope="open")
+    foreign = MemoryFactory(app=other_app, embedding_service=other_emb)
+    agent = AgentFactory(app=app, ai_service=ai)
+    db.flush()
+    out = dict(app=app.app_id, agent=agent.agent_id, ai=ai.service_id, m1=m1.memory_id, m2=m2.memory_id,
+               foreign=foreign.memory_id, owner_id=owner.user_id, headers=headers_for(owner))
+    db.commit()
+    return out
+
+
+def _url(s, agent=None):
+    return f"/internal/apps/{s['app']}/agents/{agent if agent is not None else s['agent']}"
+
+
+def _body(s, **extra):
+    return {"name": "agent", "type": "agent", "description": "d", "system_prompt": "p",
+            "service_id": s["ai"], **extra}
+
+
+def _assocs(db, agent_id):
+    db.expire_all()
+    return {a.memory_id: a.description for a in db.query(AgentMemory).filter_by(agent_id=agent_id)}
+
+
+def test_save_and_detail_roundtrip(client, db, scene):
+    s = scene
+    resp = client.post(_url(s), headers=s["headers"], json=_body(
+        s, memories=[{"memory_id": s["m1"], "description": "  user facts  "},
+                     {"memory_id": s["m2"], "description": "shared"}]))
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert {m["memory_id"]: m["description"] for m in body["memories"]} == {s["m1"]: "user facts", s["m2"]: "shared"}
+    assert body["memory_enabled"] is True
+    assert body["available_memories"] == [
+        {"memory_id": s["m1"], "name": "alpha", "scope": "user"},
+        {"memory_id": s["m2"], "name": "beta", "scope": "open"},
+    ]
+    assert client.get(_url(s), headers=s["headers"]).json()["memories"] == body["memories"]
+
+
+def test_invalid_selection_is_400_and_changes_nothing(client, db, scene):
+    s = scene
+    client.post(_url(s), headers=s["headers"], json=_body(s, memories=[{"memory_id": s["m1"], "description": "a"}]))
+    for bad in (s["foreign"], 999999):
+        resp = client.post(_url(s), headers=s["headers"], json=_body(
+            s, name="renamed", memories=[{"memory_id": s["m2"], "description": "b"},
+                                         {"memory_id": bad, "description": "c"}]))
+        assert resp.status_code == 400, resp.text
+    assert _assocs(db, s["agent"]) == {s["m1"]: "a"}
+    assert db.get(Agent, s["agent"]).name != "renamed"
+
+
+def test_missing_description_is_422(client, db, scene):
+    s = scene
+    for desc in ("", "   "):
+        resp = client.post(_url(s), headers=s["headers"], json=_body(
+            s, memories=[{"memory_id": s["m1"], "description": desc}]))
+        assert resp.status_code == 422
+    assert _assocs(db, s["agent"]) == {}
+
+
+def test_flag_off_keeps_associations_and_partial_update_keeps_flag(client, db, scene):
+    s = scene
+    client.post(_url(s), headers=s["headers"], json=_body(s, memories=[{"memory_id": s["m1"], "description": "a"}]))
+    off = client.post(_url(s), headers=s["headers"], json=_body(s, memory_enabled=False))
+    assert off.status_code == 200 and off.json()["memory_enabled"] is False
+    assert len(off.json()["memories"]) == 1  # memories omitted -> untouched
+    again = client.post(_url(s), headers=s["headers"], json=_body(s, description="changed"))
+    assert again.json()["memory_enabled"] is False
+    assert _assocs(db, s["agent"]) == {s["m1"]: "a"}
+    on = client.post(_url(s), headers=s["headers"], json=_body(s, memory_enabled=True, memories=[]))
+    assert on.json()["memory_enabled"] is True and on.json()["memories"] == []
+
+
+def test_unlink_deletes_pending_turns_of_that_memory_only(client, db, scene):
+    s = scene
+    client.post(_url(s), headers=s["headers"], json=_body(
+        s, memories=[{"memory_id": s["m1"], "description": "a"}, {"memory_id": s["m2"], "description": "b"}]))
+    conv = Conversation(agent_id=s["agent"], user_id=s["owner_id"], session_id="sess-mem-1")
+    db.add(conv)
+    db.flush()
+    for mid in (s["m1"], s["m2"]):
+        db.add(MemoryPendingTurn(conversation_id=conv.conversation_id, memory_id=mid, user_text="hi"))
+    db.commit()
+    resp = client.post(_url(s), headers=s["headers"], json=_body(s, memories=[{"memory_id": s["m2"], "description": "b2"}]))
+    assert resp.status_code == 200
+    assert _assocs(db, s["agent"]) == {s["m2"]: "b2"}
+    db.expire_all()
+    assert [p.memory_id for p in db.query(MemoryPendingTurn)] == [s["m2"]]
+
+
+def test_internal_chat_agent_cannot_be_linked(client, db, scene):
+    from services.agent_service import AgentService
+
+    s = scene
+    hidden = Agent(name="__internal_chat__", app_id=s["app"], kind=AGENT_KIND_INTERNAL_CHAT)
+    db.add(hidden)
+    db.commit()
+    resp = client.post(_url(s, hidden.agent_id), headers=s["headers"], json=_body(
+        s, memories=[{"memory_id": s["m1"], "description": "a"}]))
+    assert resp.status_code == 404
+    with pytest.raises(ValueError):
+        AgentService().update_agent_memories(db, hidden.agent_id, {s["m1"]: "a"})
+    assert _assocs(db, hidden.agent_id) == {}
+
+
+def test_conversation_exposes_memory_excluded(client, db, scene):
+    s = scene
+    conv = Conversation(agent_id=s["agent"], user_id=s["owner_id"], session_id="sess-mem-2", memory_excluded=True)
+    db.add(conv)
+    db.commit()
+    got = client.get(f"/internal/conversations/{conv.conversation_id}", headers=s["headers"])
+    assert got.status_code == 200, got.text
+    assert got.json()["memory_excluded"] is True
+
+
+def test_unlink_keeps_other_agents_pending_turns(client, db, scene):
+    s = scene
+    agent_b = AgentFactory(app=db.get(Agent, s["agent"]).app)
+    db.flush()
+    b_id = agent_b.agent_id
+    db.add(AgentMemory(agent_id=b_id, memory_id=s["m1"], description="b"))
+    client.post(_url(s), headers=s["headers"], json=_body(s, memories=[{"memory_id": s["m1"], "description": "a"}]))
+    convs = []
+    for aid, sess in ((s["agent"], "sess-a"), (b_id, "sess-b")):
+        c = Conversation(agent_id=aid, user_id=s["owner_id"], session_id=sess)
+        db.add(c)
+        convs.append(c)
+    db.flush()
+    for c in convs:
+        db.add(MemoryPendingTurn(conversation_id=c.conversation_id, memory_id=s["m1"], user_text="hi"))
+    db.commit()
+    assert client.post(_url(s), headers=s["headers"], json=_body(s, memories=[])).status_code == 200
+    db.expire_all()
+    assert [p.conversation_id for p in db.query(MemoryPendingTurn)] == [convs[1].conversation_id]
+
+
+def test_duplicate_memory_id_last_description_wins(client, db, scene):
+    s = scene
+    resp = client.post(_url(s), headers=s["headers"], json=_body(
+        s, memories=[{"memory_id": s["m1"], "description": "first"}, {"memory_id": s["m1"], "description": "last"}]))
+    assert resp.status_code == 200, resp.text
+    assert _assocs(db, s["agent"]) == {s["m1"]: "last"}
