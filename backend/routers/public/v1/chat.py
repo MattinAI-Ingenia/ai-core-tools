@@ -29,6 +29,9 @@ from services.agent_streaming_service import AgentStreamingService
 from models.hitl_approval import ApprovalChannel
 from tools.stream_guard import guard_agent_stream
 from services.conversation_service import ConversationService
+from services.memory_service import MemoryService
+from services.memory_silo_service import hash_external_id
+from utils.error_handlers import DatabaseError, ValidationError as AppValidationError
 from services.chat_attachment_service import ChatAttachmentService
 from services.file_management_service import FileManagementService
 from routers.controls.rate_limit import apply_agent_rate_limit
@@ -71,6 +74,52 @@ def _validate_search_params(parsed):
     return parsed
 
 
+MEMORIES_MAX_ENTRIES = 20
+MEMORIES_MAX_RAW_CHARS = 16384
+
+MEMORIES_FIELD_DESC = (
+    'JSON object {"<memory name>": "<external_id>"} (max 20 entries, up to 16384 characters; external ids up to '
+    "255 characters, an empty one is ignored). Names match case-insensitively; two names differing only by case, or "
+    "an unknown name, are rejected with 422; a known memory not linked to this agent is ignored. Without an "
+    "external_id a memory in 'open' mode uses the shared common silo and one in 'user' mode stays inactive. "
+    "Security: any API key of the App can read the memory of any external_id it knows, so treat external ids as "
+    "access keys."
+)
+EXCLUDE_FROM_MEMORY_DESC = (
+    "true: this conversation is excluded from memory writes; false: re-include it; omitted: keep the current "
+    "state. Accepted and without effect for agents without memory."
+)
+
+
+def _memory_identity(db: Session, app_id: int, raw: Optional[str], exclude: Optional[bool]) -> dict:
+    """Parse the public ``memories`` form field (edge checks only) and build ``memory_identity``.
+
+    Always runs before the turn. 422 details never echo names or external ids (may be personal data); only
+    the sha256 of each external id is kept. Name validation/resolution lives in the service.
+    """
+    entries: dict = {}
+    if raw is not None and raw.strip():
+        if len(raw) > MEMORIES_MAX_RAW_CHARS:
+            raise HTTPException(status_code=422, detail="Invalid memories: too large")
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, RecursionError):  # JSONDecodeError and the int-digit-limit are ValueError
+            raise HTTPException(status_code=422, detail="Invalid memories: not valid JSON")
+        if not isinstance(parsed, dict):
+            raise HTTPException(status_code=422, detail="Invalid memories: expected a JSON object")
+        if len(parsed) > MEMORIES_MAX_ENTRIES:
+            raise HTTPException(status_code=422, detail=f"Invalid memories: at most {MEMORIES_MAX_ENTRIES} entries")
+        for name, value in parsed.items():
+            try:
+                entries[name] = hash_external_id(value)  # non-str -> ValueError; empty -> None
+            except ValueError:
+                raise HTTPException(status_code=422, detail="Invalid memories: invalid external id") from None
+    try:
+        return MemoryService.build_public_identity(db, app_id, entries, exclude)
+    except AppValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.message) from None
+    except DatabaseError:
+        raise HTTPException(status_code=503, detail="Memory resolution temporarily unavailable") from None
 
 
 # AGENT CHAT ENDPOINTS
@@ -82,6 +131,7 @@ def _validate_search_params(parsed):
     response_model=AgentResponseSchema,
     responses={
         409: {"description": "A service used by this resource was retired"},
+        422: {"description": "Invalid memories or other invalid form field"},
         500: {
             "description": "Agent execution failed",
             "content": {
@@ -104,6 +154,8 @@ async def call_agent(
     search_params: Annotated[Optional[str], Form(description="JSON object with search parameters for silo-based agents")] = None,
     conversation_id: Annotated[Optional[int], Form(description="Optional conversation ID to continue existing conversation")] = None,    
     user_token: Annotated[Optional[str], Form(description="End-user Bearer token to forward to MCP servers. When provided, every MCP tool call in this execution will include Authorization: Bearer <token>.")] = None,
+    memories: Annotated[Optional[str], Form(description=MEMORIES_FIELD_DESC)] = None,
+    exclude_from_memory: Annotated[Optional[bool], Form(description=EXCLUDE_FROM_MEMORY_DESC)] = None,
 ):
     """
     Call an agent for chat completion.
@@ -142,7 +194,9 @@ async def call_agent(
         parsed_search_params = _validate_search_params(_parse_json_param(search_params, "search_params"))
         parsed_file_references = _parse_json_param(file_references, "file_references")
 
+        memory_identity = _memory_identity(db, app_id, memories, exclude_from_memory)
         user_context = create_api_key_user_context(app_id, api_key, user_token=user_token)
+        user_context["memory_identity"] = memory_identity
 
         ChatAttachmentService.require_owned_conversation(
             db, conversation_id, user_context, agent_id, bool(agent.has_memory)
@@ -197,6 +251,7 @@ async def call_agent(
     tags=["Agent Chat"],
     responses={
         409: {"description": "A service used by this resource was retired"},
+        422: {"description": "Invalid memories or other invalid form field"},
         500: {
             "description": "Agent execution failed",
             "content": {
@@ -219,6 +274,8 @@ async def call_agent_stream(
     search_params: Annotated[Optional[str], Form(description="JSON object with search parameters")] = None,
     conversation_id: Annotated[Optional[int], Form(description="Optional conversation ID to continue")] = None,
     user_token: Annotated[Optional[str], Form(description="End-user Bearer token to forward to MCP servers.")] = None,
+    memories: Annotated[Optional[str], Form(description=MEMORIES_FIELD_DESC)] = None,
+    exclude_from_memory: Annotated[Optional[bool], Form(description=EXCLUDE_FROM_MEMORY_DESC)] = None,
 
 ):
     """
@@ -249,7 +306,9 @@ async def call_agent_stream(
         parsed_search_params = _validate_search_params(_parse_json_param(search_params, "search_params"))
         parsed_file_references = _parse_json_param(file_references, "file_references")
 
+        memory_identity = _memory_identity(db, app_id, memories, exclude_from_memory)
         user_context = create_api_key_user_context(app_id, api_key, user_token=user_token)
+        user_context["memory_identity"] = memory_identity
 
         fms = FileManagementService()
         ChatAttachmentService.require_owned_conversation(

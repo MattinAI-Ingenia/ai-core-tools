@@ -5,7 +5,8 @@ ALWAYS runs on its own ``SessionLocal`` (never the request session) and callers 
 event loop (sync ``def`` endpoint or ``asyncio.to_thread``). Role checks belong to the router.
 """
 import time
-from typing import List, Optional
+import unicodedata
+from typing import Dict, List, Optional
 
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
@@ -26,7 +27,7 @@ from schemas.memory_schemas import (
 from services.memory_errors import MemoryConflictError, MemoryPurgeIncompleteError
 from services.memory_silo_service import MemorySiloService
 from services.silo_service import SiloService
-from utils.error_handlers import ValidationError
+from utils.error_handlers import DatabaseError, ValidationError
 from utils.logger import get_logger
 from utils.service_lifecycle import (
     SERVICE_KIND_AI,
@@ -40,6 +41,8 @@ logger = get_logger(__name__)
 
 _DUPLICATE_NAME_MSG = "A memory with this name already exists in this app"
 _NAME_CONSTRAINT = "uq_memory_app_lower_name"
+_MEMORY_NAME_MAX_LEN = Memory.name.type.length  # String(100)
+_FORBIDDEN_NAME_CATEGORIES = ("Cc", "Cf", "Cs", "Zl", "Zp")  # same as hash_external_id
 _RETRYABLE_SQLSTATES = ("55P03", "57014", "40P01")  # lock_timeout, statement_timeout, deadlock
 
 
@@ -117,6 +120,45 @@ class MemoryService:
         """Memory detail with its agents (None when missing or in another app)."""
         memory = MemoryRepository.get_by_id_and_app_id(db, memory_id, app_id)
         return None if memory is None else MemoryService._detail(db, memory)
+
+    @staticmethod
+    def build_public_identity(
+        db: Session, app_id: int, entries: Dict[str, Optional[str]], exclude: Optional[bool]
+    ) -> dict:
+        """Build the public API memory identity (the ``user_context`` entry read by the recall tools).
+
+        Args:
+            entries: ``{memory name: sha256 of the external id, or None when the id was empty}``.
+            exclude: requested conversation exclusion (None = keep).
+
+        Every name is resolved (case-insensitively, within the app, one query) even when its id is empty; only
+        then are empty-id entries dropped. Error messages never echo names or ids.
+
+        Raises:
+            ValidationError: bad, duplicate (differing only by case) or unknown name.
+            DatabaseError: the resolution query failed.
+        """
+        unknown = ValidationError("Invalid memories: unknown memory name")
+        lowered: Dict[str, Optional[str]] = {}
+        for name, digest in entries.items():
+            if (not isinstance(name, str) or not name.strip() or len(name) > _MEMORY_NAME_MAX_LEN
+                    or any(unicodedata.category(c) in _FORBIDDEN_NAME_CATEGORIES for c in name)):
+                raise unknown
+            key = name.lower()
+            if key in lowered:
+                raise ValidationError("Invalid memories: duplicate memory name")
+            lowered[key] = digest
+        if not lowered:
+            return {"external_ids": {}, "exclude": exclude}
+        try:
+            ids = MemoryRepository.get_ids_by_lower_names(db, app_id, list(lowered))
+        except SQLAlchemyError as exc:
+            db.rollback()
+            logger.error("Public memory name resolution failed: %s", type(exc).__name__)
+            raise DatabaseError("Memory resolution unavailable", operation="resolve_memory_names") from None
+        if any(k not in ids for k in lowered):
+            raise unknown
+        return {"external_ids": {ids[k]: d for k, d in lowered.items() if d is not None}, "exclude": exclude}
 
     # ---- writes ----
 

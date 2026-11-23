@@ -206,6 +206,21 @@ def test_only_playground_router_sets_memory_identity():
     assert users <= allowed, users - allowed
 
 
+def test_other_channel_context_builders_carry_no_memory_identity():
+    from services.public_auth_service import create_api_key_user_context
+    from services.scheduled_task_service import task_user_context
+    from routers.internal.approvals import _user_context
+
+    ctxs = [
+        create_api_key_user_context(10, "k" * 64, user_token="t"),
+        task_user_context(SimpleNamespace(id=1, app_id=10, created_by=2)),
+        _user_context(SimpleNamespace(identity=SimpleNamespace(id="3", email="a@b.c")),
+                      SimpleNamespace(app_id=10), SimpleNamespace(headers={})),
+    ]
+    for ctx in ctxs:
+        assert "memory_identity" not in ctx
+
+
 # ---- review round 1 ----
 
 def test_attach_recall_tools_avoids_existing_names():

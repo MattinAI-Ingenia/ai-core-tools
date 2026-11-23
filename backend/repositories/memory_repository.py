@@ -42,6 +42,20 @@ class MemoryRepository:
         ).first()
 
     @staticmethod
+    def get_ids_by_lower_names(db: Session, app_id: int, lower_names: List[str]) -> Dict[str, int]:
+        """Map lower-cased name -> memory_id for the app's memories matching ``lower_names`` (one query)."""
+        if app_id is None:
+            raise ValueError("app_id is required")
+        if not lower_names:
+            return {}
+        rows = db.execute(
+            select(func.lower(Memory.name), Memory.memory_id).where(
+                Memory.app_id == app_id, func.lower(Memory.name).in_(lower_names)
+            )
+        ).all()
+        return {name: memory_id for name, memory_id in rows}
+
+    @staticmethod
     def get_ids_in_app(db: Session, memory_ids: set, app_id: int) -> set:
         """Return the subset of memory_ids that belong to the app."""
         if app_id is None:
