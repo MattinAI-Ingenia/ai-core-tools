@@ -15,6 +15,7 @@ from models.agent import Agent
 from models.ai_service import AIService
 from models.app import App
 from models.embedding_service import EmbeddingService
+from models.memory import Memory
 from models.middleware import AgentMiddleware, Middleware, MiddlewareType
 from models.ocr_agent import OCRAgent
 from models.repository import Repository
@@ -251,6 +252,14 @@ class UsageAppRow:
     app_name: str
 
 
+@dataclass(frozen=True)
+class UsageMemoryRow:
+    memory_id: int
+    name: str
+    app_id: int
+    app_name: Optional[str]
+
+
 class ServiceUsageQueries:
     """"Used by" lookups. ``app_id`` set -> only that app's rows (tenant scope); ``None`` -> every app
     (platform-admin scope). Each method is one statement; ``App`` is joined for the app name."""
@@ -391,6 +400,26 @@ class ServiceUsageQueries:
     @staticmethod
     def embedding_tasks(db: Session, service_id: int, app_id: Optional[int]) -> List[UsageTaskRow]:
         return ServiceUsageQueries._tasks(db, ServiceUsageQueries._embedding_agent_condition(service_id, app_id), app_id)
+
+    @staticmethod
+    def _memories(db: Session, condition, app_id: Optional[int]) -> List[UsageMemoryRow]:
+        stmt = (
+            select(Memory.memory_id, Memory.name, Memory.app_id, App.name.label("app_name"))
+            .join(App, App.app_id == Memory.app_id)
+            .where(condition)
+            .order_by(Memory.memory_id)
+        )
+        return [UsageMemoryRow(*r) for r in db.execute(ServiceUsageQueries._scope(stmt, Memory, app_id))]
+
+    @staticmethod
+    def embedding_memories(db: Session, service_id: int, app_id: Optional[int]) -> List[UsageMemoryRow]:
+        """Memories whose (immutable) embedding service is this one."""
+        return ServiceUsageQueries._memories(db, Memory.embedding_service_id == service_id, app_id)
+
+    @staticmethod
+    def ai_memories(db: Session, service_id: int, app_id: Optional[int]) -> List[UsageMemoryRow]:
+        """Memories whose extraction-model override is this AI service."""
+        return ServiceUsageQueries._memories(db, Memory.ai_service_id == service_id, app_id)
 
     @staticmethod
     def embedding_apps(db: Session, service_id: int, app_id: Optional[int]) -> List[UsageAppRow]:

@@ -3,8 +3,12 @@ from sqlalchemy.orm import Session
 from models.app import App
 from repositories.app_repository import AppRepository
 from repositories.app_collaboration_repository import AppCollaborationRepository
+import time
 from datetime import datetime
+from tools.memory.settings import PURGE_TIME_BUDGET_S
+from repositories.memory_repository import MemoryRepository
 from services.a2a_server.lifecycle_service import schedule_owner_purge
+from services.memory_errors import MemoryConflictError, MemoryPurgeIncompleteError
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -109,7 +113,7 @@ class AppService:
         # Create new app
         return self.app_repo.create(app_data)
     
-    def delete_app(self, app_id: int) -> bool:
+    def delete_app(self, app_id: int, deadline: Optional[float] = None) -> bool:
         """Delete an app and all its related data with proper cascade deletion
         
         Note: Access control should be handled at the API level
@@ -129,6 +133,7 @@ class AppService:
         from .resource_service import ResourceService
         from .skill_service import SkillService
         from .mcp_server_service import MCPServerService
+        from .memory_service import MemoryService
         
         # Get the app
         app = self.app_repo.get_by_id(app_id)
@@ -165,6 +170,11 @@ class AppService:
             for middleware in MiddlewareRepository.get_all_by_app_id(self.db, app_id):
                 logger.info(f"Deleting middleware {middleware.middleware_id}: {middleware.name}")
                 MiddlewareService.delete_middleware(self.db, app_id, middleware.middleware_id)
+
+            # 1c. Delete memories and their silos/collections (own purge session; incomplete -> propagates as 503)
+            if deadline is None:  # one purge budget per request (callers such as delete_user pass theirs down)
+                deadline = time.monotonic() + PURGE_TIME_BUDGET_S
+            MemoryService.delete_memories_for_app(self.db, app_id, deadline)
 
             # 2. Delete skills (after agents, since agents may reference skills)
             skills = self.app_repo.get_skills_by_app_id(app_id)
@@ -212,7 +222,8 @@ class AppService:
                 domain_service.delete_domain(domain.domain_id, self.db)
             
             # 8. Delete silos (they depend on embedding services and output parsers)
-            silos = self.app_repo.get_silos_by_app_id(app_id)
+            # Memory silos are skipped: they only go through the locked memory purge (a leftover -> retry below).
+            silos = [s for s in self.app_repo.get_silos_by_app_id(app_id) if s.memory_id is None]
             for silo in silos:
                 logger.info(f"Deleting silo {silo.silo_id}: {silo.name}")
                 silo_service.delete_silo(silo.silo_id, self.db)
@@ -280,7 +291,16 @@ class AppService:
                 self.db.rollback()
                 return False
 
+            # A memory silo created after step 1c blocks the App row (Silo FK NO ACTION): retryable, not a 500.
+            if (MemoryRepository.count_silos_for_app(self.db, app_id)
+                    or MemoryRepository.get_all_by_app_id(self.db, app_id)):
+                self.db.rollback()
+                raise MemoryPurgeIncompleteError([])
+
             success = self.app_repo.delete(app)
+            if not success and (MemoryRepository.count_silos_for_app(self.db, app_id)
+                                or MemoryRepository.get_all_by_app_id(self.db, app_id)):
+                raise MemoryPurgeIncompleteError([])  # lost the race between the check and the delete
 
             if success:
                 logger.info(f"Successfully deleted app {app_id} and all related data")
@@ -288,6 +308,14 @@ class AppService:
 
             return success
                 
+        except MemoryPurgeIncompleteError:
+            self.db.rollback()
+            logger.warning(f"Cascade deletion of app {app_id} incomplete: memory purge pending, retry later")
+            raise
+        except MemoryConflictError as exc:  # a memory appeared after step 1c and still pins an embedding service
+            self.db.rollback()
+            logger.warning(f"Cascade deletion of app {app_id} incomplete: memory created meanwhile, retry later")
+            raise MemoryPurgeIncompleteError([]) from exc
         except Exception as e:
             logger.error(f"Error during cascade deletion of app {app_id}: {str(e)}")
             # Rollback the transaction

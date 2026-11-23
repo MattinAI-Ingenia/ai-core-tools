@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, 
 from fastapi.concurrency import run_in_threadpool
 from lks_idprovider import AuthContext
 from pydantic import BaseModel
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from db.database import get_db
@@ -26,6 +27,8 @@ from schemas.admin_schemas import (
 )
 from schemas.system_setting_schemas import SystemSettingRead, SystemSettingUpdate
 from services.marketplace_quota_service import MarketplaceQuotaService
+from routers.controls.purge_incomplete import purge_incomplete_http_error
+from services.memory_errors import MemoryConflictError, MemoryPurgeIncompleteError
 from schemas.service_lifecycle_schemas import ServiceUsageSchema
 from services.service_lifecycle_service import ServiceLifecycleService
 from services.system_settings_service import SystemSettingsService
@@ -190,13 +193,17 @@ async def delete_user(
     actor_user_id: int = int(auth_context.identity.id)
 
     try:
-        UserService.delete_user(
+        # Off the event loop: the memory purge can take tens of seconds.
+        await run_in_threadpool(
+            UserService.delete_user,
             db,
             user_id,
             actor_user_id=actor_user_id,
             mode=effective_mode,  # type: ignore[arg-type]
             transfer_to_user_id=effective_transfer_to,
         )
+    except MemoryPurgeIncompleteError:
+        raise purge_incomplete_http_error("Memory data purge is incomplete; retry shortly.")
     except UserNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=exc.message)
     except SelfDeletionError as exc:
@@ -957,8 +964,10 @@ async def get_system_embedding_service_impact(
     if not svc or svc.app_id is not None:
         raise HTTPException(status_code=404, detail=SYSTEM_EMBEDDING_SERVICE_NOT_FOUND)
 
+    from repositories.silo_repository import SiloRepository
+
     rows = db.query(Silo, App).join(App, Silo.app_id == App.app_id).filter(
-        Silo.embedding_service_id == service_id
+        Silo.embedding_service_id == service_id, SiloRepository.visible_clause()  # memory silos are not listed
     ).all()
 
     affected_silos = [
@@ -988,17 +997,17 @@ async def delete_system_embedding_service(
     db: Annotated[Session, Depends(get_db)],
 ):
     """Delete a platform-level Embedding Service (OMNIADMIN only)."""
-    from repositories.embedding_service_repository import EmbeddingServiceRepository
-    from models.silo import Silo
+    from services.embedding_service_service import EmbeddingServiceService
 
-    svc = EmbeddingServiceRepository.get_by_id(db, service_id)
-    if not svc or svc.app_id is not None:
+    try:
+        found = EmbeddingServiceService.delete_system_embedding_service(db, service_id)
+    except MemoryConflictError as exc:  # a memory fixes its vector dimensions through this service
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except IntegrityError:  # a memory was created between the check and the delete
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Embedding service is in use")
+    if not found:
         raise HTTPException(status_code=404, detail=SYSTEM_EMBEDDING_SERVICE_NOT_FOUND)
-
-    db.query(Silo).filter(Silo.embedding_service_id == service_id).update(
-        {Silo.embedding_service_id: None}, synchronize_session='fetch'
-    )
-    EmbeddingServiceRepository.delete(db, svc)
 
 
 @router.get("/system-skills", response_model=List[SkillListItemSchema])

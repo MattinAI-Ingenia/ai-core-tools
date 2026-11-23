@@ -3,6 +3,9 @@ from sqlalchemy.orm import Session
 from models.app_collaborator import AppCollaborator, CollaborationRole, CollaborationStatus
 from models.app import App
 from repositories.app_collaboration_repository import AppCollaborationRepository
+from repositories.memory_repository import MemoryRepository
+from services.memory_errors import MemoryPurgeIncompleteError
+from services.memory_service import MemoryService
 from utils.logger import get_logger
 from datetime import datetime
 
@@ -135,12 +138,24 @@ class AppCollaborationService:
             stage_user_chat_conversations,
         )
 
+        # Memory silos of THIS App first (own purge session; app_id is mandatory: unscoped would span every App).
+        # Incomplete -> MemoryPurgeIncompleteError, collaboration intact, retryable. Commit first so the request
+        # session holds no transaction during the purge.
+        self.db.commit()
+        MemoryService.purge_user_silos(user_id, app_id=app_id)
+
         staged = []
         try:
             staged = stage_user_chat_conversations(self.db, user_id, app_id=app_id)
         except Exception as exc:  # noqa: BLE001
             logger.error("Could not stage the chat cleanup of user %s in app %s (%s)", user_id, app_id, type(exc).__name__)
             self.db.rollback()
+        # Same transaction as the membership delete: buffered turns go only together with it, and a silo created
+        # after the purge (a turn in flight) aborts the removal instead of outliving the membership.
+        MemoryRepository.delete_pending_turns_for_user_in_app(self.db, user_id, app_id)
+        if MemoryRepository.count_silos_for_user(self.db, user_id, app_id):
+            self.db.rollback()
+            raise MemoryPurgeIncompleteError([])
         success = self.repo.delete_collaboration(collaboration)
         if success and staged:
             finish_user_chat_conversations(self.db, user_id, staged)  # best effort, never raises

@@ -134,3 +134,12 @@ class SiloRepository:
             'embedding_services': embedding_services,
             'system_embedding_services': system_embedding_services,
         }
+
+    @staticmethod
+    def clear_embedding_service(db: Session, embedding_service_id: int) -> None:
+        """NULL ``embedding_service_id`` on every non-memory silo using the service (no commit).
+
+        Memory silos are excluded on purpose: a memory fixes its vector dimensions through the service.
+        """
+        db.query(Silo).filter(Silo.embedding_service_id == embedding_service_id, Silo.memory_id.is_(None)).update(
+            {Silo.embedding_service_id: None}, synchronize_session='fetch')

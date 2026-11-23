@@ -175,12 +175,36 @@ class EmbeddingServiceService:
             return EmbeddingServiceRepository.update(db, service)
 
     @staticmethod
+    def delete_system_embedding_service(db: Session, service_id: int) -> bool:
+        """Delete a platform-level embedding service; non-memory silos using it are detached (NULL) first.
+
+        Returns:
+            False if the service does not exist or is not a system service.
+
+        Raises:
+            MemoryConflictError: a memory uses it (the service fixes the memory's vector dimensions).
+        """
+        from repositories.silo_repository import SiloRepository  # lazy: avoids an import cycle
+        from services.memory_service import MemoryService
+
+        service = EmbeddingServiceRepository.get_by_id(db, service_id)
+        if not service or service.app_id is not None:
+            return False
+        MemoryService.assert_embedding_service_unused(db, service_id)
+        SiloRepository.clear_embedding_service(db, service_id)
+        EmbeddingServiceRepository.delete(db, service)  # commits the detach and the delete together
+        return True
+
+    @staticmethod
     def delete_embedding_service(db: Session, app_id: int, service_id: int) -> bool:
         """Delete an embedding service"""
         service = EmbeddingServiceRepository.get_by_id_and_app_id(db, service_id, app_id)
 
         if not service:
             return False
+
+        from services.memory_service import MemoryService  # lazy: avoids an import cycle
+        MemoryService.assert_embedding_service_unused(db, service_id)  # MemoryConflictError -> 409 in routers
 
         EmbeddingServiceRepository.delete(db, service)
         return True

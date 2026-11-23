@@ -91,6 +91,14 @@ class ServiceUsageMiddlewareSchema(BaseModel):
     app_name: Optional[str] = None
 
 
+class ServiceUsageMemorySchema(BaseModel):
+    memory_id: int
+    name: str
+    roles: List[Literal["embedding", "extraction"]]
+    app_id: int
+    app_name: Optional[str] = None
+
+
 class ServiceUsageScheduledTaskSchema(BaseModel):
     task_id: int
     name: str
@@ -120,6 +128,7 @@ class ServiceUsageSchema(BaseModel):
     silos: List[ServiceUsageSiloSchema] = Field(default_factory=list)
     repositories: List[ServiceUsageRepositorySchema] = Field(default_factory=list)
     middlewares: List[ServiceUsageMiddlewareSchema] = Field(default_factory=list)
+    memories: List[ServiceUsageMemorySchema] = Field(default_factory=list)
     scheduled_tasks: List[ServiceUsageScheduledTaskSchema] = Field(default_factory=list)
     # Sandbox services only: apps that use the service as their default sandbox.
     apps_using_as_default: List[ServiceUsageAppSchema] = Field(default_factory=list)

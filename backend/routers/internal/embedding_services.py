@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Query
 from fastapi.responses import JSONResponse
 from lks_idprovider import AuthContext
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from typing import List, Optional, Annotated
 import json
@@ -21,6 +22,7 @@ from db.database import get_db
 
 # Import services
 from services.embedding_service_service import EmbeddingServiceService
+from services.memory_errors import MemoryConflictError
 from services.service_lifecycle_service import ServiceLifecycleService
 from schemas.service_lifecycle_schemas import ServiceUsageSchema
 from utils.service_lifecycle import SERVICE_KIND_EMBEDDING
@@ -348,10 +350,16 @@ async def delete_embedding_service(
             
     except HTTPException:
         raise
-    except Exception as e:
+    except MemoryConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except IntegrityError:  # a memory was created between the in-use check and the delete
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Embedding service is in use")
+    except Exception:
+        logger.error("Error deleting embedding service %s", service_id, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error deleting embedding service: {str(e)}"
+            detail="Error deleting embedding service"
         )
 
 

@@ -177,7 +177,7 @@ def test_delete_incomplete_purge_503_then_retry(client, db, fake_app, owner_head
     db.flush()
     mid, sid = memory.memory_id, silo.silo_id
     real = MemorySiloService.delete_memory_silos
-    monkeypatch.setattr(MemorySiloService, "delete_memory_silos", lambda d, m: PurgeResult(failed_ids=[sid]))
+    monkeypatch.setattr(MemorySiloService, "delete_memory_silos", lambda d, m, deadline=None: PurgeResult(failed_ids=[sid]))
     r = client.delete(url(fake_app.app_id, f"/{mid}"), headers=owner_headers)
     assert r.status_code == 503 and r.headers["Retry-After"] == "5"
     assert db.get(Memory, mid) is not None
@@ -191,7 +191,7 @@ def test_delete_incomplete_purge_503_then_retry(client, db, fake_app, owner_head
 def test_delete_late_silo_integrity_error_is_503(client, db, fake_app, owner_headers, emb, own_session, monkeypatch):
     memory, _silo = _memory_with_silo(db, fake_app, emb)
     # purge "completes" but a silo row is still there: the Memory DELETE hits the NO ACTION FK
-    monkeypatch.setattr(MemorySiloService, "delete_memory_silos", lambda d, m: PurgeResult())
+    monkeypatch.setattr(MemorySiloService, "delete_memory_silos", lambda d, m, deadline=None: PurgeResult())
     r = client.delete(url(fake_app.app_id, f"/{memory.memory_id}"), headers=owner_headers)
     assert r.status_code == 503 and r.headers["Retry-After"] == "5"
 

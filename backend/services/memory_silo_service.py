@@ -243,14 +243,15 @@ class MemorySiloService:
 
     @staticmethod
     def _run(db: Session, silos: List[Silo], delete_row: bool,
-             relist: Optional[Callable[[Session], List[Silo]]] = None) -> PurgeResult:
+             relist: Optional[Callable[[Session], List[Silo]]] = None,
+             deadline: Optional[float] = None) -> PurgeResult:
         """Process ``silos`` within the time budget; with ``relist`` also sweep silos created meanwhile.
 
         A writer may create a silo after the snapshot was taken; after each pass ``relist`` is queried again and
         unseen silos are processed too (repeat while budget remains; over budget they land in ``failed_ids``).
         """
         result = PurgeResult()
-        deadline = time.monotonic() + PURGE_TIME_BUDGET_S
+        deadline = deadline if deadline is not None else time.monotonic() + PURGE_TIME_BUDGET_S
         seen: set = set()
         batch = silos
         while batch:
@@ -277,7 +278,8 @@ class MemorySiloService:
 
     @staticmethod
     def purge_silos(db: Session, silos: List[Silo],
-                    relist: Optional[Callable[[Session], List[Silo]]] = None) -> PurgeResult:
+                    relist: Optional[Callable[[Session], List[Silo]]] = None,
+                    deadline: Optional[float] = None) -> PurgeResult:
         """Delete each silo's collection, then its DB row, one silo per transaction.
 
         Takes the exclusive per-silo advisory lock (bounded by the remaining ``PURGE_TIME_BUDGET_S``) and
@@ -288,10 +290,10 @@ class MemorySiloService:
         Session contract: ``db`` MUST be a dedicated session with no pending work (it is rolled back and
         committed once per silo); never pass the request session.
         """
-        return MemorySiloService._run(db, silos, delete_row=True, relist=relist)
+        return MemorySiloService._run(db, silos, delete_row=True, relist=relist, deadline=deadline)
 
     @staticmethod
-    def reset_memory(db: Session, memory: Memory) -> PurgeResult:
+    def reset_memory(db: Session, memory: Memory, deadline: Optional[float] = None) -> PurgeResult:
         """Empty every silo of a memory (drop collections, keep rows; recreated lazily on write).
 
         Session contract: ``db`` MUST be a dedicated session with no pending work (it is rolled back and
@@ -299,10 +301,10 @@ class MemorySiloService:
         """
         memory_id, app_id = memory.memory_id, memory.app_id
         silos = MemoryRepository.list_silos_for_memory(db, memory_id, app_id)
-        return MemorySiloService._run(db, silos, delete_row=False)
+        return MemorySiloService._run(db, silos, delete_row=False, deadline=deadline)
 
     @staticmethod
-    def delete_memory_silos(db: Session, memory: Memory) -> PurgeResult:
+    def delete_memory_silos(db: Session, memory: Memory, deadline: Optional[float] = None) -> PurgeResult:
         """Purge every silo of a memory (re-listing after each pass to catch concurrent creations).
 
         Session contract: ``db`` MUST be a dedicated session with no pending work (it is rolled back and
@@ -313,10 +315,11 @@ class MemorySiloService:
         def relist(session: Session) -> List[Silo]:
             return MemoryRepository.list_silos_for_memory(session, memory_id, app_id)
 
-        return MemorySiloService.purge_silos(db, relist(db), relist=relist)
+        return MemorySiloService.purge_silos(db, relist(db), relist=relist, deadline=deadline)
 
     @staticmethod
-    def delete_user_silos(db: Session, user_id: int, app_id: Optional[int] = None) -> PurgeResult:
+    def delete_user_silos(db: Session, user_id: int, app_id: Optional[int] = None,
+                          deadline: Optional[float] = None) -> PurgeResult:
         """Purge a user's user-scope silos (all apps, or one when ``app_id`` is given); call before deleting the user.
 
         Session contract: ``db`` MUST be a dedicated session with no pending work (it is rolled back and
@@ -325,4 +328,4 @@ class MemorySiloService:
         def relist(session: Session) -> List[Silo]:
             return MemoryRepository.list_silos_for_user(session, user_id, app_id)
 
-        return MemorySiloService.purge_silos(db, relist(db), relist=relist)
+        return MemorySiloService.purge_silos(db, relist(db), relist=relist, deadline=deadline)

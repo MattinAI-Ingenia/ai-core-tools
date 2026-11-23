@@ -261,7 +261,7 @@ class TestDeleteUserCascadeApps:
         # We replace delete_app with a version that deletes the App row directly.
         deleted_app_ids = []
 
-        def _fake_delete_app(app_id: int) -> bool:
+        def _fake_delete_app(app_id: int, deadline=None) -> bool:
             from models.app import App
             from sqlalchemy import select
 
@@ -757,7 +757,7 @@ class TestAtomicity:
 
         call_count = {"n": 0}
 
-        def _failing_delete_app(app_id: int) -> bool:
+        def _failing_delete_app(app_id: int, deadline=None) -> bool:
             call_count["n"] += 1
             from models.app import App
             from sqlalchemy import select

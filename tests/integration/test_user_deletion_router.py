@@ -146,7 +146,7 @@ class TestDeleteUserEndpoint:
         target_id = target.user_id
 
         # Stub AppService.delete_app to avoid needing Qdrant/pgvector infra.
-        def _fake_delete_app(app_id: int) -> bool:
+        def _fake_delete_app(app_id: int, deadline=None) -> bool:
             from models.app import App
             from sqlalchemy import select
 

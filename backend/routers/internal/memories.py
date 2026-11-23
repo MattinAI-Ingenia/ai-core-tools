@@ -13,6 +13,7 @@ from schemas.memory_schemas import (
     MemoryListItemSchema,
     MemoryUpdateSchema,
 )
+from routers.controls.purge_incomplete import purge_incomplete_http_error
 from services.memory_errors import MemoryConflictError, MemoryPurgeIncompleteError
 from services.memory_service import MemoryService
 from tools.memory.settings import get_default_extraction_prompt
@@ -30,7 +31,7 @@ memories_router = APIRouter()
 
 def _purge_incomplete(exc: MemoryPurgeIncompleteError) -> HTTPException:
     logger.warning("memory purge incomplete failed_silos=%d", len(exc.failed_ids))
-    return HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, _PURGE_INCOMPLETE_MSG, headers={"Retry-After": "5"})
+    return purge_incomplete_http_error(_PURGE_INCOMPLETE_MSG)
 
 
 @memories_router.get("/", summary="List memories", response_model=List[MemoryListItemSchema])

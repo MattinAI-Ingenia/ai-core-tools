@@ -8,7 +8,10 @@ from pydantic import ValidationError
 
 from db.database import get_db
 
+from fastapi.concurrency import run_in_threadpool
 from services.app_service import AppService
+from routers.controls.purge_incomplete import purge_incomplete_http_error
+from services.memory_errors import MemoryPurgeIncompleteError
 from services.service_lifecycle_service import ServiceLifecycleService
 from services.app_collaboration_service import AppCollaborationService
 
@@ -935,7 +938,11 @@ async def delete_app(
             detail="Only app owners can delete apps"
         )
     
-    success = app_service.delete_app(app_id)
+    try:
+        # Off the event loop: purging memory collections can take tens of seconds.
+        success = await run_in_threadpool(app_service.delete_app, app_id)
+    except MemoryPurgeIncompleteError:
+        raise purge_incomplete_http_error("App deletion is incomplete (memory data is still being removed); retry shortly.")
     if not success:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1022,7 +1029,7 @@ async def leave_app(
         )
     
     try:
-        success = collaboration_service.leave_app_collaboration(app_id, user_id)
+        success = await run_in_threadpool(collaboration_service.leave_app_collaboration, app_id, user_id)
         if not success:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1032,6 +1039,8 @@ async def leave_app(
         logger.info(f"User {user_id} left app {app_id}")
         return MessageResponseSchema(message="Successfully left the app")
         
+    except MemoryPurgeIncompleteError:
+        raise purge_incomplete_http_error("Leaving the app is incomplete (memory data is still being removed); retry shortly.")
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

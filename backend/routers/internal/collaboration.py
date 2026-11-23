@@ -8,7 +8,10 @@ from db.database import get_db
 
 # Import services
 from services.app_collaboration_service import AppCollaborationService
+from fastapi.concurrency import run_in_threadpool
 from services.app_service import AppService
+from routers.controls.purge_incomplete import purge_incomplete_http_error
+from services.memory_errors import MemoryPurgeIncompleteError
 from services.user_service import UserService
 
 # Import schemas and auth
@@ -258,7 +261,8 @@ async def remove_collaborator(
     try:
         _, collaboration_service = get_services(db)
         
-        success = collaboration_service.remove_collaborator(
+        success = await run_in_threadpool(
+            collaboration_service.remove_collaborator,
             app_id=app_id,
             user_id=user_id,
             removed_by_user_id=current_user_id
@@ -271,7 +275,9 @@ async def remove_collaborator(
             )
         
         return MessageResponseSchema(message="Collaborator removed successfully")
-        
+
+    except MemoryPurgeIncompleteError:
+        raise purge_incomplete_http_error("Removal is incomplete (memory data is still being removed); retry shortly.")
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

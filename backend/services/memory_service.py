@@ -4,6 +4,7 @@ Anything that purges vector collections (``delete_memory``, ``reset_memory``) ca
 ALWAYS runs on its own ``SessionLocal`` (never the request session) and callers must run these methods off the
 event loop (sync ``def`` endpoint or ``asyncio.to_thread``). Role checks belong to the router.
 """
+import time
 from typing import List, Optional
 
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
@@ -194,7 +195,8 @@ class MemoryService:
     # ---- erasure ----
 
     @staticmethod
-    def _purge_in_own_session(memory_id: int, app_id: int, reset_only: bool = False) -> bool:
+    def _purge_in_own_session(memory_id: int, app_id: int, reset_only: bool = False,
+                              deadline: Optional[float] = None) -> bool:
         """Purge (or only empty, when ``reset_only``) a memory's silos on a dedicated session.
 
         Returns:
@@ -209,9 +211,9 @@ class MemoryService:
             if memory is None:
                 return False
             if reset_only:
-                result = MemorySiloService.reset_memory(purge_db, memory)
+                result = MemorySiloService.reset_memory(purge_db, memory, deadline)
             else:
-                result = MemorySiloService.delete_memory_silos(purge_db, memory)
+                result = MemorySiloService.delete_memory_silos(purge_db, memory, deadline)
         except SQLAlchemyError as exc:
             purge_db.rollback()
             logger.error("memory purge db error memory_id=%s error=%s", memory_id, type(exc).__name__)
@@ -237,7 +239,7 @@ class MemoryService:
         return MemoryService._purge_in_own_session(memory_id, app_id, reset_only=True)
 
     @staticmethod
-    def delete_memory(db: Session, app_id: int, memory_id: int) -> bool:
+    def delete_memory(db: Session, app_id: int, memory_id: int, deadline: Optional[float] = None) -> bool:
         """Delete a memory: unlink agents, purge silos/collections (own session), then delete the row.
 
         Agent links go first (committed) so no new turn can resolve the memory while purging. If the purge is
@@ -258,7 +260,7 @@ class MemoryService:
         MemoryRepository.delete_pending_turns_for_memory(db, memory_id)
         db.commit()  # also leaves the request session without pending work
 
-        MemoryService._purge_in_own_session(memory_id, app_id)
+        MemoryService._purge_in_own_session(memory_id, app_id, deadline=deadline)
 
         try:
             db.expire_all()
@@ -276,3 +278,56 @@ class MemoryService:
             logger.error("memory delete blocked by late silo memory_id=%s", memory_id)
             raise MemoryPurgeIncompleteError([]) from exc
         return True
+
+    @staticmethod
+    def delete_memories_for_app(db: Session, app_id: int, deadline: Optional[float] = None) -> None:
+        """Delete every memory of an app (``AppService.delete_app`` step 1c, before the generic silo sweep).
+
+        ``deadline`` (``time.monotonic()`` value) is the whole request's purge budget: once past it the remaining
+        memories are not attempted. Continues through the memories, then raises once. Blocking: run off the loop.
+
+        Raises:
+            MemoryPurgeIncompleteError: any memory failed or was skipped (deleted ones stay deleted; retry is safe).
+        """
+        failed: List[int] = []
+        for memory_id in [m.memory_id for m in MemoryRepository.get_all_by_app_id(db, app_id)]:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            try:
+                MemoryService.delete_memory(db, app_id, memory_id, deadline)
+            except MemoryPurgeIncompleteError as exc:
+                failed.extend(exc.failed_ids)
+        if failed or MemoryRepository.get_all_by_app_id(db, app_id):
+            raise MemoryPurgeIncompleteError(failed)
+
+    @staticmethod
+    def purge_user_silos(user_id: int, *, app_id: Optional[int], deadline: Optional[float] = None) -> None:
+        """Purge a user's user-scope silos on a dedicated session (call before deleting the user / membership).
+
+        ``app_id=None`` spans every App (user deletion only); member removal MUST pass the App.
+        Blocking: run off the event loop.
+
+        Raises:
+            MemoryPurgeIncompleteError: any silo could not be removed (the user / membership must NOT be deleted).
+        """
+        purge_db = SessionLocal()
+        try:
+            result = MemorySiloService.delete_user_silos(purge_db, user_id, app_id, deadline)
+        except SQLAlchemyError as exc:
+            purge_db.rollback()
+            logger.error("memory user purge db error user_id=%s error=%s", user_id, type(exc).__name__)
+            raise MemoryPurgeIncompleteError([]) from exc
+        finally:
+            purge_db.close()
+        if not result.complete:
+            raise MemoryPurgeIncompleteError(result.failed_ids)
+
+    @staticmethod
+    def assert_embedding_service_unused(db: Session, embedding_service_id: int) -> None:
+        """Block deleting an embedding service still referenced by a Memory (it fixes the vector dimensions).
+
+        Raises:
+            MemoryConflictError: a Memory uses the service.
+        """
+        if MemoryRepository.exists_with_embedding_service(db, embedding_service_id):
+            raise MemoryConflictError("Embedding service is used by one or more memories")

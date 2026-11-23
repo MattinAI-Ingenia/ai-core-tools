@@ -168,6 +168,33 @@ class MemoryRepository:
             synchronize_session=False)
 
     @staticmethod
+    def delete_pending_turns_for_user(db: Session, user_id: int) -> None:
+        """Bulk-delete the buffered turns in conversations a user owns (no commit).
+
+        Needed because ``Conversation.user_id`` is ON DELETE SET NULL (those rows would survive the user); rows keyed
+        by ``silo_user_id`` go with the user through the FK's ON DELETE CASCADE.
+        """
+        db.query(MemoryPendingTurn).filter(MemoryPendingTurn.conversation_id.in_(
+            select(Conversation.conversation_id).where(Conversation.user_id == user_id)
+        )).delete(synchronize_session=False)
+
+    @staticmethod
+    def delete_pending_turns_for_user_in_app(db: Session, user_id: int, app_id: int) -> None:
+        """Bulk-delete a user's buffered turns in conversations of one app's agents (no commit; member removal)."""
+        db.query(MemoryPendingTurn).filter(MemoryPendingTurn.conversation_id.in_(
+            select(Conversation.conversation_id).join(Agent, Agent.agent_id == Conversation.agent_id)
+            .where(Conversation.user_id == user_id, Agent.app_id == app_id)
+        )).delete(synchronize_session=False)
+
+    @staticmethod
+    def count_silos_for_user(db: Session, user_id: int, app_id: Optional[int] = None) -> int:
+        """Memory silos still keyed to a user (all apps, or one when ``app_id`` is given; leftover checks)."""
+        query = db.query(func.count(Silo.silo_id)).filter(Silo.user_id == user_id, Silo.memory_id.isnot(None))
+        if app_id is not None:
+            query = query.filter(Silo.app_id == app_id)
+        return query.scalar() or 0
+
+    @staticmethod
     def delete_bounded(db: Session, memory: Memory, lock_timeout_ms: int = 5000,
                        statement_timeout_ms: int = 15000) -> None:
         """Delete a memory row with bounded lock wait / statement time, then commit."""

@@ -22,6 +22,7 @@ from schemas.service_lifecycle_schemas import (
     ServiceLifecycleWarningSchema,
     ServiceUsageAgentSchema,
     ServiceUsageAppSchema,
+    ServiceUsageMemorySchema,
     ServiceUsageMiddlewareSchema,
     ServiceUsageRepositorySchema,
     ServiceUsageSchema,
@@ -399,6 +400,17 @@ class ServiceLifecycleService:
                 for m in found
             ]
 
+        memory_rows = (
+            q.ai_memories(db, service_id, app_id) if kind == SERVICE_KIND_AI
+            else q.embedding_memories(db, service_id, app_id) if kind == SERVICE_KIND_EMBEDDING else []
+        )
+        memory_role = "extraction" if kind == SERVICE_KIND_AI else "embedding"
+        memories = [
+            ServiceUsageMemorySchema(
+                memory_id=r.memory_id, name=r.name, roles=[memory_role], app_id=r.app_id, app_name=name_of(r))
+            for r in memory_rows
+        ]
+
         agent_items = []
         for row in agents:
             roles = ServiceLifecycleService.agent_roles(row, kind, service_id, embedding_silo_ids)
@@ -428,6 +440,7 @@ class ServiceLifecycleService:
                 for r in repos
             ],
             middlewares=middlewares,
+            memories=memories,
             scheduled_tasks=[
                 ServiceUsageScheduledTaskSchema(
                     task_id=r.task_id, name=r.name, agent_id=r.agent_id, app_id=r.app_id, app_name=name_of(r))

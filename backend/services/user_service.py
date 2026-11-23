@@ -1,10 +1,15 @@
+import time
 from sqlalchemy.orm import Session
+from tools.memory.settings import PURGE_TIME_BUDGET_S
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from models.user import User, PlatformRole
 from models.api_key import APIKey
 from models.app import App
 from repositories.user_repository import UserRepository
+from repositories.memory_repository import MemoryRepository
+from services.memory_errors import MemoryPurgeIncompleteError
+from services.memory_service import MemoryService
 from repositories.app_repository import AppRepository
 from repositories.app_collaboration_repository import AppCollaborationRepository
 from services.user_deletion_errors import (
@@ -147,6 +152,34 @@ class UserService:
         return [UserService._user_to_dict(user) for user in users]
 
     @staticmethod
+    def _validate_transfer_recipient(db: Session, transfer_to_user_id: int) -> None:
+        """The transfer recipient must exist and be active.
+
+        Raises:
+            TransferRecipientInvalidError: missing or inactive recipient.
+        """
+        recipient = db.execute(select(User).where(User.user_id == transfer_to_user_id)).scalar_one_or_none()
+        if recipient is None:
+            raise TransferRecipientInvalidError(f"User {transfer_to_user_id} does not exist.")
+        if not recipient.is_active:
+            raise TransferRecipientInvalidError(
+                f"User {transfer_to_user_id} is not active and cannot receive app ownership."
+            )
+
+    @staticmethod
+    def _purge_memory_silos(db: Session, user_id: int, deadline: Optional[float] = None) -> None:
+        """Purge the user's memory silos in every App (open/external-id silos stay), before deleting the user.
+
+        Ends the request transaction first so it holds neither the user row lock nor an idle pooled connection
+        during the (own-session) purge.
+
+        Raises:
+            MemoryPurgeIncompleteError: purge incomplete; nothing else was deleted, the call is retryable (-> 503).
+        """
+        db.commit()
+        MemoryService.purge_user_silos(user_id, app_id=None, deadline=deadline)
+
+    @staticmethod
     def delete_user(
         db: Session,
         user_id: int,
@@ -223,6 +256,7 @@ class UserService:
             f"delete_user: start — user_id={user_id} mode={mode} actor_user_id={actor_user_id}"
         )
 
+        deadline = time.monotonic() + PURGE_TIME_BUDGET_S  # ONE memory-purge budget for the whole request
         app_repo = AppRepository(db)
         owned_apps = app_repo.get_by_owner(user_id)
 
@@ -251,20 +285,10 @@ class UserService:
                         "transfer_to_user_id cannot be the same user that is being deleted."
                     )
 
-                # Validate recipient once up front before touching any App row.
-                recipient = db.execute(
-                    select(User).where(User.user_id == transfer_to_user_id)
-                ).scalar_one_or_none()
-
-                if recipient is None:
-                    raise TransferRecipientInvalidError(
-                        f"User {transfer_to_user_id} does not exist."
-                    )
-
-                if not recipient.is_active:
-                    raise TransferRecipientInvalidError(
-                        f"User {transfer_to_user_id} is not active and cannot receive app ownership."
-                    )
+                UserService._validate_transfer_recipient(db, transfer_to_user_id)
+                # The purge commits and can take a while: the recipient is validated again right after it.
+                UserService._purge_memory_silos(db, user_id, deadline)  # before staging: it commits
+                UserService._validate_transfer_recipient(db, transfer_to_user_id)
 
                 from services.app_ownership_service import AppOwnershipService
 
@@ -306,7 +330,7 @@ class UserService:
                         f"delete_user(cascade_apps): deleting owned app {app_id_to_delete} "
                         f"'{app_name}' for user_id={user_id}"
                     )
-                    success = app_svc.delete_app(app_id_to_delete)
+                    success = app_svc.delete_app(app_id_to_delete, deadline=deadline)
                     if not success:
                         # False means "already gone" OR "failed mid-cascade". Distinguish:
                         # if the app still exists this was a real failure — abort before
@@ -325,6 +349,9 @@ class UserService:
                             f"delete_user(cascade_apps): app_id={app_id_to_delete} already "
                             f"absent — treating as concurrently removed and continuing"
                         )
+
+        if mode != "transfer_apps":  # transfer_apps purged before staging (its transaction must stay atomic)
+            UserService._purge_memory_silos(db, user_id, deadline)
 
         try:
             # Re-acquire the row lock. cascade_apps per-app commits released the entry
@@ -346,6 +373,9 @@ class UserService:
                 db.delete(membership)
 
             db.flush()
+
+            # Buffered memory turns of the user (Conversation.user_id is SET NULL, so they would survive).
+            MemoryRepository.delete_pending_turns_for_user(db, user_id)
 
             # Class C: remove surviving API keys (owned-app keys already removed by
             # delete_app; this catches keys held in other apps).
@@ -383,8 +413,12 @@ class UserService:
             )
             return True
 
-        except Exception:
+        except Exception as exc:
             db.rollback()
+            if isinstance(exc, IntegrityError) and MemoryRepository.count_silos_for_user(db, user_id):
+                # A writer created a user silo after the purge's last re-list (Silo.user_id FK is NO ACTION).
+                logger.warning(f"delete_user: blocked by late memory silo — user_id={user_id}; retry")
+                raise MemoryPurgeIncompleteError([]) from exc
             logger.error(
                 f"delete_user: rollback — user_id={user_id} mode={mode} "
                 f"actor_user_id={actor_user_id}",
