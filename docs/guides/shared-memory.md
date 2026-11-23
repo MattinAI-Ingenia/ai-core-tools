@@ -1,0 +1,153 @@
+# Shared Agent Memory
+
+> Part of [Mattin AI Documentation](../README.md)
+
+## Overview
+
+A **Memory** is a long-term store of short facts ("the customer prefers invoices in euros") that belongs to an App and can be attached to several agents. It is separate from conversation memory (`has_memory`, the LangGraph checkpointer): conversation memory holds one conversation's history, a Memory holds durable facts learned across conversations.
+
+- **Read**: each attached memory becomes a `recall_<name>` tool the model calls when it needs a fact. Nothing is injected into the prompt.
+- **Write**: every `write_every_n_turns` turns of a conversation, a background job asks an LLM to extract durable facts from those turns and stores them as vectors.
+
+```
+turn ends ──► buffer row per active memory (memory_pending_turn)
+                     │  N completed turns
+                     ▼
+         background job: LLM extracts facts ──► silo of the memory key (vector store)
+                                                        ▲
+agent turn ──► recall_<name>(query) ──► similarity search ┘
+```
+
+## Data model
+
+| Entity | Purpose |
+|---|---|
+| `Memory` | App-scoped: `name` (unique per App, case-insensitive), `scope` (`user`/`open`), `vector_db_type`, `embedding_service_id`, optional `ai_service_id` (extraction LLM; empty = the agent's own), `extraction_prompt`, `write_every_n_turns` (1-100, default 5), `recall_k` (1-20, default 5) |
+| `AgentMemory` (`agent_memories`) | Agent-Memory association (N:M) with a required `description`, used as the recall tool description |
+| Memory silo | Hidden `Silo` with `Silo.memory_id` set, named `memory_{id}_{u\|e\|o}_{suffix}`, one vector collection `silo_{id}` each (created on first write) |
+| `memory_pending_turn` | Buffer: one row per (turn, active memory) with the user text, the final answer and the silo key at record time. Deleted once extracted |
+| `Agent.memory_enabled` | Per-agent switch (default `true`); off keeps the associations but disables read and write |
+| `Conversation.memory_excluded` | Conversation excluded from memory writes |
+
+`scope`, `vector_db_type` and `embedding_service_id` are **immutable** after creation (sending the same value is accepted). The extraction prompt is mandatory; the create form preloads the default from `backend/system_defaults.yaml` (`memory.default_extraction_prompt`, also `GET /internal/apps/{id}/memories/default-prompt`). The JSON output format and the safety rules are appended by the code and cannot be edited.
+
+Memory silos are hidden: they never appear in silo lists, quotas, tier counters, freeze, exports or "used by", cannot be assigned to an agent and answer 404 by id, like [App Chat](../ai/app-chat.md) temp silos. Migration: `agmem001`.
+
+## Scopes and silo keys
+
+Each memory has one silo per key. A key never mixes with another:
+
+| Channel / situation | `user` scope | `open` scope |
+|---|---|---|
+| Playground (internal user) | One silo per user | One common silo for everyone |
+| Public API with `external_id` for that memory | One silo per `external_id` | One silo per `external_id` |
+| Public API without `external_id` | Memory inactive for the turn (an API key is not a user) | The common silo (same one as the playground) |
+
+A silo is created on the first **write**. Reading a key with no silo returns "no memories" and creates nothing.
+
+## Channels
+
+Memory is active only where a router explicitly adds the identity to the turn.
+
+| Channel | Memory |
+|---|---|
+| Playground `/chat`, `/chat/stream` | Yes |
+| Public API `/call`, `/call/stream` | Yes |
+| App Chat, MCP, A2A, OpenAI-compatible, scheduled tasks, marketplace, platform chatbot | No |
+| Approval resume (`/approvals/.../decisions`) | No tools on the resumed leg (see [Approvals](#approvals)) |
+
+Sub-agents (agent-as-tool) get their own memory tools with the identity of the turn. Sub-agent calls never record turns.
+
+## Reading
+
+- One `recall_<slug>` tool per active memory, with the association description. The name is unique among the agent's tools.
+- The tool looks the silo up per call and runs a similarity search (`recall_k` results). Failures and timeouts (8 s) return "No memories available."; they never fail the turn.
+- Recalled text is wrapped in a `<memory_notes>` block marked as data and neutralised, so stored facts are not instructions.
+
+## Writing
+
+- Only agents with **conversation memory** (`has_memory`) and `memory_enabled` record turns; with `has_memory` off the agent can only read.
+- Each completed turn (user text + final answer, no tool traces) adds one buffer row per active memory. Failed, cancelled, step-limited and unanswered approval turns record nothing.
+- When a memory has at least `write_every_n_turns` completed turns for a conversation, an in-process job extracts facts from the oldest `max(N, 20)` turns. Each memory counts independently.
+- The extraction is serialised per (conversation, memory) with a session-level advisory lease: rows are read and the transaction is committed, the **LLM is called with no open transaction**, embeddings are computed before taking the shared silo lock, and each key group is written in a short transaction that re-checks the memory and the buffer rows. If the call fails, the rows stay and the next trigger includes them. No row locks are held during extraction.
+- Facts are deduplicated by deterministic id (`uuid5` of silo and normalised fact), so a repeated fact is not stored twice.
+- Output is validated strictly (`{"facts": [...]}`), trimmed to the global caps and passed through a deterministic filter that drops secrets, URLs and injection-looking facts. An invalid answer or a provider rejection (400/413/422) drops that batch.
+- The extraction never delays the answer; if `AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS` jobs run, new triggers are skipped (`saturated`) and the turns wait for the next one.
+- A system AI service used for extraction is billed to the user of the turn.
+
+Limits: `AICT_MEMORY_MAX_FACTS_PER_EXTRACTION` (20), `AICT_MEMORY_MAX_CHARS_PER_FACT` (500), turn text 8000 chars, at most 200 buffered turns per conversation (oldest dropped). Buffered rows of conversations that never reach N stay until the conversation is deleted (there is no age-based sweep).
+
+## Exclusion, agent flag and kill switch
+
+| Control | Effect |
+|---|---|
+| Playground toggle / `exclude_from_memory` form field on `/chat`, `/chat/stream`, `/call`, `/call/stream` | Conversation excluded from writes (`true`), re-included (`false`), unchanged (omitted). Reading continues. Only later turns count after re-including. The state is `memory_excluded` on the conversation |
+| `Agent.memory_enabled` | Off: no tools, no writes; associations kept |
+| `AICT_AGENT_MEMORY_ENABLED=false` | Global kill switch, read on every call: no tools, no buffering, no extraction, no silos. CRUD keeps working |
+
+## Reset and delete
+
+Both require ADMINISTRATOR, remove the memories of **every** user and key, and run under one purge deadline per request (20 s).
+
+- `POST .../memories/{id}/reset` erases all silos; the memory and its agent links stay.
+- `DELETE .../memories/{id}` detaches the agent links first, then purges and deletes.
+- If the deadline is hit the request answers **503 + `Retry-After: 5`**. Retry until it succeeds. A failed delete leaves the memory in a "partially deleted, retry" state (agent links already detached) which the UI says explicitly.
+- Many keys make a purge slow. A planning spike measured about 124 s for 5000 PGVector collections (test hardware, varies), so App or user deletes with many keys may need several retries.
+
+Every path that can answer **503 + `Retry-After: 5`** (retry the same request):
+
+| Request | When |
+|---|---|
+| Memory `DELETE` / `reset` | Purge incomplete |
+| App delete, leaving an App, member removal, user deletion (admin) | Memory purge incomplete; nothing else is deleted |
+| Agent create/update that attaches or detaches memories | Lock timeout during the buffer cleanup ("Memory cleanup is busy") |
+| Conversation delete | Lock timeout ("Conversation is busy") |
+
+## Approvals
+
+A turn paused for human approval stores its buffer rows with no answer; on resume they are completed with the final answer and keep the original message and silo key. The resumed leg has **no memory tools** (approval routers do not carry the identity), and a paused tool call to a `recall_*` tool resumes as an invalid tool.
+
+## Service lifecycle
+
+- Memory services must be the App's own or system services; a retired service cannot be selected.
+- A memory with a retired embedding service is inactive (no read, no write). A retired extraction LLM skips extraction without fallback.
+- An embedding service used by a memory cannot be deleted (409); deleting an AI service clears the memory's `ai_service_id`. "Used by" lists memories with their role (embedding / extraction).
+
+## Cascades
+
+| Event | Result |
+|---|---|
+| Delete agent | Associations removed, silos kept |
+| Delete conversation | Its buffer rows removed |
+| Delete App | All its memories and silos purged first (503 retry if incomplete) |
+| Delete user | Their `user` silos in all Apps purged, their buffered turns removed; contributions to `open` and `external_id` silos are kept |
+| Member removed / leaves an App | Their `user` silos in that App purged |
+| Ownership transfer | The previous owner's `user` silos stay in the App |
+
+Agent export/import does not include memories.
+
+## Privacy and accepted risks
+
+- The public `external_id` is stored only as a plain `sha256`; the buffer holds the user text and answer until extraction. Logs and metrics carry ids and counts, never texts, facts or hashes.
+- **Public API keys.** Scope does not apply: the `external_id` is the key. Any API key of the App can read any `external_id` it knows, and guessable ids are brute-forceable from a database dump. Use opaque, non-guessable ids. A call without `external_id` on an `open` memory mixes data into the common silo.
+- **Poisoning and injection.** An `open` memory is shared across users, so one user can plant text another user's agent recalls. Combined with side-effecting tools this is a cross-user prompt-injection path: add [human approval](human-approval.md) rules to sensitive tools. The write filter reduces but does not remove the risk.
+- **LangSmith.** Extraction calls are not traced; agent traces of an App's LangSmith project do include recalled memory content.
+- **A client can change `external_id` between turns of one conversation**: the history of the earlier id is visible to the extractor writing for the new one.
+- **Quota.** Extraction with a system LLM is not quota-checked beforehand; it is counted afterwards.
+- **One collection per silo.** Cheap in PGVector; Qdrant degrades with thousands of collections, so prefer PGVector for memories with many keys. A future escape route is one collection per memory with a tenant filter, without changing the API.
+- **Residual race.** A member removed between the access check and the write may get one last write; revoked API keys' buffered turns are still written.
+- **Rename.** Renaming a memory breaks API clients that send the old name (422).
+
+## API summary
+
+| Area | Reference |
+|---|---|
+| Memories CRUD, reset, default prompt | [Internal API](../api/internal-api.md#memories) |
+| `memories`, `exclude_from_memory` | [Public API](../api/public-api.md#shared-memory-parameters) |
+| Variables | [Environment Variables](../reference/environment-variables.md#shared-agent-memory) |
+
+## See Also
+
+- [Agent System](../ai/agent-system.md) - conversation memory and `recall_*` tools
+- [RAG & Vector Stores](../ai/rag-vector-stores.md) - silos and collections
+- [User Deletion and App Transfer](user-deletion-and-app-transfer.md)

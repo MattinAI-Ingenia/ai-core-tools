@@ -178,6 +178,15 @@ with LangChain's `SummarizationMiddleware` (`backend/tools/middleware/factory.py
 The legacy `memory_max_messages`, `memory_max_tokens` and `memory_summarize_threshold` agent columns are
 kept for export/import compatibility but are no longer read.
 
+### Shared memories
+
+Agents can also attach long-term **Memories** (App-scoped fact stores), see [Shared Agent Memory](../guides/shared-memory.md).
+
+- **Read**: `_prepare_turn` resolves the active memories once per turn (no vector I/O, no silo creation) into `ctx.memories`; `create_agent` adds one `recall_<name>` tool per memory (`backend/tools/memory_tools.py`) and a prompt hint with the tool names only. Sub-agents resolve their own memories with the turn's identity.
+- **Flag**: `Agent.memory_enabled` (default `true`) switches read and write off while keeping the associations. `AICT_AGENT_MEMORY_ENABLED=false` disables the feature globally.
+- **Write**: `_finalize_turn` calls `record_turn` (`backend/services/memory_write_service.py`) for agents with `has_memory`, which buffers the turn in `memory_pending_turn` and schedules a background extraction every `write_every_n_turns`. Paused approval turns are completed on resume.
+- **Channels**: only the playground and the public API (`call`) pass `user_context["memory_identity"]`; every other channel has no memory.
+
 ## Retired Services
 
 When a service an agent needs (main LLM, OCR vision/text model, transcription, video, embedding of a linked silo, middleware LLM, or an agent-as-tool's LLM) is past its end of service, the turn fails with `ServiceRetiredError` (HTTP `409 SERVICE_RETIRED`, SSE `error` with `code: "service_retired"`, scheduled runs failed without retry). The exception is the sandbox service: a retired one disables the code interpreter for the turn instead of failing it ([details](rfc-sandbox-providers.md#sandbox-service-end-of-service)). See [Service End of Service](../guides/chat-bot/kb-ai-services.md#service-end-of-service) for the user-facing behavior.

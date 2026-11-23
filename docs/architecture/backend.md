@@ -160,6 +160,9 @@ async def create_agent(
 | **mcp_server_service** | MCP server lifecycle management |
 | **media_service** | Media file handling (images, audio, video) |
 | **memory_management_service** | Agent memory and context management |
+| **memory_service** | Shared-memory CRUD, reset/delete (purge in its own session), App/user/member cascades |
+| **memory_silo_service** | Memory silo keys (`u`/`e`/`o`), race-safe get-or-create, purge/reset with a per-silo advisory lock and a 20 s budget |
+| **memory_write_service** | Turn buffer (`memory_pending_turn`) and background fact extraction |
 | **origins_service** | CORS origin configuration |
 | **output_parser_service** | Output parser CRUD |
 | **rate_limit_service** | Rate limit configuration |
@@ -283,6 +286,16 @@ class Agent(Base):
 ```
 
 All models are imported in `backend/models/__init__.py` to ensure SQLAlchemy relationships are properly resolved.
+
+### Shared agent memory
+
+Design of [shared agent memory](../guides/shared-memory.md) (modules: `models/memory.py`, `repositories/memory_repository.py`, `services/memory_*.py`, `tools/memory_tools.py`, `tools/memory/settings.py`, `routers/internal/memories.py`):
+
+- **Hidden silos in one place**: `SiloRepository.visible_clause()` also excludes `Silo.memory_id IS NOT NULL`, and `is_temp_silo()` is true for them, so every list, quota, freeze and 404 check that already used the temp-silo rule covers memory silos. `get_by_id` stays unfiltered for internal use (retriever, purge).
+- **Turn buffer**: one `memory_pending_turn` row per (turn, active memory), deleted when processed; the id is the turn counter, so no checkpointer is read and the buffer purges itself. Extraction claims a session-level advisory lease per (conversation, memory), reads and commits, calls the LLM with no open transaction, computes embeddings before the shared silo lock and writes each key group in a short transaction (this replaced the initially planned row locks held during extraction).
+- **Background extraction**: fire-and-forget asyncio task bounded by `AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS`, running in a thread with its own session; saturated means skipped, not queued.
+- **Channel allow-list**: only routers that put `user_context["memory_identity"]` (playground, public `call`) have memory.
+- **Write vs purge**: writers take a shared advisory lock per silo, purge/reset the exclusive one.
 
 ## Schemas
 

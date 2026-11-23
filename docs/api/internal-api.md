@@ -152,8 +152,8 @@ See [App Export and Import](../guides/app-export-import.md) for details.
 | GET | `/{agent_id}` | Get agent details | viewer |
 | PUT | `/{agent_id}` | Update agent | editor |
 | DELETE | `/{agent_id}` | Delete agent | editor |
-| POST | `/{agent_id}/chat` | Execute agent chat (sync) | viewer |
-| POST | `/{agent_id}/chat/stream` | Execute agent chat (SSE stream) | viewer |
+| POST | `/{agent_id}/chat` | Execute agent chat (sync); optional form field `exclude_from_memory` (true excludes, false re-includes, omitted keeps; [details](../guides/shared-memory.md#exclusion-agent-flag-and-kill-switch)) | viewer |
+| POST | `/{agent_id}/chat/stream` | Execute agent chat (SSE stream); same `exclude_from_memory` field | viewer |
 | POST | `/{agent_id}/reset` | Reset conversation | viewer |
 | GET | `/{agent_id}/conversation-history` | Get conversation history | viewer |
 | POST | `/{agent_id}/upload-file` | Upload file for chat | viewer |
@@ -167,6 +167,24 @@ See [App Export and Import](../guides/app-export-import.md) for details.
 | PATCH | `/{agent_id}/marketplace-visibility` | Update marketplace visibility | editor |
 | GET | `/{agent_id}/marketplace-profile` | Get marketplace profile | viewer |
 | POST | `/{agent_id}/marketplace-profile` | Create/update marketplace profile | editor |
+
+Agent create/update/detail also carry `memories` (`[{memory_id, description}]`; omitted = untouched, a list replaces the set; ids must belong to the App, else 400) and `memory_enabled`; the agent form data adds `available_memories`. Conversations expose `memory_excluded`. See [Shared Agent Memory](../guides/shared-memory.md).
+
+### Memories
+
+**Base**: `/internal/apps/{app_id}/memories`
+
+| Method | Endpoint | Purpose | Min Role |
+|--------|----------|---------|----------|
+| GET | `/` | List memories (with `silo_count`, `agent_count`) | viewer |
+| GET | `/default-prompt` | Default extraction prompt | viewer |
+| GET | `/{memory_id}` | Memory details (prompt, agents) | viewer |
+| POST | `/` | Create memory (409 duplicate name, 400 invalid or retired service) | editor |
+| PUT | `/{memory_id}` | Update (`scope`, `vector_db_type`, `embedding_service_id` immutable: 400 if changed) | editor |
+| DELETE | `/{memory_id}` | Delete memory and all its data | administrator |
+| POST | `/{memory_id}/reset` | Erase all stored facts, keep the memory | administrator |
+
+A memory of another App answers 404. These requests answer **503 + `Retry-After: 5`**; retry the same request: memory `DELETE` and `reset` (purge incomplete), App delete, leaving an App, member removal and admin user deletion (memory purge incomplete), agent create/update that attaches or detaches memories (lock timeout, "Memory cleanup is busy"), and conversation delete (lock timeout). A failed memory `DELETE` leaves the memory in place with its agent links already detached; retrying completes it. Embedding services used by a memory cannot be deleted (409), and "used by" lists memories.
 
 ### Marketplace
 

@@ -168,6 +168,8 @@ search_params={"retrieval_count": 5}
 | `file_references` | JSON | No | Array of existing file IDs to include |
 | `search_params` | JSON | No | RAG search parameters |
 | `conversation_id` | int | No | Continue existing conversation |
+| `memories` | JSON object | No | `{"<memory name>": "<external_id>"}`, see [Shared memory parameters](#shared-memory-parameters) |
+| `exclude_from_memory` | bool | No | Exclude (`true`) or re-include (`false`) the conversation from memory writes |
 
 **Response**: `/call` returns one JSON body (see [Response fields](#response-fields)); the streaming variant `/call/stream` returns Server-Sent Events, for example:
 
@@ -209,6 +211,19 @@ Every event is `{"type": ..., "data": {...}}`. The `done` data carries `response
 **Memory behavior**:
 - **WITH memory**: If no `conversation_id`, new conversation auto-created and ID returned
 - **WITHOUT memory**: Each call is independent (no persistence)
+
+#### Shared memory parameters
+
+Both `/call` and `/call/stream` accept the same two form fields for [shared agent memories](../guides/shared-memory.md):
+
+- `memories`: JSON object `{"<memory name>": "<external_id>"}`, at most 20 entries, 16384 characters, `external_id` up to 255 characters (an empty one is ignored). Names match case-insensitively. The `external_id` is the silo key (the memory's `scope` does not apply). A memory without an `external_id` uses the common silo if it is `open` and is inactive if it is `user`. A known memory not attached to the agent is ignored.
+- `exclude_from_memory`: `true` excludes the conversation from writes, `false` re-includes it, omitted keeps the state. Accepted and without effect for agents without memory.
+
+Invalid JSON, a non-object, more than 20 entries, a non-string or invalid `external_id` (control characters, over 255), or an unknown memory name answer **422** (details never repeat names or ids) before the agent runs, even if the memory feature is off. Renaming a memory breaks clients that send the old name.
+
+If the database errors while resolving memory names, `/call` and `/call/stream` answer 503 (`Memory resolution temporarily unavailable`) before the agent runs; retry.
+
+**Security**: any API key of the App can read the memory of any `external_id` it knows, so use opaque, non-guessable ids; see [accepted risks](../guides/shared-memory.md#privacy-and-accepted-risks). Memory is not available on the approval resume endpoints.
 
 **Example with curl**:
 
@@ -522,8 +537,10 @@ See [A2A Integration](../ai/a2a-integration.md) for the full reference: URLs, vi
 | 403 | Forbidden (revoked API key) |
 | 404 | Not Found |
 | 409 | Conflict: a service the request needs is past its end of service (`error_code: "SERVICE_RETIRED"`) |
+| 422 | Invalid `memories` form field (or other invalid form field) on `/call` and `/call/stream` |
 | 429 | Too Many Requests (rate limit exceeded) |
 | 500 | Internal Server Error |
+| 503 | Memory name resolution temporarily unavailable (`/call`, `/call/stream`); retry |
 
 **Retired services**: chat and silo endpoints (including indexing and search) return `409` with `{"detail": "<service name, retirement date and deprecation notice>", "error_code": "SERVICE_RETIRED"}` when the agent's LLM, or the silo's embedding, transcription or video service, is retired. Streaming responses send an SSE `error` event with `code: "service_retired"`. The OpenAI-compatible endpoint returns `409`, or an error chunk when streaming. Retired services are not retried, so fix it by selecting another service. Public silo responses do not include `lifecycle_warnings` (internal API only). See [Service End of Service](../guides/chat-bot/kb-ai-services.md#service-end-of-service).
 

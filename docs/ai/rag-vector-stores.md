@@ -50,6 +50,10 @@ This naming convention ensures:
 - **Multi-tenancy**: Apps' silos don't interfere with each other
 - **Simple lookups**: Easy to find a silo's vectors
 
+### Memory silos
+
+[Shared agent memories](../guides/shared-memory.md) store their facts in **hidden silos** (`Silo.memory_id` set, `silo_type='MEMORY'`, named `memory_{id}_{u|e|o}_...`), one per user, `external_id` or common key, each with its own `silo_{id}` collection and the `vector_db_type` and embedding service of its memory. They are created on first write and are excluded from every silo list, quota, freeze, export and "used by", and answer 404 by id (the same rule as temporary chat silos, `SiloRepository.visible_clause()`). Qdrant with thousands of collections degrades: see [accepted risks](../guides/shared-memory.md#privacy-and-accepted-risks).
+
 ### Per-Silo Configuration
 
 Each silo has its own:

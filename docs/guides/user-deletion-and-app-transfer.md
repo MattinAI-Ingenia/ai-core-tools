@@ -95,6 +95,7 @@ On success: HTTP 200 with `{"message": "User 42 and all associated data have bee
 | User owns apps and `mode=block` | 409 | `{detail, owned_apps}` (see above) |
 | `transfer_to_user_id` does not exist or is inactive | 400 | Invalid recipient message |
 | Transfer would push recipient over their SaaS app limit | 409 | Tier limit message |
+| Memory data purge incomplete (shared memory) | 503 + `Retry-After` | Retry the request; see Known Limitations |
 
 The actor identity is always resolved from the session cookie — never from the request body.
 
@@ -307,6 +308,7 @@ The `owned_apps_count` field in the response shows the count. If you attempt to 
 - **In-flight requests**: deleting an app that is currently serving an active agent inference request is a hard delete — in-flight requests are not drained gracefully.
 - **OIDC/JWT tokens**: a deleted user's access token remains valid until its natural expiry (typically 30 minutes). Refresh tokens are revoked immediately via the DB cascade on `refresh_tokens`. In LOCAL auth mode, `POST /internal/admin/users/{user_id}/revoke-sessions` can force session termination before deletion.
 - **SaaS Stripe**: deleting a SaaS user removes the `subscriptions` row (class A cascade) but does not cancel a Stripe subscription. Handle Stripe cancellation manually before deleting the user.
+- **Shared agent memory**: deleting a user purges their `user`-scope memory silos in every App and their buffered turns before the user row is removed; their contributions to `open` and `external_id` silos are kept. If the purge is incomplete nothing else is deleted and the endpoint answers **503 + `Retry-After: 5`**; retry. Member removal and leaving an App do the same for that App. Ownership transfer does **not** purge the previous owner's `user` silos. See [Shared Agent Memory](shared-memory.md#cascades).
 - **Conversation checkpointer threads**: standalone `Conversation` rows are anonymised (user_id set to NULL). The LangGraph checkpointer threads associated with those conversations are cleaned only when the agent or app they belong to is deleted.
 - **ActionDropdown accessibility**: the delete action dropdown in the admin users table has a pre-existing keyboard navigation limitation that is tracked separately.
 

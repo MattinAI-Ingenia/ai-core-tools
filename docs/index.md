@@ -53,6 +53,7 @@
 - [Platform Chatbot](guides/platform-chatbot.md) — Configure a global AI assistant widget backed by any agent; includes knowledge base files and prompt template for a platform guide agent
 - [Human approval in the public API](guides/human-approval.md) — Answer agents' tool-approval requests from your application: pending results, decisions by id, expiry and error codes
 - [Skills](guides/skills.md) — Skill packages (SKILL.md frontmatter contract), zip import/export, system skills, sandbox activation, the opt-in skill router, and Claude Code plugin import
+- [Shared Agent Memory](guides/shared-memory.md) — Long-term memories per App: scopes and silo keys, `recall_*` tools, background extraction, exclusion, reset/delete, privacy and accepted risks, kill switch
 - [Chat in an App](guides/chat-bot/app-chat.md) — User guide to the App Chat: picking model, source, skills and MCP per message, files, privacy, warnings, hiding the menu entry
 - [Git Workflow & Release Process](guides/git-workflow.md) — GitFlow branching model, release workflow, hotfix process, versioning convention, and commit rules
 - [SharePoint Sync](guides/sharepoint-sync.md) — Index SharePoint and OneDrive drives into silos via Microsoft Graph delta queries; Azure setup and sync behaviour
