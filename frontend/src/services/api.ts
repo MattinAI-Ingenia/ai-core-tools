@@ -76,6 +76,7 @@ import type {
   Middleware,
   MiddlewarePayload,
   MiddlewareType,
+  MemoryScope,
 } from '../core/types';
 import type {
   ImportResponse,
@@ -173,6 +174,9 @@ export interface Agent {
   skill_ids?: number[];
   exposed_chat_filters?: string[];
   middleware_ids?: number[];
+  memories?: Array<{ memory_id: number; description: string }>;
+  memory_enabled?: boolean;
+  available_memories?: Array<{ memory_id: number; name: string; scope: MemoryScope }>;
   created_at: string;
   last_used_date: string | null;
   request_count: number;
@@ -577,6 +581,7 @@ export interface Conversation {
   updated_at: string;
   last_message?: string;
   message_count: number;
+  memory_excluded?: boolean;
 }
 
 export interface AttachedFile {
@@ -2496,9 +2501,12 @@ class ApiService {
     });
   }
 
-  async chatWithAgent(appId: number, agentId: number, message: string, files?: File[], searchParams?: any, conversationId?: number | null): Promise<{ response: string | Record<string, unknown>; conversation_id?: number }> {
+  async chatWithAgent(appId: number, agentId: number, message: string, files?: File[], searchParams?: any, conversationId?: number | null, excludeFromMemory?: boolean): Promise<{ response: string | Record<string, unknown>; conversation_id?: number }> {
     const formData = new FormData();
     formData.append('message', message);
+    if (excludeFromMemory !== undefined) {
+      formData.append('exclude_from_memory', String(excludeFromMemory));
+    }
     
     if (searchParams) {
       formData.append('search_params', JSON.stringify(searchParams));
@@ -2542,12 +2550,17 @@ class ApiService {
       files?: File[];
       searchParams?: unknown;
       conversationId?: number | null;
+      /** Sent on every message when the playground shows the memory toggle. */
+      excludeFromMemory?: boolean;
       onEvent: (event: StreamEvent) => void;
       signal?: AbortSignal;
     }
   ): Promise<void> {
     const formData = new FormData();
     formData.append('message', message);
+    if (options.excludeFromMemory !== undefined) {
+      formData.append('exclude_from_memory', String(options.excludeFromMemory));
+    }
 
     if (options.searchParams) {
       formData.append('search_params', JSON.stringify(options.searchParams));
@@ -2921,6 +2934,7 @@ class ApiService {
     session_id?: string | null;
     messages: Array<{ role: string; content: string }>;
     pending_approval?: HitlPendingApproval | null;
+    memory_excluded?: boolean;
   }> {
     return this.request(`/internal/conversations/${conversationId}/history`);
   }

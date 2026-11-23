@@ -130,6 +130,7 @@ export const SERVICE_USAGE_STRINGS = {
     get silos() { return i18n.t('serviceUsage.sections.silos'); },
     get repositories() { return i18n.t('serviceUsage.sections.repositories'); },
     get middlewares() { return i18n.t('serviceUsage.sections.middlewares'); },
+    get memories() { return i18n.t('serviceUsage.sections.memories'); },
     get scheduledTasks() { return i18n.t('serviceUsage.sections.scheduledTasks'); },
   },
   appLabel: (name: string) => i18n.t('serviceUsage.appLabel', { name }),
@@ -147,6 +148,10 @@ export const SERVICE_USAGE_STRINGS = {
     get embedding() { return i18n.t('serviceUsage.siloRoles.embedding'); },
     get transcription() { return i18n.t('serviceUsage.siloRoles.transcription'); },
     get video() { return i18n.t('serviceUsage.siloRoles.video'); },
+  },
+  memoryRoles: {
+    get embedding() { return i18n.t('serviceUsage.memoryRoles.embedding'); },
+    get extraction() { return i18n.t('serviceUsage.memoryRoles.extraction'); },
   },
   get reindexWarning() { return i18n.t('serviceUsage.reindexWarning'); },
   get moveTitle() { return i18n.t('serviceUsage.moveTitle'); },

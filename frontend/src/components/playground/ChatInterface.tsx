@@ -28,6 +28,7 @@ import type { ChatTurnConfig, ChatTurnInfo } from '../../types/appChat';
 import type { VideoTimestamp } from './VideoPlayer';
 import { LoadingState } from '../ui/LoadingState';
 import ButtonApp from '../ui/ButtonApp';
+import { FormCheckbox } from '../ui/FormField';
 import { SegmentedTabs } from '../ui/SegmentedTabs';
 import { ChatTransportError, createAgentPlaygroundTransport } from './chatTransport';
 import type { ChatMessageModel, ChatTransport, TransportFile } from './chatTransport';
@@ -64,6 +65,11 @@ interface ChatInterfaceBaseProps {
   vectorDbType?: string;
   /** Extra controls rendered at the start of the chat toolbar (left of "Reset"). */
   toolbarStart?: React.ReactNode;
+  /**
+   * Playground only: show the "exclude from memory" toggle (agent with conversation memory, memories enabled and
+   * at least one linked). Its value travels with every message as `exclude_from_memory`.
+   */
+  showMemoryToggle?: boolean;
   /** When set, the "Reset" button is drawn inside this element (a page-level header slot) instead of the toolbar. */
   resetButtonTarget?: HTMLElement | null;
   /** Height classes of the chat card on `sm` and up. Defaults to the playground's `sm:h-[calc(100vh-20rem)]`. */
@@ -109,6 +115,7 @@ function ChatInterface({
   metadataFields,
   vectorDbType,
   toolbarStart,
+  showMemoryToggle = false,
   resetButtonTarget,
   cardHeightClassName = 'sm:h-[calc(100vh-20rem)]',
   wide = false,
@@ -133,6 +140,9 @@ function ChatInterface({
     undefined
   );
   const [filtersKey, setFiltersKey] = useState(0);
+  // Starts false for a new conversation; a loaded conversation restores its stored value (see the history load).
+  const [excludeFromMemory, setExcludeFromMemory] = useState(false);
+  const memoryToggleId = useId();
   const [chatFilters, setChatFilters] = useState<ChatFilterField[]>([]);
   const [exposedFilterValues, setExposedFilterValues] = useState<ChatFilterSelection>({});
   /** UI-only state to render the floating "scroll to bottom" button. Behaviour
@@ -319,6 +329,7 @@ function ChatInterface({
           }
           // Restore an approval the conversation is still waiting for (e.g. after a reload).
           if (approvals) setPendingApproval(response.pendingApproval ?? null);
+          setExcludeFromMemory(response.memoryExcluded ?? false);
         }
 
         if (response.messages.length > 0) {
@@ -628,6 +639,7 @@ function ChatInterface({
       const result = await sendMessage(messageText, {
         conversationId: currentConversationId,
         searchParams,
+        ...(showMemoryToggle ? { excludeFromMemory } : {}),
       });
 
       if (!isAlive()) {
@@ -1106,6 +1118,18 @@ function ChatInterface({
           {/* Toolbar — optional start controls (e.g. conversations) + reset at the right */}
           <div className="flex flex-wrap items-center gap-2 px-6 pt-3 pb-1">
             {toolbarStart}
+            {showMemoryToggle && (
+              <div className="min-w-0 max-w-full">
+                <FormCheckbox
+                  id={memoryToggleId}
+                  variant="toggle"
+                  label={t('agentPlayground.excludeFromMemory')}
+                  helpText={t('agentPlayground.excludeFromMemoryHelp')}
+                  checked={excludeFromMemory}
+                  onChange={(e) => setExcludeFromMemory(e.target.checked)}
+                />
+              </div>
+            )}
             {resetButtonTarget ? createPortal(resetButton, resetButtonTarget) : <div className="ml-auto">{resetButton}</div>}
           </div>
 

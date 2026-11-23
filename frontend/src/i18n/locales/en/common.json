@@ -2020,6 +2020,7 @@
       "silos": "Silos",
       "repositories": "Repositories",
       "middlewares": "Middlewares",
+      "memories": "Memories",
       "scheduledTasks": "Scheduled tasks"
     },
     "appLabel": "App: {{name}}",
@@ -2037,6 +2038,10 @@
       "embedding": "Embedding",
       "transcription": "Transcription",
       "video": "Video"
+    },
+    "memoryRoles": {
+      "embedding": "Embedding",
+      "extraction": "Extraction"
     },
     "reindexWarning": "Retiring this embedding service makes the silos listed here unusable. Re-index each silo into another embedding service before the end-of-service date.",
     "moveTitle": "Move agents to another AI service",
@@ -4214,6 +4219,19 @@
       "moveUp": "Move {{name}} up",
       "moveDown": "Move {{name}} down"
     },
+    "memories": {
+      "title": "Memories",
+      "subtitle": "Shared long-term memories this agent can recall and write to",
+      "emptyTitle": "No memories available",
+      "emptyDescription": "Create memories in this app to share what agents learn across conversations.",
+      "manage": "Manage memories",
+      "enabled": "Use memories",
+      "enabledHelp": "Turn off to stop recalling and writing memories without removing the links below.",
+      "requiresConversational": "Generating memories requires conversation memory. Without it, the agent can only recall its memories.",
+      "selectMemory": "Select {{name}}",
+      "descriptionLabel": "Tool description for {{name}}",
+      "descriptionHelp": "Each description tells the model when to recall that memory (up to 1000 characters)."
+    },
     "validation": {
       "nameRequired": "The agent name is required.",
       "aiServiceRequired": "Select an AI service for the agent.",
@@ -4221,7 +4239,8 @@
       "summaryTitle_other": "Check {{count}} fields",
       "promptTemplateQuestion": "The Prompt Template must include {question} before saving.",
       "scoreThresholdRequired": "A score threshold is required when using similarity score threshold search.",
-      "mediaEmbeddingRequired": "Conversational agents require a media embedding service in Media Processing."
+      "mediaEmbeddingRequired": "Conversational agents require a media embedding service in Media Processing.",
+      "memoryDescriptionRequired": "Add a description for every selected memory."
     },
     "noAiServices": {
       "title": "No AI Services Configured",
@@ -4417,6 +4436,8 @@
     "notFoundMessage": "The requested agent could not be found.",
     "editPrompts": "Edit Prompts",
     "memory": "Memory",
+    "excludeFromMemory": "Exclude from memory",
+    "excludeFromMemoryHelp": "Nothing from this conversation is saved to the agent's memories.",
     "conversations": "Conversations",
     "chat": {
       "reset": "Reset",

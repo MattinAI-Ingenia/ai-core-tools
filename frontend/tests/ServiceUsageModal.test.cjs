@@ -29,6 +29,7 @@ const usage = {
   silos: [],
   repositories: [],
   middlewares: [],
+  memories: [],
   scheduled_tasks: [],
   apps_using_as_default: [],
 };
@@ -47,10 +48,12 @@ const strings = {
     silos: 'Silos',
     repositories: 'Repositories',
     middlewares: 'Middlewares',
+    memories: 'Memories',
     scheduledTasks: 'Scheduled tasks',
   },
   agentRoles: { llm: 'LLM' },
   siloRoles: {},
+  memoryRoles: { embedding: 'Embedding', extraction: 'Extraction' },
   moveTitle: 'Move agents',
   moveCount: (count) => `${count} agents use this service`,
   moveNone: 'No agents use this service',
@@ -72,7 +75,7 @@ function deferredFlush() {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-function mount(apiService) {
+function mount(apiService, scope = 'app') {
   const states = [];
   const refs = [];
   const memoValues = [];
@@ -155,7 +158,7 @@ function mount(apiService) {
       const view = exports.default({
         onClose() {},
         kind: 'ai',
-        scope: 'app',
+        scope,
         appId: 2,
         serviceId: 10,
         serviceName: 'Source service',
@@ -221,4 +224,39 @@ test('shows target-load errors and retries loading target services', async () =>
   assert.ok(elements(recoveredView).some(
     (node) => node.type === 'FormSelect' && node.props.options.some((option) => option.value === 20),
   ));
+});
+
+test('lists the memories that use the service with their roles', async () => {
+  const page = mount({
+    getAIServices: async () => [],
+    getAIServiceUsedBy: async () => ({
+      ...usage,
+      memories: [{ memory_id: 5, name: 'Team notes', roles: ['embedding', 'extraction'], app_id: 2 }],
+    }),
+  });
+  page.render();
+  await deferredFlush();
+  const nodes = elements(page.render());
+  const section = nodes.find((node) => node.props?.title === 'Memories');
+  assert.ok(section, 'a Memories section is rendered');
+  assert.equal(section.props.count, 1);
+  const entry = elements(section.props.children).find((node) => node.props?.name === 'Team notes');
+  assert.ok(entry, 'the memory is listed');
+  assert.equal(entry.props.detail, 'Embedding, Extraction');
+  assert.equal(entry.props.to, '/apps/2/memories');
+});
+
+test('memory entries show the app name only in system scope', async () => {
+  for (const [scope, expected] of [['system', 'Acme'], ['app', null]]) {
+    const page = mount({
+      getAIServices: async () => [],
+      getSystemAIServiceUsedBy: async () => ({ ...usage, memories: [{ memory_id: 5, name: 'Notes', roles: ['embedding'], app_id: 2, app_name: 'Acme' }] }),
+      getAIServiceUsedBy: async () => ({ ...usage, memories: [{ memory_id: 5, name: 'Notes', roles: ['embedding'], app_id: 2, app_name: 'Acme' }] }),
+    }, scope);
+    page.render();
+    await deferredFlush();
+    const entry = elements(page.render()).find((node) => node.props?.name === 'Notes');
+    assert.ok(entry);
+    assert.equal(entry.props.appName ?? null, expected);
+  }
 });

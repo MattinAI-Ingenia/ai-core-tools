@@ -1,0 +1,151 @@
+import { Brain } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import type { MemoryScope } from '../../core/types';
+import Alert from '../ui/Alert';
+import { ButtonApp } from '../ui/ButtonApp';
+import { ButtonCard } from '../ui/ButtonCard';
+import { CardApp } from '../ui/CardApp';
+import { FormCheckbox, FormTextArea } from '../ui/FormField';
+
+export interface AgentMemoryOption {
+  memory_id: number;
+  name: string;
+  scope: MemoryScope;
+}
+
+export interface AgentMemoryLink {
+  memory_id: number;
+  description: string;
+}
+
+/** Same limit as the backend (`description` 1..1000 after stripping). */
+export const MEMORY_LINK_DESCRIPTION_MAX = 1000;
+
+/** DOM id of the textarea the form focuses when a description is missing (the first blank one). */
+export const FIRST_BLANK_MEMORY_DESCRIPTION_ID = 'memory_description';
+
+interface AgentMemoriesCardProps {
+  readonly memories: readonly AgentMemoryOption[];
+  readonly links: readonly AgentMemoryLink[];
+  readonly memoryEnabled: boolean;
+  /** Conversation memory (`has_memory`): memories can only be written from conversations. */
+  readonly hasMemory: boolean;
+  /** Shows the "description required" error on blank descriptions (after a save attempt). */
+  readonly showErrors: boolean;
+  readonly onChange: (links: AgentMemoryLink[]) => void;
+  readonly onEnabledChange: (enabled: boolean) => void;
+  readonly onManage: () => void;
+}
+
+/** Pick the shared memories an agent can recall, each with the description its recall tool shows the model. */
+function AgentMemoriesCard({
+  memories, links, memoryEnabled, hasMemory, showErrors, onChange, onEnabledChange, onManage,
+}: AgentMemoriesCardProps) {
+  const { t } = useTranslation('common');
+  const byId = new Map(links.map((l) => [l.memory_id, l]));
+  const selected = memories.filter((m) => byId.has(m.memory_id));
+  const firstBlankId = selected.find((m) => !byId.get(m.memory_id)?.description.trim())?.memory_id;
+
+  const toggle = (memory: AgentMemoryOption) => {
+    onChange(
+      byId.has(memory.memory_id)
+        ? links.filter((l) => l.memory_id !== memory.memory_id)
+        : [...links, { memory_id: memory.memory_id, description: '' }],
+    );
+  };
+
+  const setDescription = (memoryId: number, description: string) =>
+    onChange(links.map((l) => (l.memory_id === memoryId ? { ...l, description } : l)));
+
+  return (
+    <CardApp
+      titulo={t('agentFormPage.memories.title')}
+      icon={Brain}
+      subtitulo={t('agentFormPage.memories.subtitle')}
+    >
+      {memories.length === 0 ? (
+        <div className="text-center py-8">
+          <div className="w-16 h-16 rounded-full bg-bronze-bg-soft dark:bg-bronze-bg-soft-dark flex items-center justify-center mx-auto mb-4">
+            <Brain className="w-8 h-8 text-bronze dark:text-bronze-dark" aria-hidden="true" />
+          </div>
+          <h4 className="text-lg font-medium text-fg dark:text-fg-dark mb-2">
+            {t('agentFormPage.memories.emptyTitle')}
+          </h4>
+          <p className="text-fg-tertiary dark:text-fg-tertiary-dark mb-4">
+            {t('agentFormPage.memories.emptyDescription')}
+          </p>
+          <ButtonApp
+            label={t('agentFormPage.memories.manage')}
+            onClick={onManage}
+            variant="primary"
+            size="medium"
+            icon={<Brain className="w-4 h-4" aria-hidden="true" />}
+            className="mx-auto mb-4"
+          />
+        </div>
+      ) : (
+        <>
+          <FormCheckbox
+            id="memory_enabled"
+            variant="toggle"
+            label={t('agentFormPage.memories.enabled')}
+            helpText={t('agentFormPage.memories.enabledHelp')}
+            checked={memoryEnabled}
+            onChange={(e) => onEnabledChange(e.target.checked)}
+            className="mb-4"
+            ariaDescribedBy={hasMemory ? undefined : 'memory_requires_conversational'}
+          />
+
+          {!hasMemory && (
+            <div id="memory_requires_conversational" className="mb-4">
+              <Alert type="warning" polite message={t('agentFormPage.memories.requiresConversational')} />
+            </div>
+          )}
+
+          <div role="group" aria-label={t('agentFormPage.memories.title')} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {memories.map((memory) => (
+              <ButtonCard
+                key={memory.memory_id}
+                onClick={() => toggle(memory)}
+                ariaLabel={t('agentFormPage.memories.selectMemory', { name: memory.name })}
+                variant="selectable-check"
+                selected={byId.has(memory.memory_id)}
+                checkboxLabel={memory.name}
+                checkboxHelpText={t(`memoriesPage.scopes.${memory.scope}`)}
+                className="min-w-0 [overflow-wrap:anywhere]"
+              />
+            ))}
+          </div>
+
+          {selected.length > 0 && (
+            <div className="mt-6 space-y-4">
+              <p className="text-xs text-fg-secondary dark:text-fg-secondary-dark">
+                {t('agentFormPage.memories.descriptionHelp')}
+              </p>
+              {selected.map((memory) => {
+                const description = byId.get(memory.memory_id)?.description ?? '';
+                const blank = !description.trim();
+                return (
+                  <FormTextArea
+                    key={memory.memory_id}
+                    id={memory.memory_id === firstBlankId ? FIRST_BLANK_MEMORY_DESCRIPTION_ID : `memory_description_${memory.memory_id}`}
+                    label={t('agentFormPage.memories.descriptionLabel', { name: memory.name })}
+                    value={description}
+                    onChange={(e) => setDescription(memory.memory_id, e.target.value)}
+                    maxLength={MEMORY_LINK_DESCRIPTION_MAX}
+                    required
+                    rows={2}
+                    ariaInvalid={showErrors && blank}
+                    error={showErrors && blank ? t('agentFormPage.validation.memoryDescriptionRequired') : undefined}
+                  />
+                );
+              })}
+            </div>
+          )}
+        </>
+      )}
+    </CardApp>
+  );
+}
+
+export default AgentMemoriesCard;

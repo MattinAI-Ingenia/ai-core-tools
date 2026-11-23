@@ -8,6 +8,12 @@ import { errorMessage } from '../constants/messages';
 import { DEFAULT_AGENT_TEMPERATURE, DEFAULT_PROMPT_TEMPLATE } from '../constants/agentConstants';
 import Alert from '../components/ui/Alert';
 import AgentMiddlewaresCard, { type AgentMiddlewareOption } from '../components/forms/AgentMiddlewaresCard';
+import AgentMemoriesCard, {
+  FIRST_BLANK_MEMORY_DESCRIPTION_ID,
+  type AgentMemoryLink,
+  type AgentMemoryOption,
+} from '../components/forms/AgentMemoriesCard';
+import { buildMemoryLinksPayload, hasBlankMemoryDescription } from '../components/forms/agentMemories';
 import { Badge,ProviderBadge } from '../components/ui/Badge';
 import { TagInput } from '../components/ui/TagInput';
 import { Tabs } from '../components/ui/Tabs';
@@ -98,6 +104,9 @@ interface Agent {
   mcp_configs: Array<{ config_id: number; name: string }>;
   skills: Array<{ skill_id: number; name: string; description?: string; is_enabled?: boolean; is_system?: boolean }>;
   middlewares?: AgentMiddlewareOption[];
+  memories?: AgentMemoryLink[];
+  memory_enabled?: boolean;
+  available_memories?: AgentMemoryOption[];
 }
 
 interface AgentFormData {
@@ -121,6 +130,8 @@ interface AgentFormData {
   skill_ids: number[];
   exposed_chat_filters: string[];
   middleware_ids: number[];
+  memories: AgentMemoryLink[];
+  memory_enabled: boolean;
   // OCR-specific fields
   vision_service_id?: number;
   vision_system_prompt?: string;
@@ -248,6 +259,7 @@ const AGENT_FIELDS = {
   service_id: { tab: 'configuration', id: 'ai_service' },
   rag_score_threshold: { tab: 'configuration', id: 'rag_score_threshold' },
   media_embedding_service_id: { tab: 'configuration', id: 'media_embedding_service' },
+  memory_descriptions: { tab: 'advanced', id: FIRST_BLANK_MEMORY_DESCRIPTION_ID },
 } as const;
 type AgentFieldKey = keyof typeof AGENT_FIELDS;
 /** Field -> message. Insertion order follows tab order, then visual order within the tab. */
@@ -335,6 +347,8 @@ function AgentFormPage() {
     skill_ids: [],
     exposed_chat_filters: [],
     middleware_ids: [],
+    memories: [],
+    memory_enabled: true,
     rag_k: 10,
     rag_search_type: 'similarity',
     rag_score_threshold: null,
@@ -463,6 +477,8 @@ function AgentFormPage() {
         skill_ids: response.skill_ids || [],
         exposed_chat_filters: response.exposed_chat_filters || [],
         middleware_ids: response.middleware_ids || [],
+        memories: response.memories || [],
+        memory_enabled: response.memory_enabled ?? true,
         // OCR-specific fields
         vision_service_id: response.vision_service_id || undefined,
         vision_system_prompt: response.vision_system_prompt || '',
@@ -672,6 +688,10 @@ function AgentFormPage() {
     if (formData.has_memory && !formData.media_embedding_service_id) {
       errors.media_embedding_service_id = t('agentFormPage.validation.mediaEmbeddingRequired');
     }
+    // Each memory link needs the description its recall tool shows the model.
+    if (hasBlankMemoryDescription(formData.memories, agent?.available_memories ?? [])) {
+      errors.memory_descriptions = t('agentFormPage.validation.memoryDescriptionRequired');
+    }
     return errors;
   };
 
@@ -742,6 +762,8 @@ function AgentFormPage() {
       skill_ids: formData.skill_ids,
       exposed_chat_filters: formData.exposed_chat_filters,
       middleware_ids: formData.middleware_ids,
+      memories: buildMemoryLinksPayload(formData.memories),
+      memory_enabled: formData.memory_enabled,
       // OCR-specific fields
       vision_service_id: formData.vision_service_id,
       vision_system_prompt: formData.vision_system_prompt,
@@ -1617,6 +1639,20 @@ function AgentFormPage() {
                   onChange={(ids) => setFormData((prev) => ({ ...prev, middleware_ids: ids }))}
                   onRequireMemory={() => setFormData((prev) => ({ ...prev, has_memory: true }))}
                   onManage={() => navigate(`/apps/${appId}/middlewares`)}
+                />
+              )}
+
+              {/* Memories Card - Only for regular agents */}
+              {agent?.available_memories && formData.type !== 'ocr_agent' && (
+                <AgentMemoriesCard
+                  memories={agent.available_memories}
+                  links={formData.memories}
+                  memoryEnabled={formData.memory_enabled}
+                  hasMemory={formData.has_memory}
+                  showErrors={!!fieldErrors.memory_descriptions}
+                  onChange={(links) => setFormData((prev) => ({ ...prev, memories: links }))}
+                  onEnabledChange={(enabled) => setFormData((prev) => ({ ...prev, memory_enabled: enabled }))}
+                  onManage={() => navigate(`/apps/${appId}/memories`)}
                 />
               )}
 

@@ -412,6 +412,7 @@ function ServiceUsageModal({
       u.silos.length +
       u.repositories.length +
       u.middlewares.length +
+      u.memories.length +
       u.scheduled_tasks.length +
       defaultApps.length;
     return (
@@ -491,6 +492,18 @@ function ServiceUsageModal({
               to={`${base(m.app_id)}/middlewares`}
               name={m.name}
               detail={m.middleware_type}
+              canNavigate={canNavigate}
+              appName={scopedApp(m.app_name)}
+            />
+          ))}
+        </Section>
+        <Section title={S.sections.memories} count={u.memories.length}>
+          {u.memories.map((m) => (
+            <Entry
+              key={m.memory_id}
+              to={`${base(m.app_id)}/memories`}
+              name={m.name}
+              detail={m.roles.map((r) => S.memoryRoles[r] ?? r).join(', ')}
               canNavigate={canNavigate}
               appName={scopedApp(m.app_name)}
             />

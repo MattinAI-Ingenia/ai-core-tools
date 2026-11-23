@@ -221,6 +221,13 @@ export interface ServiceUsage {
     readonly app_id: number;
     readonly app_name?: string | null;
   }[];
+  readonly memories: readonly {
+    readonly memory_id: number;
+    readonly name: string;
+    readonly roles: readonly ('embedding' | 'extraction')[];
+    readonly app_id: number;
+    readonly app_name?: string | null;
+  }[];
   readonly scheduled_tasks: readonly {
     readonly task_id: number;
     readonly name: string;

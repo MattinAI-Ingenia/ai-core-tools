@@ -21,6 +21,8 @@ export interface TransportHistory {
   /** Playground only (media is session-scoped). */
   readonly sessionId?: string | null;
   readonly pendingApproval?: HitlPendingApproval | null;
+  /** Playground only: the conversation is kept out of the agent's memories. */
+  readonly memoryExcluded?: boolean;
 }
 
 /** An attached file, in the shape `ChatInterface` keeps. */
@@ -124,6 +126,7 @@ export function createAgentPlaygroundTransport(appId: number, agentId: number): 
           messages: response.messages ?? [],
           sessionId: response.session_id,
           pendingApproval: response.pending_approval ?? null,
+          memoryExcluded: response.memory_excluded ?? false,
         };
       }
       const response = await apiService.getConversationHistory(appId, agentId);

@@ -2020,6 +2020,7 @@
       "silos": "Silos",
       "repositories": "Repositorios",
       "middlewares": "Middlewares",
+      "memories": "Memorias",
       "scheduledTasks": "Tareas programadas"
     },
     "appLabel": "Aplicación: {{name}}",
@@ -2037,6 +2038,10 @@
       "embedding": "Embeddings",
       "transcription": "Transcripción",
       "video": "Vídeo"
+    },
+    "memoryRoles": {
+      "embedding": "Embeddings",
+      "extraction": "Extracción"
     },
     "reindexWarning": "Al retirar este servicio de embeddings, los silos que aparecen aquí dejarán de funcionar. Vuelve a indexar cada silo con otro servicio antes de la fecha de fin.",
     "moveTitle": "Mover agentes a otro servicio de IA",
@@ -4214,6 +4219,19 @@
       "moveUp": "Mover {{name}} arriba",
       "moveDown": "Mover {{name}} abajo"
     },
+    "memories": {
+      "title": "Memorias",
+      "subtitle": "Memorias compartidas a largo plazo que este agente puede consultar y en las que puede escribir",
+      "emptyTitle": "No hay memorias disponibles",
+      "emptyDescription": "Crea memorias en esta aplicación para compartir lo que aprenden los agentes entre conversaciones.",
+      "manage": "Administrar memorias",
+      "enabled": "Usar memorias",
+      "enabledHelp": "Desactívalo para dejar de consultar y escribir memorias sin quitar los vínculos de abajo.",
+      "requiresConversational": "La generación de memorias requiere memoria de conversación. Sin ella, el agente solo podrá consultar sus memorias.",
+      "selectMemory": "Seleccionar {{name}}",
+      "descriptionLabel": "Descripción de la herramienta para {{name}}",
+      "descriptionHelp": "Cada descripción indica al modelo cuándo consultar esa memoria (hasta 1000 caracteres)."
+    },
     "validation": {
       "nameRequired": "El nombre del agente es obligatorio.",
       "aiServiceRequired": "Selecciona un servicio de IA para el agente.",
@@ -4221,7 +4239,8 @@
       "summaryTitle_other": "Revisa {{count}} campos",
       "promptTemplateQuestion": "La plantilla del prompt debe incluir {question} antes de guardar.",
       "scoreThresholdRequired": "Se requiere un umbral de puntuación al usar la búsqueda por umbral de similitud.",
-      "mediaEmbeddingRequired": "Los agentes conversacionales requieren un servicio de embeddings de medios en Procesamiento multimedia."
+      "mediaEmbeddingRequired": "Los agentes conversacionales requieren un servicio de embeddings de medios en Procesamiento multimedia.",
+      "memoryDescriptionRequired": "Añade una descripción a cada memoria seleccionada."
     },
     "noAiServices": {
       "title": "No hay servicios de IA configurados",
@@ -4417,6 +4436,8 @@
     "notFoundMessage": "No se ha encontrado el agente solicitado.",
     "editPrompts": "Editar prompts",
     "memory": "Memoria",
+    "excludeFromMemory": "Excluir de la memoria",
+    "excludeFromMemoryHelp": "Nada de esta conversación se guardará en las memorias del agente.",
     "conversations": "Conversaciones",
     "chat": {
       "reset": "Reiniciar conversación",

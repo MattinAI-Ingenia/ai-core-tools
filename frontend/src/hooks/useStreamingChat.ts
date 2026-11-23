@@ -74,6 +74,8 @@ export interface StreamFnOptions {
   readonly conversationId?: number | null;
   /** Answer a pending human-in-the-loop approval instead of sending a message. */
   readonly resume?: HitlResume;
+  /** Playground only: keep this turn out of the agent's memories. */
+  readonly excludeFromMemory?: boolean;
   readonly onEvent: (event: StreamEvent) => void;
   readonly signal?: AbortSignal;
 }
@@ -85,6 +87,7 @@ interface SendOptions {
   readonly conversationId?: number | null;
   readonly searchParams?: any;
   readonly resume?: HitlResume;
+  readonly excludeFromMemory?: boolean;
 }
 
 interface UseStreamingChatReturn {
@@ -321,6 +324,7 @@ export function useStreamingChat(streamFn: StreamFn): UseStreamingChatReturn {
           searchParams: options?.searchParams,
           conversationId: options?.conversationId,
           resume: options?.resume,
+          excludeFromMemory: options?.excludeFromMemory,
           signal: abortController.signal,
           onEvent: (event: StreamEvent) => {
             switch (event.type) {
