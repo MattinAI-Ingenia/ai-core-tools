@@ -66,6 +66,7 @@ const NAVIGATION_LABELS: Record<string, { name: string; translationKey: string }
   '/apps/:appId/mcp-servers': { name: 'MCP Servers', translationKey: 'breadcrumbs.navigation.mcpServers' },
   '/apps/:appId/metrics': { name: 'Metrics', translationKey: 'breadcrumbs.navigation.metrics' },
   '/apps/:appId/skills': { name: 'Skills', translationKey: 'breadcrumbs.navigation.skills' },
+  '/apps/:appId/memories': { name: 'Memories', translationKey: 'breadcrumbs.navigation.memories' },
   '/apps/:appId/middlewares': { name: 'Middlewares', translationKey: 'breadcrumbs.navigation.middlewares' },
   '/apps/:appId/settings': { name: 'App Settings', translationKey: 'breadcrumbs.navigation.appSettings' },
   '/apps/:appId/settings/general': { name: 'General', translationKey: 'breadcrumbs.navigation.general' },

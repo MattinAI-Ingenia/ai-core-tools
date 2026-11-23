@@ -1,0 +1,270 @@
+import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { apiService, type AIService, type EmbeddingService } from '../../services/api';
+import type { MemoryDetail, MemoryPayload, MemoryScope, MemoryVectorDbType } from '../../core/types';
+import { selectableServiceOptions, serviceOptionLabel } from '../../utils/serviceLifecycle';
+import FormActions from '../ui/FormActions';
+import Alert from '../ui/Alert';
+import { FormField, FormSelect, FormTextArea } from '../ui/FormField';
+
+// Limits mirror backend/schemas/memory_schemas.py so errors show before saving.
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]*$/;
+const MAX_PROMPT = 10000;
+const SCOPES: readonly MemoryScope[] = ['user', 'open'];
+const VECTOR_DBS: readonly MemoryVectorDbType[] = ['PGVECTOR', 'QDRANT'];
+
+export interface MemoryFormProps {
+  /** Loaded memory when editing; null/undefined to create. */
+  readonly memory?: MemoryDetail | null;
+  readonly appId: number;
+  readonly onSubmit: (data: MemoryPayload) => Promise<void>;
+  readonly onCancel: () => void;
+  /** Reports whether the form differs from what it opened with (unsaved changes). */
+  readonly onDirtyChange?: (dirty: boolean) => void;
+}
+
+type FieldKey = 'name' | 'embedding' | 'prompt' | 'recallK' | 'writeEvery';
+
+const FIELD_IDS: Record<FieldKey, string> = {
+  name: 'mem-name',
+  embedding: 'mem-embedding',
+  prompt: 'mem-prompt',
+  recallK: 'mem-recall-k',
+  writeEvery: 'mem-write-every',
+};
+
+function inRange(v: number, min: number, max: number): boolean {
+  return Number.isInteger(v) && v >= min && v <= max;
+}
+
+function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange }: MemoryFormProps) {
+  const { t } = useTranslation('common');
+  const isEditing = !!memory;
+  const [name, setName] = useState(memory?.name ?? '');
+  const [description, setDescription] = useState(memory?.description ?? '');
+  const [scope, setScope] = useState<MemoryScope>(memory?.scope ?? 'user');
+  const [vectorDb, setVectorDb] = useState<MemoryVectorDbType>(memory?.vector_db_type ?? 'PGVECTOR');
+  const [embeddingId, setEmbeddingId] = useState(memory ? String(memory.embedding_service_id) : '');
+  const [aiServiceId, setAiServiceId] = useState(memory?.ai_service_id ? String(memory.ai_service_id) : '');
+  // On create the default prompt is preloaded (editable) and sent explicitly: the backend never substitutes it.
+  const [prompt, setPrompt] = useState(memory?.extraction_prompt ?? '');
+  const [recallK, setRecallK] = useState(String(memory?.recall_k ?? 5));
+  const [writeEvery, setWriteEvery] = useState(String(memory?.write_every_n_turns ?? 5));
+
+  const [embeddings, setEmbeddings] = useState<EmbeddingService[]>([]);
+  const [aiServices, setAiServices] = useState<AIService[]>([]);
+  const [submitAttempted, setSubmitAttempted] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const serverErrorRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (serverError) serverErrorRef.current?.focus();
+  }, [serverError]);
+
+  useEffect(() => {
+    apiService.getEmbeddingServices(appId).then(setEmbeddings).catch(() => setEmbeddings([]));
+    apiService.getAIServices(appId).then(setAiServices).catch(() => setAiServices([]));
+  }, [appId]);
+
+  const [defaultPromptLoaded, setDefaultPromptLoaded] = useState(isEditing);
+  useEffect(() => {
+    if (isEditing) return;
+    apiService.getMemoryDefaultPrompt(appId)
+      // Keep what the user already typed while the default was loading.
+      .then((res) => setPrompt((prev) => prev || res.extraction_prompt))
+      .catch(() => undefined)
+      .finally(() => setDefaultPromptLoaded(true));
+  }, [appId, isEditing]);
+
+  // Unsaved changes = values differ from the ones the form opened with (the preloaded default is not a change).
+  const snapshot = JSON.stringify({ name, description, scope, vectorDb, embeddingId, aiServiceId, prompt, recallK, writeEvery });
+  const [initialSnapshot, setInitialSnapshot] = useState(isEditing ? snapshot : '');
+  useEffect(() => {
+    if (defaultPromptLoaded) setInitialSnapshot((prev) => (prev === '' ? snapshot : prev));
+  }, [defaultPromptLoaded, snapshot]);
+  const isDirty = initialSnapshot !== '' && snapshot !== initialSnapshot;
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  const errors: Partial<Record<FieldKey, string>> = {};
+  const trimmedName = name.trim();
+  if (!trimmedName) errors.name = t('memoryForm.validation.nameRequired');
+  else if (trimmedName.length > 100 || !NAME_RE.test(trimmedName)) errors.name = t('memoryForm.validation.nameInvalid');
+  if (!embeddingId) errors.embedding = t('memoryForm.validation.embeddingRequired');
+  const trimmedPrompt = prompt.trim();
+  if (!trimmedPrompt || trimmedPrompt.length > MAX_PROMPT) errors.prompt = t('memoryForm.validation.promptInvalid');
+  if (!inRange(Number(recallK), 1, 20)) errors.recallK = t('memoryForm.validation.recallK');
+  if (!inRange(Number(writeEvery), 1, 100)) errors.writeEvery = t('memoryForm.validation.writeEvery');
+  const shown = submitAttempted ? errors : {};
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitAttempted(true);
+    const first = (Object.keys(errors) as FieldKey[])[0];
+    if (first) {
+      document.getElementById(FIELD_IDS[first])?.focus();
+      return;
+    }
+    setServerError(null);
+    setIsSubmitting(true);
+    try {
+      await onSubmit({
+        name: trimmedName,
+        description: description.trim() || null,
+        scope,
+        vector_db_type: vectorDb,
+        embedding_service_id: Number(embeddingId),
+        ai_service_id: aiServiceId ? Number(aiServiceId) : null,
+        extraction_prompt: trimmedPrompt,
+        recall_k: Number(recallK),
+        write_every_n_turns: Number(writeEvery),
+      });
+    } catch (err) {
+      setServerError(err instanceof Error && err.message ? err.message : t('memoriesPage.saveFailed'));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const embeddingOptions = selectableServiceOptions(embeddings, memory?.embedding_service_id ?? null);
+  const aiOptions = selectableServiceOptions(aiServices, memory?.ai_service_id ?? null);
+  const immutableHelp = isEditing ? t('memoryForm.immutableHelp') : undefined;
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-6 px-4 pt-3" noValidate>
+      <h2 className="font-display text-[21px] font-normal tracking-[-0.02em] text-fg dark:text-fg-dark">
+        {t(isEditing ? 'memoriesPage.editTitle' : 'memoriesPage.createTitle')}
+      </h2>
+
+      {serverError && (
+        <div ref={serverErrorRef} tabIndex={-1} className="scroll-mt-4 rounded-lg outline-none">
+          <Alert type="error" title={t('memoriesPage.saveFailed')} message={serverError} />
+        </div>
+      )}
+
+      <FormField
+        id="mem-name"
+        label={t('memoryForm.name')}
+        value={name}
+        maxLength={100}
+        onChange={(e) => setName(e.target.value)}
+        disabled={isSubmitting}
+        required
+        error={shown.name}
+      />
+      <FormField
+        id="mem-description"
+        label={t('memoryForm.description')}
+        value={description}
+        maxLength={2000}
+        onChange={(e) => setDescription(e.target.value)}
+        disabled={isSubmitting}
+      />
+
+      <FormSelect
+        id="mem-scope"
+        label={t('memoryForm.scope')}
+        value={scope}
+        onChange={(e) => setScope(e.target.value as MemoryScope)}
+        options={SCOPES.map((s) => ({ value: s, label: t(`memoriesPage.scopes.${s}`) }))}
+        disabled={isSubmitting || isEditing}
+        helpText={immutableHelp ?? t(`memoryForm.scopeHelp.${scope}`)}
+      />
+      <FormSelect
+        id="mem-vector-db"
+        label={t('memoryForm.vectorDb')}
+        value={vectorDb}
+        onChange={(e) => setVectorDb(e.target.value as MemoryVectorDbType)}
+        options={VECTOR_DBS.map((v) => ({ value: v, label: v }))}
+        disabled={isSubmitting || isEditing}
+        helpText={immutableHelp}
+      />
+      <FormSelect
+        id="mem-embedding"
+        label={t('memoryForm.embeddingService')}
+        value={embeddingId}
+        onChange={(e) => setEmbeddingId(e.target.value)}
+        options={[
+          { value: '', label: t('memoryForm.selectEmbedding') },
+          ...embeddingOptions.map((s) => ({
+            value: String(s.service_id),
+            label: serviceOptionLabel(s, `${s.name} (${s.provider})`),
+          })),
+        ]}
+        disabled={isSubmitting || isEditing}
+        required
+        error={shown.embedding}
+        helpText={immutableHelp}
+      />
+      <FormSelect
+        id="mem-ai-service"
+        label={t('memoryForm.aiService')}
+        value={aiServiceId}
+        onChange={(e) => setAiServiceId(e.target.value)}
+        options={[
+          { value: '', label: t('memoryForm.aiServiceAgent') },
+          ...aiOptions.map((s) => ({
+            value: String(s.service_id),
+            label: serviceOptionLabel(s, `${s.name} (${s.provider} · ${s.model_name})`),
+          })),
+        ]}
+        disabled={isSubmitting}
+        helpText={t('memoryForm.aiServiceHelp')}
+      />
+
+      <FormTextArea
+        id="mem-prompt"
+        label={t('memoryForm.extractionPrompt')}
+        rows={8}
+        maxLength={MAX_PROMPT}
+        value={prompt}
+        onChange={(e) => setPrompt(e.target.value)}
+        disabled={isSubmitting}
+        required
+        error={shown.prompt}
+        helpText={t('memoryForm.extractionPromptHelp')}
+      />
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <FormField
+          id="mem-recall-k"
+          type="number"
+          label={t('memoryForm.recallK')}
+          min={1}
+          max={20}
+          step={1}
+          value={recallK}
+          onChange={(e) => setRecallK(e.target.value)}
+          disabled={isSubmitting}
+          error={shown.recallK}
+        />
+        <FormField
+          id="mem-write-every"
+          type="number"
+          label={t('memoryForm.writeEvery')}
+          min={1}
+          max={100}
+          step={1}
+          value={writeEvery}
+          onChange={(e) => setWriteEvery(e.target.value)}
+          disabled={isSubmitting}
+          error={shown.writeEvery}
+        />
+      </div>
+
+      <div className="sticky -bottom-4 z-10 -mx-[1.625rem] -mb-4 border-t border-line bg-surface px-[1.625rem] py-4 dark:border-line-dark dark:bg-surface-dark">
+        <FormActions
+          onCancel={onCancel}
+          isSubmitting={isSubmitting}
+          isEditing={isEditing}
+          submitDisabled={isEditing && !isDirty}
+          containerClassName="!border-t-0 !pt-0"
+        />
+      </div>
+    </form>
+  );
+}
+
+export default MemoryForm;

@@ -240,3 +240,41 @@ export interface NavigationConfig {
 }
 
 export type { AppConfig, OrganizationConfig } from './AppConfig';
+
+// Shared agent memory (backend/schemas/memory_schemas.py)
+export type MemoryScope = 'user' | 'open';
+export type MemoryVectorDbType = 'PGVECTOR' | 'QDRANT';
+
+export interface Memory {
+  memory_id: number;
+  name: string;
+  description?: string | null;
+  scope: MemoryScope;
+  vector_db_type: MemoryVectorDbType;
+  embedding_service_id: number;
+  ai_service_id?: number | null;
+  recall_k: number;
+  write_every_n_turns: number;
+  silo_count: number;
+  agent_count: number;
+  create_date?: string | null;
+}
+
+export interface MemoryDetail extends Memory {
+  extraction_prompt: string;
+  update_date?: string | null;
+  agents: Array<{ agent_id: number; name?: string | null }>;
+}
+
+/** Create body. `extra="forbid"` on the backend: send only these fields. */
+export interface MemoryPayload {
+  name: string;
+  description: string | null;
+  scope: MemoryScope;
+  vector_db_type: MemoryVectorDbType;
+  embedding_service_id: number;
+  ai_service_id: number | null;
+  extraction_prompt: string;
+  recall_k: number;
+  write_every_n_turns: number;
+}

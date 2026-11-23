@@ -51,6 +51,7 @@ import MCPConfigsPage from '../pages/settings/MCPConfigsPage';
 import SkillsPage from '../pages/settings/SkillsPage';
 import SkillFormPage from '../pages/settings/SkillFormPage';
 import MiddlewaresPage from '../pages/settings/MiddlewaresPage';
+import MemoriesPage from '../pages/settings/MemoriesPage';
 import DataStructuresPage from '../pages/settings/DataStructuresPage';
 import UsersPage from '../pages/admin/UsersPage';
 import StatsPage from '../pages/admin/StatsPage';
@@ -419,6 +420,8 @@ export const AppRoot: React.FC<AppRootProps> = ({ config }) => {
                       <SkillFormPage />
                   </EditorLayoutRoute>
                 } />
+
+                <Route path="/apps/:appId/memories" element={<ProtectedLayoutRoute {...commonLayoutProps}><MemoriesPage /></ProtectedLayoutRoute>} />
 
                 <Route path="/apps/:appId/middlewares" element={
                   <EditorLayoutRoute {...commonLayoutProps}>

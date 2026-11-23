@@ -5,6 +5,7 @@ import {
   LayoutDashboard,
   Bot,
   Brain,
+  BookMarked,
   Database,
   FolderOpen,
   Globe,
@@ -136,6 +137,13 @@ export const defaultNavigation: NavigationConfig = {
       path: '/apps/:appId/skills',
       name: 'Skills',
       icon: <Zap size={16} />,
+      section: 'appNavigation'
+    },
+    {
+      // Visible to every App member (VIEWER and up); actions are gated inside the page.
+      path: '/apps/:appId/memories',
+      name: 'Memories',
+      icon: <BookMarked size={16} />,
       section: 'appNavigation'
     },
     {

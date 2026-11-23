@@ -70,6 +70,9 @@ import type {
   AgentMCPUsage,
   AppSlugInfo,
   ClaudePluginImportResult,
+  Memory,
+  MemoryDetail,
+  MemoryPayload,
   Middleware,
   MiddlewarePayload,
   MiddlewareType,
@@ -1635,6 +1638,34 @@ class ApiService {
     return this.request(`/internal/apps/${appId}/skills/${skillId}`, {
       method: 'DELETE',
     });
+  }
+
+  async getMemories(appId: number): Promise<Memory[]> {
+    return this.request(`/internal/apps/${appId}/memories/`);
+  }
+
+  async getMemory(appId: number, memoryId: number): Promise<MemoryDetail> {
+    return this.request(`/internal/apps/${appId}/memories/${memoryId}`);
+  }
+
+  async getMemoryDefaultPrompt(appId: number): Promise<{ extraction_prompt: string }> {
+    return this.request(`/internal/apps/${appId}/memories/default-prompt`);
+  }
+
+  async createMemory(appId: number, data: MemoryPayload): Promise<MemoryDetail> {
+    return this.request(`/internal/apps/${appId}/memories/`, { method: 'POST', body: JSON.stringify(data) });
+  }
+
+  async updateMemory(appId: number, memoryId: number, data: MemoryPayload): Promise<MemoryDetail> {
+    return this.request(`/internal/apps/${appId}/memories/${memoryId}`, { method: 'PUT', body: JSON.stringify(data) });
+  }
+
+  async deleteMemory(appId: number, memoryId: number) {
+    return this.request(`/internal/apps/${appId}/memories/${memoryId}`, { method: 'DELETE' });
+  }
+
+  async resetMemory(appId: number, memoryId: number) {
+    return this.request(`/internal/apps/${appId}/memories/${memoryId}/reset`, { method: 'POST' });
   }
 
   async getMiddlewares(appId: number): Promise<Middleware[]> {
