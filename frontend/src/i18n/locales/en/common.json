@@ -555,7 +555,6 @@
     "discardMessageNew": "Your changes to the new memory haven’t been saved. If you leave now, they will be lost.",
     "discardConfirm": "Discard changes",
     "keepEditing": "Keep editing",
-    "closePanel": "Close memory panel",
     "loading": "Loading memories...",
     "loadFailed": "Failed to load memories",
     "loadItemFailed": "Failed to load memory",
@@ -584,7 +583,6 @@
     "edit": "Edit",
     "reset": "Reset",
     "delete": "Delete",
-    "viewOnly": "View only",
     "deleting": "Deleting memory...",
     "deleted": "Memory deleted",
     "deleteFailed": "Failed to delete memory",
@@ -601,11 +599,53 @@
     "actionsFor": "Actions for {{name}}",
     "retry": "Retry",
     "editTitle": "Edit Memory",
-    "createTitle": "Create New Memory"
+    "createTitle": "Create New Memory",
+    "view": "View",
+    "back": "Back to memories",
+    "viewTitle": "View Memory",
+    "formSubtitle": "Long-term memory shared by your agents",
+    "loadingOne": "Loading memory...",
+    "notFoundTitle": "Memory not found",
+    "notFound": "This memory does not exist or you cannot access it.",
+    "tabs": {
+      "config": "Settings",
+      "facts": "Memories",
+      "factsDisabled": "Save the memory first to see what it stores."
+    }
+  },
+  "memoryFacts": {
+    "scopeNote": {
+      "user": "Only your own memories are listed here. Memories stored for other users are private and never shown.",
+      "open": "Memories shared by all members of the App."
+    },
+    "loading": "Loading memories...",
+    "loadFailed": "Failed to load the stored memories",
+    "unavailable": "The memory store is unavailable right now. Try again in a moment.",
+    "emptyTitle": "Nothing stored yet",
+    "emptyDescription": "Memories appear here once agents extract them from conversations.",
+    "columns": {
+      "text": "Memory",
+      "date": "Last saved",
+      "agent": "Agent",
+      "actions": "Actions"
+    },
+    "loadMore": "Load more",
+    "loadingMore": "Loading more memories...",
+    "loadedMore": "{{count}} more memories loaded",
+    "resetDone": "Memory reset. All stored memories were erased.",
+    "tableLabel": "Stored memories",
+    "nothingLeft": "No memories left",
+    "deleteFact": "Delete memory {{row}}: {{text}}",
+    "confirmDeleteTitle": "Delete this memory?",
+    "confirmDeleteMessage": "“{{text}}” will be erased. The agents may extract it again from future conversations.",
+    "deleted": "Memory deleted. {{count}} remaining in the list.",
+    "deleteFailed": "Failed to delete the memory",
+    "deleteRetry": "The memory store is unavailable. Try deleting again in a moment."
   },
   "memoryForm": {
     "name": "Name",
     "description": "Description",
+    "descriptionHelp": "This is what the model reads to decide when to recall this memory. An agent can override it with its own description.",
     "scope": "Scope",
     "vectorDb": "Vector database",
     "embeddingService": "Embedding service",

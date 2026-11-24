@@ -108,7 +108,7 @@ function getSuffixCrumbs(basePath: string, pathname: string): Crumb[] {
   // `/chat/<conversationId>`: the conversation id is not a crumb and the page is not an edit form.
   if (basePath.endsWith('/chat')) return [];
 
-  return ['/scheduled-tasks', '/mcp-servers', '/sharepoint'].some((suffix) => basePath.endsWith(suffix))
+  return ['/scheduled-tasks', '/mcp-servers', '/sharepoint', '/memories'].some((suffix) => basePath.endsWith(suffix))
     ? [{ label: 'Detail', translationKey: 'breadcrumbs.action.detail' }]
     : [{ label: 'Edit', translationKey: 'breadcrumbs.action.edit' }];
 }

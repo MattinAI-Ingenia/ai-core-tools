@@ -4,6 +4,7 @@ import { apiService, type AIService, type EmbeddingService } from '../../service
 import type { MemoryDetail, MemoryPayload, MemoryScope, MemoryVectorDbType } from '../../core/types';
 import { selectableServiceOptions, serviceOptionLabel } from '../../utils/serviceLifecycle';
 import FormActions from '../ui/FormActions';
+import ButtonApp from '../ui/ButtonApp';
 import Alert from '../ui/Alert';
 import { FormField, FormSelect, FormTextArea } from '../ui/FormField';
 
@@ -21,6 +22,8 @@ export interface MemoryFormProps {
   readonly onCancel: () => void;
   /** Reports whether the form differs from what it opened with (unsaved changes). */
   readonly onDirtyChange?: (dirty: boolean) => void;
+  /** Every field disabled and no save button, only a way back (VIEWER). */
+  readonly readOnly?: boolean;
 }
 
 type FieldKey = 'name' | 'embedding' | 'prompt' | 'recallK' | 'writeEvery';
@@ -37,7 +40,7 @@ function inRange(v: number, min: number, max: number): boolean {
   return Number.isInteger(v) && v >= min && v <= max;
 }
 
-function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange }: MemoryFormProps) {
+function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly = false }: MemoryFormProps) {
   const { t } = useTranslation('common');
   const isEditing = !!memory;
   const [name, setName] = useState(memory?.name ?? '');
@@ -101,6 +104,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange }: Memory
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (readOnly) return;
     setSubmitAttempted(true);
     const first = (Object.keys(errors) as FieldKey[])[0];
     if (first) {
@@ -130,14 +134,11 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange }: Memory
 
   const embeddingOptions = selectableServiceOptions(embeddings, memory?.embedding_service_id ?? null);
   const aiOptions = selectableServiceOptions(aiServices, memory?.ai_service_id ?? null);
+  const locked = isSubmitting || readOnly;
   const immutableHelp = isEditing ? t('memoryForm.immutableHelp') : undefined;
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-6 px-4 pt-3" noValidate>
-      <h2 className="font-display text-[21px] font-normal tracking-[-0.02em] text-fg dark:text-fg-dark">
-        {t(isEditing ? 'memoriesPage.editTitle' : 'memoriesPage.createTitle')}
-      </h2>
-
+    <form onSubmit={handleSubmit} className="space-y-6" noValidate>
       {serverError && (
         <div ref={serverErrorRef} tabIndex={-1} className="scroll-mt-4 rounded-lg outline-none">
           <Alert type="error" title={t('memoriesPage.saveFailed')} message={serverError} />
@@ -151,16 +152,19 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange }: Memory
         maxLength={100}
         onChange={(e) => setName(e.target.value)}
         disabled={isSubmitting}
+        readOnly={readOnly}
         required
         error={shown.name}
       />
       <FormField
         id="mem-description"
         label={t('memoryForm.description')}
+        helpText={t('memoryForm.descriptionHelp')}
         value={description}
         maxLength={2000}
         onChange={(e) => setDescription(e.target.value)}
         disabled={isSubmitting}
+        readOnly={readOnly}
       />
 
       <FormSelect
@@ -169,7 +173,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange }: Memory
         value={scope}
         onChange={(e) => setScope(e.target.value as MemoryScope)}
         options={SCOPES.map((s) => ({ value: s, label: t(`memoriesPage.scopes.${s}`) }))}
-        disabled={isSubmitting || isEditing}
+        disabled={locked || isEditing}
         helpText={immutableHelp ?? t(`memoryForm.scopeHelp.${scope}`)}
       />
       <FormSelect
@@ -178,7 +182,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange }: Memory
         value={vectorDb}
         onChange={(e) => setVectorDb(e.target.value as MemoryVectorDbType)}
         options={VECTOR_DBS.map((v) => ({ value: v, label: v }))}
-        disabled={isSubmitting || isEditing}
+        disabled={locked || isEditing}
         helpText={immutableHelp}
       />
       <FormSelect
@@ -193,7 +197,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange }: Memory
             label: serviceOptionLabel(s, `${s.name} (${s.provider})`),
           })),
         ]}
-        disabled={isSubmitting || isEditing}
+        disabled={locked || isEditing}
         required
         error={shown.embedding}
         helpText={immutableHelp}
@@ -210,7 +214,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange }: Memory
             label: serviceOptionLabel(s, `${s.name} (${s.provider} · ${s.model_name})`),
           })),
         ]}
-        disabled={isSubmitting}
+        disabled={locked}
         helpText={t('memoryForm.aiServiceHelp')}
       />
 
@@ -221,7 +225,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange }: Memory
         maxLength={MAX_PROMPT}
         value={prompt}
         onChange={(e) => setPrompt(e.target.value)}
-        disabled={isSubmitting}
+        disabled={locked}
         required
         error={shown.prompt}
         helpText={t('memoryForm.extractionPromptHelp')}
@@ -238,6 +242,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange }: Memory
           value={recallK}
           onChange={(e) => setRecallK(e.target.value)}
           disabled={isSubmitting}
+        readOnly={readOnly}
           error={shown.recallK}
         />
         <FormField
@@ -250,19 +255,23 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange }: Memory
           value={writeEvery}
           onChange={(e) => setWriteEvery(e.target.value)}
           disabled={isSubmitting}
+        readOnly={readOnly}
           error={shown.writeEvery}
         />
       </div>
 
-      <div className="sticky -bottom-4 z-10 -mx-[1.625rem] -mb-4 border-t border-line bg-surface px-[1.625rem] py-4 dark:border-line-dark dark:bg-surface-dark">
+      {readOnly ? (
+        <div className="flex justify-end border-t border-line pt-4 dark:border-line-dark">
+          <ButtonApp label={t('memoriesPage.back')} type="button" onClick={onCancel} variant="secondary" size="medium" />
+        </div>
+      ) : (
         <FormActions
           onCancel={onCancel}
           isSubmitting={isSubmitting}
           isEditing={isEditing}
           submitDisabled={isEditing && !isDirty}
-          containerClassName="!border-t-0 !pt-0"
         />
-      </div>
+      )}
     </form>
   );
 }

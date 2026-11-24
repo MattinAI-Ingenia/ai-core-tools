@@ -266,6 +266,23 @@ export interface MemoryDetail extends Memory {
   agents: Array<{ agent_id: number; name?: string | null }>;
 }
 
+/** One stored fact (backend/schemas/memory_schemas.py `MemoryFactSchema`). */
+export interface MemoryFact {
+  id: string;
+  text: string;
+  created_at: string | null;
+  agent_id: number | null;
+  agent_name: string | null;
+}
+
+/** One page of the facts the caller can see in a memory. Ordered by id, not by date. */
+export interface MemoryFactsPage {
+  scope: MemoryScope;
+  can_delete: boolean;
+  items: MemoryFact[];
+  next_cursor: string | null;
+}
+
 /** Create body. `extra="forbid"` on the backend: send only these fields. */
 export interface MemoryPayload {
   name: string;

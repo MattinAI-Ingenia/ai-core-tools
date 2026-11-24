@@ -555,7 +555,6 @@
     "discardMessageNew": "Tus cambios en la nueva memoria no se han guardado. Si sales ahora, se perderán.",
     "discardConfirm": "Descartar cambios",
     "keepEditing": "Seguir editando",
-    "closePanel": "Cerrar panel de memoria",
     "loading": "Cargando memorias...",
     "loadFailed": "No se pudieron cargar las memorias",
     "loadItemFailed": "No se pudo cargar la memoria",
@@ -584,7 +583,6 @@
     "edit": "Editar",
     "reset": "Restablecer",
     "delete": "Eliminar",
-    "viewOnly": "Solo lectura",
     "deleting": "Eliminando memoria...",
     "deleted": "Memoria eliminada",
     "deleteFailed": "No se pudo eliminar la memoria",
@@ -601,11 +599,53 @@
     "actionsFor": "Acciones de {{name}}",
     "retry": "Reintentar",
     "editTitle": "Editar memoria",
-    "createTitle": "Crear nueva memoria"
+    "createTitle": "Crear nueva memoria",
+    "view": "Ver",
+    "back": "Volver a memorias",
+    "viewTitle": "Ver memoria",
+    "formSubtitle": "Memoria a largo plazo compartida por tus agentes",
+    "loadingOne": "Cargando memoria...",
+    "notFoundTitle": "Memoria no encontrada",
+    "notFound": "Esta memoria no existe o no tienes acceso a ella.",
+    "tabs": {
+      "config": "Configuración",
+      "facts": "Recuerdos",
+      "factsDisabled": "Guarda primero la memoria para ver lo que almacena."
+    }
+  },
+  "memoryFacts": {
+    "scopeNote": {
+      "user": "Aquí solo se listan tus propios recuerdos. Los recuerdos de otros usuarios son privados y nunca se muestran.",
+      "open": "Recuerdos compartidos por todos los miembros de la App."
+    },
+    "loading": "Cargando recuerdos...",
+    "loadFailed": "No se pudieron cargar los recuerdos almacenados",
+    "unavailable": "El almacén de memoria no está disponible ahora mismo. Inténtalo de nuevo en unos instantes.",
+    "emptyTitle": "Todavía no hay nada almacenado",
+    "emptyDescription": "Los recuerdos aparecen aquí cuando los agentes los extraen de las conversaciones.",
+    "columns": {
+      "text": "Recuerdo",
+      "date": "Último guardado",
+      "agent": "Agente",
+      "actions": "Acciones"
+    },
+    "loadMore": "Cargar más",
+    "loadingMore": "Cargando más recuerdos...",
+    "loadedMore": "{{count}} recuerdos más cargados",
+    "resetDone": "Memoria restablecida. Se borraron todos los recuerdos almacenados.",
+    "tableLabel": "Recuerdos almacenados",
+    "nothingLeft": "No quedan recuerdos",
+    "deleteFact": "Eliminar recuerdo {{row}}: {{text}}",
+    "confirmDeleteTitle": "¿Eliminar este recuerdo?",
+    "confirmDeleteMessage": "Se borrará «{{text}}». Los agentes podrían volver a extraerlo de futuras conversaciones.",
+    "deleted": "Recuerdo eliminado. Quedan {{count}} en la lista.",
+    "deleteFailed": "No se pudo eliminar el recuerdo",
+    "deleteRetry": "El almacén de memoria no está disponible. Inténtalo de nuevo en unos instantes."
   },
   "memoryForm": {
     "name": "Nombre",
     "description": "Descripción",
+    "descriptionHelp": "Es lo que lee el modelo para decidir cuándo consultar esta memoria. Un agente puede sobrescribirla con su propia descripción.",
     "scope": "Ámbito",
     "vectorDb": "Base de datos vectorial",
     "embeddingService": "Servicio de embeddings",

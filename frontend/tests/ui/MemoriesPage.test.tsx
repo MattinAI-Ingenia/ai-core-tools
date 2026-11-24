@@ -41,6 +41,8 @@ function setup(role: string) {
       <Toaster />
     <Routes>
       <Route path="/apps/:appId/memories" element={<MemoriesPage />} />
+      <Route path="/apps/:appId/memories/new" element={<p>NEW PAGE</p>} />
+      <Route path="/apps/:appId/memories/:memoryId" element={<p>MEMORY PAGE</p>} />
     </Routes>
     </>,
     { path: '/apps/7/memories' },
@@ -48,28 +50,33 @@ function setup(role: string) {
 }
 
 describe('Memories page', () => {
-  it('preloads the default extraction prompt when creating', async () => {
+  it('navigates to the new-memory page instead of opening a panel', async () => {
     const { user } = setup('editor');
     await user.click(await screen.findByRole('button', { name: tr('memoriesPage.add') }));
-    const prompt = await screen.findByRole('textbox', { name: new RegExp(tr('memoryForm.extractionPrompt')) });
-    await waitFor(() => expect(prompt).toHaveValue('Default prompt'));
+    expect(await screen.findByText('NEW PAGE')).toBeInTheDocument();
+    expect(screen.getByTestId('location')).toHaveTextContent('/apps/7/memories/new');
   });
 
-  it('disables the immutable fields when editing', async () => {
+  it('opens the memory page from its name', async () => {
     const { user } = setup('editor');
-    await user.click(await screen.findByRole('button', { name: MEMORY.name }));
-    const scope = await screen.findByRole('combobox', { name: tr('memoryForm.scope') });
-    expect(scope).toBeDisabled();
-    expect(screen.getByRole('combobox', { name: tr('memoryForm.vectorDb') })).toBeDisabled();
-    expect(screen.getByRole('combobox', { name: new RegExp(tr('memoryForm.embeddingService')) })).toBeDisabled();
-    expect(screen.getByRole('textbox', { name: new RegExp(tr('memoryForm.extractionPrompt')) })).toHaveValue('Saved prompt');
+    await user.click(await screen.findByRole('link', { name: MEMORY.name }));
+    expect(await screen.findByText('MEMORY PAGE')).toBeInTheDocument();
+    expect(screen.getByTestId('location')).toHaveTextContent('/apps/7/memories/3');
+  });
+
+  it('lets a viewer open a memory to see its stored facts', async () => {
+    const { user } = setup('viewer');
+    await user.click(await screen.findByRole('link', { name: MEMORY.name }));
+    expect(await screen.findByText('MEMORY PAGE')).toBeInTheDocument();
   });
 
   it('hides actions by role', async () => {
     const viewer = setup('viewer');
     await screen.findByText(MEMORY.name);
     expect(screen.queryByRole('button', { name: tr('memoriesPage.add') })).not.toBeInTheDocument();
-    expect(screen.getByText(tr('memoriesPage.viewOnly'))).toBeInTheDocument();
+    await viewer.user.click(within(screen.getByRole('table')).getByRole('button', { name: /./, expanded: false }));
+    expect(await screen.findByText(tr('memoriesPage.view'))).toBeInTheDocument();
+    expect(screen.queryByText(tr('memoriesPage.reset'))).not.toBeInTheDocument();
     viewer.unmount();
 
     const editor = setup('editor');
@@ -90,50 +97,6 @@ describe('Memories page', () => {
     const dialog = screen.getByRole('dialog');
     await user.click(within(dialog).getByRole('button', { name: tr('memoriesPage.reset') }));
     await waitFor(() => expect(apiMock.resetMemory).toHaveBeenCalledWith(7, 3));
-  });
-
-  it('creates with exactly the schema fields', async () => {
-    apiMock.createMemory.mockResolvedValue(DETAIL as never);
-    const { user } = setup('editor');
-    await user.click(await screen.findByRole('button', { name: tr('memoriesPage.add') }));
-    await user.type(await screen.findByRole('textbox', { name: new RegExp(tr('memoryForm.name')) }), 'My mem');
-    await waitFor(() => expect(screen.getByRole('textbox', { name: new RegExp(tr('memoryForm.extractionPrompt')) })).toHaveValue('Default prompt'));
-    await user.selectOptions(screen.getByRole('combobox', { name: new RegExp(tr('memoryForm.embeddingService')) }), '1');
-    await user.click(screen.getByRole('button', { name: tr('formActions.create') }));
-    await waitFor(() => expect(apiMock.createMemory).toHaveBeenCalledTimes(1));
-    expect(apiMock.createMemory.mock.calls[0]).toEqual([7, {
-      name: 'My mem',
-      description: null,
-      scope: 'user',
-      vector_db_type: 'PGVECTOR',
-      embedding_service_id: 1,
-      ai_service_id: null,
-      extraction_prompt: 'Default prompt',
-      recall_k: 5,
-      write_every_n_turns: 5,
-    }]);
-  });
-
-  it('updates with the full payload, keeping the immutable values', async () => {
-    apiMock.updateMemory.mockResolvedValue(DETAIL as never);
-    const { user } = setup('editor');
-    await user.click(await screen.findByRole('button', { name: MEMORY.name }));
-    const recall = await screen.findByRole('spinbutton', { name: new RegExp(tr('memoryForm.recallK')) });
-    await user.clear(recall);
-    await user.type(recall, '9');
-    await user.click(screen.getByRole('button', { name: tr('formActions.update') }));
-    await waitFor(() => expect(apiMock.updateMemory).toHaveBeenCalledTimes(1));
-    expect(apiMock.updateMemory.mock.calls[0]).toEqual([7, 3, {
-      name: 'Team notes',
-      description: 'Shared facts',
-      scope: 'open',
-      vector_db_type: 'QDRANT',
-      embedding_service_id: 2,
-      ai_service_id: null,
-      extraction_prompt: 'Saved prompt',
-      recall_k: 9,
-      write_every_n_turns: 4,
-    }]);
   });
 
   it('explains an incomplete reset (503)', async () => {

@@ -72,6 +72,7 @@ import type {
   ClaudePluginImportResult,
   Memory,
   MemoryDetail,
+  MemoryFactsPage,
   MemoryPayload,
   Middleware,
   MiddlewarePayload,
@@ -1671,6 +1672,24 @@ class ApiService {
 
   async resetMemory(appId: number, memoryId: number) {
     return this.request(`/internal/apps/${appId}/memories/${memoryId}/reset`, { method: 'POST' });
+  }
+
+  async getMemoryFacts(
+    appId: number,
+    memoryId: number,
+    options: { limit?: number; cursor?: string | null } = {},
+  ): Promise<MemoryFactsPage> {
+    const params = new URLSearchParams();
+    if (options.limit !== undefined) params.set('limit', String(options.limit));
+    if (options.cursor) params.set('cursor', options.cursor);
+    const query = params.toString();
+    return this.request(`/internal/apps/${appId}/memories/${memoryId}/facts${query ? `?${query}` : ''}`);
+  }
+
+  async deleteMemoryFact(appId: number, memoryId: number, factId: string): Promise<void> {
+    return this.request(`/internal/apps/${appId}/memories/${memoryId}/facts/${encodeURIComponent(factId)}`, {
+      method: 'DELETE',
+    });
   }
 
   async getMiddlewares(appId: number): Promise<Middleware[]> {

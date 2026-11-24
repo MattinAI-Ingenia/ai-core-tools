@@ -1,0 +1,196 @@
+import { screen, waitFor, within } from '@testing-library/react';
+import { Route, Routes } from 'react-router-dom';
+import { Toaster } from 'sonner';
+import { describe, expect, it } from 'vitest';
+
+import MemoryFormPage from '../../src/pages/settings/MemoryFormPage';
+import { apiError, apiMock } from './apiMock';
+import { renderWithProviders, tr } from './testUtils';
+
+const MEMORY = {
+  memory_id: 3,
+  name: 'Team notes',
+  description: 'Shared facts',
+  scope: 'open',
+  vector_db_type: 'QDRANT',
+  embedding_service_id: 2,
+  ai_service_id: null,
+  recall_k: 7,
+  write_every_n_turns: 4,
+  silo_count: 1,
+  agent_count: 2,
+  create_date: '2026-01-01T00:00:00Z',
+};
+const DETAIL = { ...MEMORY, extraction_prompt: 'Saved prompt', agents: [] };
+const EMBEDDINGS = [
+  { service_id: 1, name: 'Ada', provider: 'OpenAI', model_name: 'ada', created_at: '', lifecycle_status: 'active' },
+  { service_id: 2, name: 'Bge', provider: 'Ollama', model_name: 'bge', created_at: '', lifecycle_status: 'active' },
+];
+
+function setup(role: string, path: string, memoryError?: Error) {
+  apiMock.getApp.mockResolvedValue({ app_id: 7, name: 'Demo', user_role: role } as never);
+  if (memoryError) apiMock.getMemory.mockRejectedValue(memoryError);
+  else apiMock.getMemory.mockResolvedValue(DETAIL as never);
+  apiMock.getMemoryDefaultPrompt.mockResolvedValue({ extraction_prompt: 'Default prompt' } as never);
+  apiMock.getEmbeddingServices.mockResolvedValue(EMBEDDINGS as never);
+  apiMock.getAIServices.mockResolvedValue([] as never);
+  apiMock.getMemoryFacts.mockResolvedValue({ scope: 'open', can_delete: false, items: [], next_cursor: null } as never);
+  return renderWithProviders(
+    <>
+      <Toaster />
+      <Routes>
+        <Route path="/apps/:appId/memories" element={<p>LIST PAGE</p>} />
+        <Route path="/apps/:appId/memories/new" element={<MemoryFormPage />} />
+        <Route path="/apps/:appId/memories/:memoryId" element={<MemoryFormPage />} />
+      </Routes>
+    </>,
+    { path },
+  );
+}
+
+const promptBox = () => screen.getByRole('textbox', { name: new RegExp(tr('memoryForm.extractionPrompt')) });
+const recallBox = () => screen.findByRole('spinbutton', { name: new RegExp(tr('memoryForm.recallK')) });
+
+describe('Memory form page', () => {
+  it('preloads the default extraction prompt when creating and disables the facts tab', async () => {
+    setup('editor', '/apps/7/memories/new');
+    await waitFor(() => expect(promptBox()).toHaveValue('Default prompt'));
+    expect(screen.getByRole('tab', { name: tr('memoriesPage.tabs.facts') })).toHaveAttribute('aria-disabled', 'true');
+    expect(apiMock.getMemoryFacts).not.toHaveBeenCalled();
+  });
+
+  it('disables the immutable fields when editing', async () => {
+    setup('editor', '/apps/7/memories/3');
+    expect(await screen.findByRole('combobox', { name: tr('memoryForm.scope') })).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: tr('memoryForm.vectorDb') })).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: new RegExp(tr('memoryForm.embeddingService')) })).toBeDisabled();
+    expect(promptBox()).toHaveValue('Saved prompt');
+    expect(screen.getByText(tr('memoryForm.descriptionHelp'))).toBeInTheDocument();
+  });
+
+  it('shows a viewer the memory read-only, with the facts tab available', async () => {
+    const { user } = setup('viewer', '/apps/7/memories/3');
+    expect(await recallBox()).toHaveAttribute('readonly');
+    expect(promptBox()).toBeDisabled();
+    expect(screen.queryByRole('button', { name: tr('formActions.update') })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: tr('memoriesPage.delete') })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: tr('memoriesPage.tabs.facts') }));
+    await waitFor(() => expect(apiMock.getMemoryFacts).toHaveBeenCalledWith(7, 3, { limit: 50 }));
+  });
+
+  it('asks for confirmation before discarding changes on cancel', async () => {
+    const { user } = setup('editor', '/apps/7/memories/3');
+    const recall = await recallBox();
+    await user.clear(recall);
+    await user.type(recall, '9');
+    await user.click(screen.getByRole('button', { name: tr('formActions.cancel') }));
+    expect(await screen.findByText(tr('memoriesPage.discardTitle'))).toBeInTheDocument();
+    expect(screen.queryByText('LIST PAGE')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: tr('memoriesPage.discardConfirm') }));
+    expect(await screen.findByText('LIST PAGE')).toBeInTheDocument();
+  });
+
+  it('leaves without asking when nothing changed', async () => {
+    const { user } = setup('editor', '/apps/7/memories/3');
+    await recallBox();
+    await user.click(screen.getByRole('button', { name: tr('formActions.cancel') }));
+    expect(await screen.findByText('LIST PAGE')).toBeInTheDocument();
+  });
+
+  it('shows "not found" for a memory that does not exist (404)', async () => {
+    setup('editor', '/apps/7/memories/99', apiError(404));
+    expect(await screen.findByText(tr('memoriesPage.notFound'))).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: tr('memoriesPage.back') })).toBeInTheDocument();
+  });
+
+  it('offers a retry on other load errors', async () => {
+    setup('editor', '/apps/7/memories/3', apiError(500));
+    expect(await screen.findByRole('button', { name: tr('memoriesPage.retry') })).toBeInTheDocument();
+  });
+
+  it('creates with exactly the schema fields and returns to the list', async () => {
+    apiMock.createMemory.mockResolvedValue(DETAIL as never);
+    const { user } = setup('editor', '/apps/7/memories/new');
+    await user.type(await screen.findByRole('textbox', { name: new RegExp(tr('memoryForm.name')) }), 'My mem');
+    await waitFor(() => expect(promptBox()).toHaveValue('Default prompt'));
+    await user.selectOptions(screen.getByRole('combobox', { name: new RegExp(tr('memoryForm.embeddingService')) }), '1');
+    await user.click(screen.getByRole('button', { name: tr('formActions.create') }));
+    await waitFor(() => expect(apiMock.createMemory).toHaveBeenCalledTimes(1));
+    expect(apiMock.createMemory.mock.calls[0]).toEqual([7, {
+      name: 'My mem',
+      description: null,
+      scope: 'user',
+      vector_db_type: 'PGVECTOR',
+      embedding_service_id: 1,
+      ai_service_id: null,
+      extraction_prompt: 'Default prompt',
+      recall_k: 5,
+      write_every_n_turns: 5,
+    }]);
+    expect(await screen.findByText('LIST PAGE')).toBeInTheDocument();
+  });
+
+  it('updates with the full payload, keeping the immutable values', async () => {
+    apiMock.updateMemory.mockResolvedValue(DETAIL as never);
+    const { user } = setup('editor', '/apps/7/memories/3');
+    const recall = await recallBox();
+    await user.clear(recall);
+    await user.type(recall, '9');
+    await user.click(screen.getByRole('button', { name: tr('formActions.update') }));
+    await waitFor(() => expect(apiMock.updateMemory).toHaveBeenCalledTimes(1));
+    expect(apiMock.updateMemory.mock.calls[0]).toEqual([7, 3, {
+      name: 'Team notes',
+      description: 'Shared facts',
+      scope: 'open',
+      vector_db_type: 'QDRANT',
+      embedding_service_id: 2,
+      ai_service_id: null,
+      extraction_prompt: 'Saved prompt',
+      recall_k: 9,
+      write_every_n_turns: 4,
+    }]);
+  });
+
+  it('hides reset and delete for an editor and shows them to an administrator', async () => {
+    const editor = setup('editor', '/apps/7/memories/3');
+    await recallBox();
+    expect(screen.queryByRole('button', { name: tr('memoriesPage.reset') })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: tr('memoriesPage.delete') })).not.toBeInTheDocument();
+    editor.unmount();
+
+    setup('administrator', '/apps/7/memories/3');
+    expect(await screen.findByRole('button', { name: tr('memoriesPage.reset') })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: tr('memoriesPage.delete') })).toBeInTheDocument();
+  });
+
+  it('returns to the list after deleting from the page', async () => {
+    apiMock.deleteMemory.mockResolvedValue(null as never);
+    const { user } = setup('administrator', '/apps/7/memories/3');
+    await user.click(await screen.findByRole('button', { name: tr('memoriesPage.delete') }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: tr('delete') }));
+    await waitFor(() => expect(apiMock.deleteMemory).toHaveBeenCalledWith(7, 3));
+    expect(await screen.findByText('LIST PAGE')).toBeInTheDocument();
+  });
+
+  it('keeps unsaved edits when switching tabs', async () => {
+    const { user } = setup('editor', '/apps/7/memories/3');
+    const recall = await recallBox();
+    await user.clear(recall);
+    await user.type(recall, '9');
+    await user.click(screen.getByRole('tab', { name: tr('memoriesPage.tabs.facts') }));
+    await user.click(screen.getByRole('tab', { name: tr('memoriesPage.tabs.config') }));
+    expect(await recallBox()).toHaveValue(9);
+  });
+
+  it('shows why the facts tab is disabled while creating', async () => {
+    setup('editor', '/apps/7/memories/new');
+    expect(await screen.findByText(tr('memoriesPage.tabs.factsDisabled'), { selector: 'p' })).toBeInTheDocument();
+  });
+
+  it('does not ask for confirmation when a read-only viewer goes back', async () => {
+    const { user } = setup('viewer', '/apps/7/memories/3');
+    await recallBox();
+    await user.click(screen.getByRole('button', { name: tr('memoriesPage.back') }));
+    expect(await screen.findByText('LIST PAGE')).toBeInTheDocument();
+  });
+});
