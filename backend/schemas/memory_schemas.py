@@ -110,6 +110,23 @@ class MemoryDetailSchema(MemoryListItemSchema):
     agents: List[MemoryAgentRefSchema] = Field(default_factory=list)
 
 
+class MemoryFactSchema(BaseModel):
+    """One stored fact of the caller's visible silo."""
+    id: str
+    text: str
+    created_at: Optional[datetime] = None
+    agent_id: Optional[int] = None
+    agent_name: Optional[str] = None
+
+
+class MemoryFactsPageSchema(BaseModel):
+    """A keyset page of facts (ascending fact id; not chronological)."""
+    scope: Literal['user', 'open']
+    can_delete: bool
+    items: List[MemoryFactSchema] = Field(default_factory=list)
+    next_cursor: Optional[str] = None
+
+
 class DefaultPromptSchema(BaseModel):
     """Default extraction prompt (system_defaults.yaml)."""
     extraction_prompt: str

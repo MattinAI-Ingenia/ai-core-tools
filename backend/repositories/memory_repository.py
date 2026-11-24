@@ -15,6 +15,11 @@ from repositories.internal_chat_repository import set_local_timeouts
 MEMORY_SILO_LOCK_NS = 0x4D454D53
 
 
+def _pg_collection_name(silo_id: int) -> str:
+    """PGVector collection of a silo (keep in sync with ``COLLECTION_PREFIX`` in services/silo_service.py)."""
+    return f"silo_{int(silo_id)}"
+
+
 def _lease_key(conversation_id: int, memory_id: int) -> int:
     """bigint advisory key of the extraction lease of one (conversation, memory).
 
@@ -296,15 +301,67 @@ class MemoryRepository:
 
         No commit. A never-written silo (no collection, or the langchain tables not created yet) is a no-op.
         """
-        if db.execute(select(func.to_regclass("langchain_pg_collection"))).scalar() is None:
+        tables = MemoryRepository._pgvector_tables(db)
+        if tables is None:
             return
-        if db.execute(select(func.to_regclass("langchain_pg_embedding"))).scalar() is None:
-            return
-        coll = table("langchain_pg_collection", column("uuid"), column("name"))
-        emb = table("langchain_pg_embedding", column("collection_id"))
-        name = f"silo_{int(silo_id)}"
+        coll, emb = tables
+        name = _pg_collection_name(silo_id)
         db.execute(delete(emb).where(emb.c.collection_id.in_(select(coll.c.uuid).where(coll.c.name == name))))
         db.execute(delete(coll).where(coll.c.name == name))
+
+    @staticmethod
+    def _pgvector_tables(db: Session):
+        """``(collection, embedding)`` Core tables, or ``None`` while the langchain tables do not exist yet.
+
+        Keep in sync with tools/vector_stores/pgvector_store.py (langchain_pg_* schema).
+        """
+        if db.execute(select(func.to_regclass("langchain_pg_collection"))).scalar() is None:
+            return None
+        if db.execute(select(func.to_regclass("langchain_pg_embedding"))).scalar() is None:
+            return None
+        return (table("langchain_pg_collection", column("uuid"), column("name")),
+                table("langchain_pg_embedding", column("id"), column("collection_id"),
+                      column("document"), column("cmetadata")))
+
+    @staticmethod
+    def list_pgvector_facts(db: Session, silo_id: int, limit: int,
+                            cursor: Optional[str] = None) -> List[Tuple[str, str, dict]]:
+        """``(id, document, cmetadata)`` of collection ``silo_<id>``, ascending id, from ``cursor`` (inclusive).
+
+        Returns up to ``limit + 1`` rows: the extra one is the next page's cursor. Read only, no embeddings client.
+        """
+        tables = MemoryRepository._pgvector_tables(db)
+        if tables is None:
+            return []
+        set_local_timeouts(db, 2000, 5000)  # 55P03 / 57014 -> OperationalError -> 503 + Retry-After
+        coll, emb = tables
+        stmt = select(emb.c.id, emb.c.document, emb.c.cmetadata).where(
+            emb.c.collection_id.in_(select(coll.c.uuid).where(coll.c.name == _pg_collection_name(silo_id))))
+        if cursor is not None:
+            stmt = stmt.where(emb.c.id >= cursor)
+        rows = db.execute(stmt.order_by(emb.c.id).limit(limit + 1)).all()
+        return [(row[0], row[1] or "", row[2] if isinstance(row[2], dict) else {}) for row in rows]
+
+    @staticmethod
+    def delete_pgvector_fact(db: Session, silo_id: int, fact_id: str) -> int:
+        """Delete one embedding of collection ``silo_<id>`` by id. Returns the rowcount; no commit."""
+        tables = MemoryRepository._pgvector_tables(db)
+        if tables is None:
+            return 0
+        coll, emb = tables
+        result = db.execute(delete(emb).where(
+            emb.c.id == fact_id,
+            emb.c.collection_id.in_(select(coll.c.uuid).where(coll.c.name == _pg_collection_name(silo_id)))))
+        return result.rowcount or 0
+
+    @staticmethod
+    def get_agent_names(db: Session, app_id: int, agent_ids: List[int]) -> Dict[int, str]:
+        """``{agent_id: name}`` of the app's visible agents among ``agent_ids`` (one query)."""
+        if not agent_ids:
+            return {}
+        rows = db.query(Agent.agent_id, Agent.name).filter(
+            Agent.agent_id.in_(agent_ids), Agent.app_id == app_id, Agent.visible_clause()).all()
+        return {agent_id: name for agent_id, name in rows}
 
     @staticmethod
     def silo_exists(db: Session, silo_id: int) -> bool:

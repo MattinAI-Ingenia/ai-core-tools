@@ -9,7 +9,7 @@ Note: Requires qdrant-client package to be installed:
 """
 
 import logging
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 from langchain_core.documents import Document
 from langchain_core.vectorstores.base import VectorStoreRetriever
 
@@ -17,6 +17,16 @@ from tools.vector_stores.vector_store_interface import VectorStoreInterface
 from tools.embeddingTools import get_embeddings_model
 
 logger = logging.getLogger(__name__)
+
+
+def is_qdrant_not_found(exc: BaseException) -> bool:
+    """A confirmed missing collection: REST 404, gRPC NOT_FOUND, or the local client's ``Collection ... not found``."""
+    if getattr(exc, 'status_code', None) == 404:
+        return True
+    code = getattr(exc, 'code', None)  # gRPC: grpc.StatusCode.NOT_FOUND
+    if callable(code) and getattr(code(), 'name', None) == 'NOT_FOUND':
+        return True
+    return isinstance(exc, ValueError) and 'not found' in str(exc).lower()
 
 
 class QdrantStore(VectorStoreInterface):
@@ -154,6 +164,10 @@ class QdrantStore(VectorStoreInterface):
         ids = vector_store.add_documents(documents)
         logger.info(f"Successfully added {len(ids)} documents with embeddings to collection {collection_name}")
     
+    # Per-call timeout of the memory operations. Verified in qdrant-client 1.17.1: over REST it is sent as the
+    # server-side `?timeout=` AND applied by the client as the httpx request timeout (api_client.request, from
+    # params["timeout"]); over gRPC it is the call deadline. It therefore bounds the call on both sides (client
+    # default: 60 s).
     _PRECOMPUTED_TIMEOUT_S = 10
 
     def index_precomputed(
@@ -178,10 +192,47 @@ class QdrantStore(VectorStoreInterface):
         except Exception as exc:
             if getattr(exc, "status_code", None) != 409 and "already exists" not in str(exc).lower():
                 raise
-        # Short per-call timeout: callers hold locks around this call (the client default is 60 s).
+        # Short per-call timeout (see _PRECOMPUTED_TIMEOUT_S): callers hold locks around this call.
         self.client.upsert(collection_name=collection_name, timeout=self._PRECOMPUTED_TIMEOUT_S, points=[
             PointStruct(id=d.id, vector=v, payload={"page_content": d.page_content, "metadata": d.metadata})
             for d, v in zip(documents, vectors)])
+
+    def scroll_page(self, collection_name: str, limit: int,
+                    offset: Optional[str] = None) -> Tuple[List[Document], Optional[str]]:
+        """One page of points by ascending id (raw client, no embeddings): ``(documents, next offset or None)``.
+
+        A missing collection is an empty page; any other error propagates.
+        """
+        try:
+            points, nxt = self.client.scroll(collection_name=collection_name, limit=limit, offset=offset,
+                                             with_payload=True, with_vectors=False,
+                                             timeout=self._PRECOMPUTED_TIMEOUT_S)
+        except Exception as exc:
+            if is_qdrant_not_found(exc):
+                return [], None
+            raise
+        docs = []
+        for p in points:
+            payload = p.payload or {}
+            docs.append(Document(id=str(p.id), page_content=payload.get("page_content", ""),
+                                 metadata=payload.get("metadata") or {}))
+        return docs, (str(nxt) if nxt is not None else None)
+
+    def delete_ids(self, collection_name: str, ids: List[str]) -> int:
+        """Delete points by id; returns how many existed (retrieve, then delete). Missing collection -> 0."""
+        from qdrant_client.models import PointIdsList
+        try:
+            found = self.client.retrieve(collection_name=collection_name, ids=ids, with_payload=False,
+                                         with_vectors=False, timeout=self._PRECOMPUTED_TIMEOUT_S)
+            if not found:
+                return 0
+            self.client.delete(collection_name=collection_name, wait=True, timeout=self._PRECOMPUTED_TIMEOUT_S,
+                               points_selector=PointIdsList(points=[p.id for p in found]))
+        except Exception as exc:
+            if is_qdrant_not_found(exc):
+                return 0
+            raise
+        return len(found)
 
     # Top-level keys that identify an already-formatted Qdrant native filter
     _QDRANT_NATIVE_KEYS: frozenset = frozenset({'must', 'should', 'must_not', 'min_should'})

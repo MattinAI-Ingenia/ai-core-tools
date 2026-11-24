@@ -1,23 +1,30 @@
-from typing import Annotated, List
+import uuid
+from typing import Annotated, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from lks_idprovider import AuthContext
 from sqlalchemy.orm import Session
 
 from db.database import get_db
-from routers.controls.role_authorization import AppRole, require_min_role
+from routers.controls.role_authorization import AppRole, has_min_role, require_min_role
 from schemas.memory_schemas import (
     DefaultPromptSchema,
     MemoryCreateSchema,
     MemoryDetailSchema,
+    MemoryFactsPageSchema,
     MemoryListItemSchema,
     MemoryUpdateSchema,
 )
 from routers.controls.purge_incomplete import purge_incomplete_http_error
-from services.memory_errors import MemoryConflictError, MemoryDescriptionRequiredError, MemoryPurgeIncompleteError
+from services.memory_errors import (
+    MemoryConflictError,
+    MemoryDescriptionRequiredError,
+    MemoryPurgeIncompleteError,
+    MemoryStoreUnavailableError,
+)
 from services.memory_service import MemoryService
 from tools.memory.settings import get_default_extraction_prompt
-from utils.error_handlers import ValidationError
+from utils.error_handlers import AuthorizationError, ValidationError
 from utils.logger import get_logger
 from .auth_utils import get_current_user_oauth
 
@@ -109,6 +116,64 @@ def update_memory(
     if detail is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, MEMORY_NOT_FOUND_ERROR)
     return detail
+
+
+def _unavailable() -> HTTPException:
+    return purge_incomplete_http_error("Memory store unavailable; retry shortly.")
+
+
+# A DB lock/statement timeout (OperationalError) is mapped to 503 + Retry-After by the global handler in main.py.
+@memories_router.get("/{memory_id}/facts", summary="List the facts of a memory visible to the caller",
+                     response_model=MemoryFactsPageSchema)
+def list_memory_facts(
+    app_id: int,
+    memory_id: int,
+    auth_context: Annotated[AuthContext, Depends(get_current_user_oauth)],
+    db: Annotated[Session, Depends(get_db)],
+    role: Annotated[AppRole, Depends(require_min_role("viewer"))],
+    limit: int = Query(50, ge=1, le=100),
+    cursor: Optional[uuid.UUID] = Query(None),
+):
+    """Keyset page (ascending fact id, not chronological) of the caller's own ``user`` silo or the ``open`` silo."""
+    try:
+        page = MemoryService.list_visible_facts(
+            db, app_id, memory_id, int(auth_context.identity.id), has_min_role(role, AppRole.ADMINISTRATOR),
+            limit, None if cursor is None else str(cursor))
+    except MemoryStoreUnavailableError:
+        raise _unavailable()
+    if page is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, MEMORY_NOT_FOUND_ERROR)
+    return page
+
+
+@memories_router.delete("/{memory_id}/facts/{fact_id}", summary="Delete one fact of a memory",
+                        status_code=status.HTTP_204_NO_CONTENT)
+def delete_memory_fact(
+    app_id: int,
+    memory_id: int,
+    fact_id: str,
+    auth_context: Annotated[AuthContext, Depends(get_current_user_oauth)],
+    db: Annotated[Session, Depends(get_db)],
+    role: Annotated[AppRole, Depends(require_min_role("viewer"))],
+):
+    """Delete a fact from the caller's visible silo (own ``user`` silo: any role; ``open`` silo: ADMINISTRATOR+)."""
+    try:
+        canonical: Optional[str] = str(uuid.UUID(fact_id))
+    except ValueError:
+        canonical = None  # not a fact id: the service still applies the 403 / memory 404 checks, then answers 404
+    try:
+        deleted = MemoryService.delete_visible_fact(
+            db, app_id, memory_id, int(auth_context.identity.id), has_min_role(role, AppRole.ADMINISTRATOR),
+            canonical)
+    except AuthorizationError as e:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(e))
+    except MemoryStoreUnavailableError:
+        raise _unavailable()
+    if deleted is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, MEMORY_NOT_FOUND_ERROR)
+    if not deleted:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Memory fact not found")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # Sync ``def``: the purge is blocking, so FastAPI runs these two in the thread pool (off the event loop).

@@ -6,6 +6,7 @@ event loop (sync ``def`` endpoint or ``asyncio.to_thread``). Role checks belong 
 """
 import time
 import unicodedata
+from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
@@ -22,13 +23,20 @@ from schemas.memory_schemas import (
     MemoryAgentRefSchema,
     MemoryCreateSchema,
     MemoryDetailSchema,
+    MemoryFactSchema,
+    MemoryFactsPageSchema,
     MemoryListItemSchema,
     MemoryUpdateSchema,
 )
-from services.memory_errors import MemoryConflictError, MemoryDescriptionRequiredError, MemoryPurgeIncompleteError
+from services.memory_errors import (
+    MemoryConflictError,
+    MemoryDescriptionRequiredError,
+    MemoryPurgeIncompleteError,
+    MemoryStoreUnavailableError,
+)
 from services.memory_silo_service import MemorySiloService
 from services.silo_service import SiloService
-from utils.error_handlers import DatabaseError, ValidationError
+from utils.error_handlers import AuthorizationError, DatabaseError, ValidationError
 from utils.logger import get_logger
 from utils.service_lifecycle import (
     SERVICE_KIND_AI,
@@ -55,6 +63,19 @@ def _pg_code(exc: SQLAlchemyError) -> Optional[str]:
 def _is_duplicate_name(exc: IntegrityError) -> bool:
     diag = getattr(getattr(exc, "orig", None), "diag", None)
     return getattr(diag, "constraint_name", None) == _NAME_CONSTRAINT
+
+
+def _int_or_none(value: object) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _parse_created_at(value: object) -> Optional[datetime]:
+    """Fact metadata ``created_at`` is a naive UTC ISO string; anything else -> None."""
+    try:
+        parsed = datetime.fromisoformat(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
 
 
 class MemoryService:
@@ -121,6 +142,87 @@ class MemoryService:
         """Memory detail with its agents (None when missing or in another app)."""
         memory = MemoryRepository.get_by_id_and_app_id(db, memory_id, app_id)
         return None if memory is None else MemoryService._detail(db, memory)
+
+    @staticmethod
+    def _visible_silo(db: Session, memory: Memory, user_id: int):
+        """The caller's own silo of the memory (``u:<caller>`` / ``o``), or None when not materialised.
+
+        Never passes an external-id hash (``e:`` silos are unreachable) and never creates a silo.
+        """
+        key = MemorySiloService.resolve_silo_key(memory, user_id=user_id)
+        return None if key is None else MemorySiloService.get_silo_for_key(db, memory.memory_id, memory.app_id, key)
+
+    @staticmethod
+    def list_visible_facts(db: Session, app_id: int, memory_id: int, user_id: int, can_admin: bool,
+                           limit: int, cursor: Optional[str]) -> Optional[MemoryFactsPageSchema]:
+        """One page of the facts the caller can see (own ``user`` silo, or the common ``open`` one).
+
+        Returns:
+            None when the memory is not in the app.
+
+        Raises:
+            MemoryStoreUnavailableError: the vector store failed.
+        """
+        memory = MemoryRepository.get_by_id_and_app_id(db, memory_id, app_id)
+        if memory is None:
+            return None
+        scope = memory.scope
+        page = MemoryFactsPageSchema(scope=scope, can_delete=scope == 'user' or can_admin)
+        silo = MemoryService._visible_silo(db, memory, user_id)
+        if silo is None:
+            return page
+        silo_id, vector_db_type = silo.silo_id, silo.vector_db_type
+        try:
+            rows, page.next_cursor = MemorySiloService.list_facts(db, silo_id, vector_db_type, limit, cursor)
+        except SQLAlchemyError:
+            db.rollback()
+            raise
+        except Exception as exc:
+            logger.error("memory facts list failed memory_id=%s silo_id=%s error=%s",
+                         memory_id, silo_id, type(exc).__name__)
+            raise MemoryStoreUnavailableError() from None
+        agent_ids = sorted({a for _id, _text, meta in rows if (a := _int_or_none(meta.get('agent_id'))) is not None})
+        names = MemoryRepository.get_agent_names(db, app_id, agent_ids)
+        for fact_id, text, meta in rows:
+            agent_id = _int_or_none(meta.get('agent_id'))
+            page.items.append(MemoryFactSchema(
+                id=fact_id, text=text, created_at=_parse_created_at(meta.get('created_at')),
+                agent_id=agent_id, agent_name=names.get(agent_id)))
+        logger.info("memory facts listed memory_id=%s silo_id=%s count=%d", memory_id, silo_id, len(page.items))
+        return page
+
+    @staticmethod
+    def delete_visible_fact(db: Session, app_id: int, memory_id: int, user_id: int, can_admin: bool,
+                            fact_id: Optional[str]) -> Optional[bool]:
+        """Delete one fact of the caller's visible silo (``fact_id`` is a canonical UUID string, or None when the client sent a non-UUID).
+
+        Returns:
+            None when the memory is not in the app; False when the fact is not in the visible silo; True if deleted.
+
+        Raises:
+            AuthorizationError: ``open`` scope and the caller is not ADMINISTRATOR+ (checked before the id lookup).
+            MemoryStoreUnavailableError: the vector store failed.
+            OperationalError: lock timeout (propagates to the router).
+        """
+        memory = MemoryRepository.get_by_id_and_app_id(db, memory_id, app_id)
+        if memory is None:
+            return None
+        if memory.scope == 'open' and not can_admin:
+            raise AuthorizationError("Only administrators can delete facts of an open memory")
+        silo = MemoryService._visible_silo(db, memory, user_id)
+        if silo is None or fact_id is None:  # nothing to look up: no lock, no store call
+            return False
+        silo_id, vector_db_type = silo.silo_id, silo.vector_db_type
+        try:
+            deleted = MemorySiloService.delete_fact(db, silo_id, vector_db_type, fact_id)
+        except SQLAlchemyError:
+            raise
+        except Exception as exc:
+            logger.error("memory fact delete failed memory_id=%s silo_id=%s error=%s",
+                         memory_id, silo_id, type(exc).__name__)
+            raise MemoryStoreUnavailableError() from None
+        logger.info("memory fact delete memory_id=%s silo_id=%s deleted=%s", memory_id, silo_id, deleted)
+        return deleted
 
     @staticmethod
     def build_public_identity(

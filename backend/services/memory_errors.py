@@ -21,3 +21,7 @@ class MemoryDescriptionRequiredError(Exception):
 
     Deliberately not a ``ValueError``: the agents router maps those to 400.
     """
+
+
+class MemoryStoreUnavailableError(Exception):
+    """The vector store failed while listing/deleting facts (-> 503 + Retry-After). Carries no detail."""

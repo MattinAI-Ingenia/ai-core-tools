@@ -15,7 +15,7 @@ import time
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Callable, List, NamedTuple, Optional
+from typing import Callable, List, NamedTuple, Optional, Tuple
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -23,9 +23,11 @@ from sqlalchemy.orm import Session
 from db.database import SessionLocal
 from models.memory import Memory, MemoryScope
 from models.silo import Silo, SiloType
+from repositories.internal_chat_repository import set_local_timeouts
 from repositories.memory_repository import MemoryRepository
 from services.silo_service import COLLECTION_PREFIX, _get_vector_store
 from tools.memory.settings import PURGE_TIME_BUDGET_S
+from tools.vector_stores.qdrant_store import is_qdrant_not_found
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -80,12 +82,8 @@ def hash_external_id(value: object) -> Optional[str]:
         raise ValueError("external id contains invalid characters") from None
 
 
-def _is_not_found(exc: BaseException) -> bool:
-    """Qdrant answers 404 (UnexpectedResponse.status_code) when the collection is already gone."""
-    if getattr(exc, 'status_code', None) == 404:
-        return True
-    code = getattr(exc, 'code', None)  # gRPC: grpc.StatusCode.NOT_FOUND
-    return callable(code) and getattr(code(), 'name', None) == 'NOT_FOUND'
+def _is_qdrant(vector_db_type: Optional[str]) -> bool:
+    return (vector_db_type or '').strip().upper() == 'QDRANT'
 
 
 def _invalidate_cache(silo_id: int) -> None:
@@ -186,6 +184,56 @@ class MemorySiloService:
         return MemorySiloService._read_silo(db, memory_id, app_id, key)
 
     @staticmethod
+    def list_facts(db: Session, silo_id: int, vector_db_type: Optional[str], limit: int,
+                   cursor: Optional[str]) -> Tuple[List[Tuple[str, str, dict]], Optional[str]]:
+        """One keyset page ``([(id, text, metadata)], next_cursor)`` of a silo, ascending id (AD-19).
+
+        Never builds an embeddings client (works with a retired embedding service). Qdrant: the read transaction is
+        closed first so none stays open during the network call.
+        """
+        if _is_qdrant(vector_db_type):
+            db.commit()
+            docs, nxt = _get_vector_store(vector_db_type=vector_db_type).scroll_page(
+                f"{COLLECTION_PREFIX}{silo_id}", limit, cursor)
+            return [(d.id, d.page_content, d.metadata or {}) for d in docs], nxt
+        rows = MemoryRepository.list_pgvector_facts(db, silo_id, limit, cursor)
+        return rows[:limit], (rows[limit][0] if len(rows) > limit else None)
+
+    @staticmethod
+    def delete_fact(db: Session, silo_id: int, vector_db_type: Optional[str], fact_id: str) -> bool:
+        """Delete one fact.
+
+        PGVector: under the shared silo lock and bounded timeouts, in one transaction (like the writer: purge/reset
+        wait). Qdrant: a plain point delete on the raw client with no lock or transaction held (it cannot resurrect
+        anything; a missing collection deletes nothing).
+
+        Returns:
+            False when the silo is gone or the fact is not in it.
+
+        Raises:
+            OperationalError: lock/statement timeout (mapped to 503 by the global handler). Any other error is
+                re-raised after rollback.
+        """
+        db.commit()  # end the caller's read transaction before any lock or network call
+        if _is_qdrant(vector_db_type):
+            n = _get_vector_store(vector_db_type=vector_db_type).delete_ids(f"{COLLECTION_PREFIX}{silo_id}", [fact_id])
+        else:
+            try:
+                set_local_timeouts(db, 2000, 5000)
+                MemoryRepository.lock_silo_shared(db, silo_id, 2000)
+                if not MemoryRepository.silo_exists(db, silo_id):
+                    db.rollback()
+                    return False
+                n = MemoryRepository.delete_pgvector_fact(db, silo_id, fact_id)
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+        if n > 0:
+            _invalidate_cache(silo_id)
+        return n > 0
+
+    @staticmethod
     def _snapshot(db: Session, silos: List[Silo]) -> List[_SiloSnapshot]:
         """Capture plain values, detach embedding services, and end the read transaction before any vector I/O."""
         snaps = []
@@ -205,7 +253,7 @@ class MemorySiloService:
         unbuildable embedding config can never block a purge). Qdrant is deleted unconditionally (fail closed on transport errors).
         ponytail: the Qdrant store API takes no per-call timeout; the client's own timeout bounds each call.
         """
-        if (snap.vector_db_type or '').strip().upper() == 'QDRANT':
+        if _is_qdrant(snap.vector_db_type):
             store = _get_vector_store(vector_db_type=snap.vector_db_type)
             name = COLLECTION_PREFIX + str(snap.silo_id)
             # No collection_exists pre-check: the store swallows transport errors there and would report
@@ -213,7 +261,7 @@ class MemorySiloService:
             try:
                 store.delete_collection(name, snap.embedding_service)
             except Exception as exc:
-                if not _is_not_found(exc):
+                if not is_qdrant_not_found(exc):
                     raise
         else:
             MemoryRepository.drop_pgvector_collection(db, snap.silo_id)
