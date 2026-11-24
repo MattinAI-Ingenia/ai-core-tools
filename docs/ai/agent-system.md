@@ -182,7 +182,7 @@ kept for export/import compatibility but are no longer read.
 
 Agents can also attach long-term **Memories** (App-scoped fact stores), see [Shared Agent Memory](../guides/shared-memory.md).
 
-- **Read**: `_prepare_turn` resolves the active memories once per turn (no vector I/O, no silo creation) into `ctx.memories`; `create_agent` adds one `recall_<name>` tool per memory (`backend/tools/memory_tools.py`) and a prompt hint with the tool names only. Sub-agents resolve their own memories with the turn's identity.
+- **Read**: `_prepare_turn` resolves the active memories once per turn (no vector I/O, no silo creation) into `ctx.memories`; `create_agent` adds one `recall_<name>` tool per memory (`backend/tools/memory_tools.py`) whose description is the effective description (the agent link's if not blank, else the memory's; `effective_description` in `backend/tools/memory/settings.py`) and a prompt hint with the tool names only. Sub-agents resolve their own memories with the turn's identity.
 - **Flag**: `Agent.memory_enabled` (default `true`) switches read and write off while keeping the associations. `AICT_AGENT_MEMORY_ENABLED=false` disables the feature globally.
 - **Write**: `_finalize_turn` calls `record_turn` (`backend/services/memory_write_service.py`) for agents with `has_memory`, which buffers the turn in `memory_pending_turn` and schedules a background extraction every `write_every_n_turns`. Paused approval turns are completed on resume.
 - **Channels**: only the playground and the public API (`call`) pass `user_context["memory_identity"]`; every other channel has no memory.

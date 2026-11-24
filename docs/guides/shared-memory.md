@@ -23,7 +23,7 @@ agent turn ──► recall_<name>(query) ──► similarity search ┘
 | Entity | Purpose |
 |---|---|
 | `Memory` | App-scoped: `name` (unique per App, case-insensitive), `scope` (`user`/`open`), `vector_db_type`, `embedding_service_id`, optional `ai_service_id` (extraction LLM; empty = the agent's own), `extraction_prompt`, `write_every_n_turns` (1-100, default 5), `recall_k` (1-20, default 5) |
-| `AgentMemory` (`agent_memories`) | Agent-Memory association (N:M) with a required `description`, used as the recall tool description |
+| `AgentMemory` (`agent_memories`) | Agent-Memory association (N:M) with an optional `description` (0-1000 chars) that overrides the memory's own (see [Effective description](#effective-description)) |
 | Memory silo | Hidden `Silo` with `Silo.memory_id` set, named `memory_{id}_{u\|e\|o}_{suffix}`, one vector collection `silo_{id}` each (created on first write) |
 | `memory_pending_turn` | Buffer: one row per (turn, active memory) with the user text, the final answer and the silo key at record time. Deleted once extracted |
 | `Agent.memory_enabled` | Per-agent switch (default `true`); off keeps the associations but disables read and write |
@@ -60,7 +60,7 @@ Sub-agents (agent-as-tool) get their own memory tools with the identity of the t
 
 ## Reading
 
-- One `recall_<slug>` tool per active memory, with the association description. The name is unique among the agent's tools.
+- One `recall_<slug>` tool per active memory, with the [effective description](#effective-description). The name is unique among the agent's tools.
 - The tool looks the silo up per call and runs a similarity search (`recall_k` results). Failures and timeouts (8 s) return "No memories available."; they never fail the turn.
 - Recalled text is wrapped in a `<memory_notes>` block marked as data and neutralised, so stored facts are not instructions.
 
@@ -76,6 +76,43 @@ Sub-agents (agent-as-tool) get their own memory tools with the identity of the t
 - A system AI service used for extraction is billed to the user of the turn.
 
 Limits: `AICT_MEMORY_MAX_FACTS_PER_EXTRACTION` (20), `AICT_MEMORY_MAX_CHARS_PER_FACT` (500), turn text 8000 chars, at most 200 buffered turns per conversation (oldest dropped). Buffered rows of conversations that never reach N stay until the conversation is deleted (there is no age-based sweep).
+
+## Effective description
+
+The description the model reads on `recall_<name>` is the **effective description**: the agent link's description if it is not blank after trimming, otherwise the memory's own `description`, capped at 1000 characters. The link description is optional; leaving it empty (stored as `''`) uses the memory's.
+
+Two writes answer **422** so a recall tool never ends up with no description:
+
+- Saving an agent with a link whose description is blank when the memory has none.
+- Clearing a memory's description while some agent link relies on it (has no override of its own).
+
+If both are blank anyway (two concurrent requests), the tool gets a generic description.
+
+## Viewing and deleting memories
+
+The memory page lists the stored facts and lets you delete single ones. It does not create or edit facts; new ones come only from extraction.
+
+**Page.** Full-screen at `/apps/:appId/memories/new` and `/apps/:appId/memories/:memoryId` (the list stays at `/apps/:appId/memories`), with a **Settings** tab (the form) and a **Memories** tab (facts; disabled until the memory is saved). VIEWER can open it read-only. The unsaved-changes confirmation appears only on Cancel/Back, not on other navigation.
+
+**Visibility.** A caller sees only the silo of their own internal key:
+
+| Scope | Facts shown | Delete |
+|---|---|---|
+| `user` | The caller's own silo, for every role (an OWNER does not see other users' facts) | Own facts, any role (VIEWER+) |
+| `open` | The common silo, for any member (VIEWER+) | ADMINISTRATOR+ (else 403) |
+| `external_id` silos | Never shown | Not reachable |
+
+Listing never creates a silo (no silo yet = empty list). It needs no embedding client and keeps working with the kill switch off and with a retired embedding service.
+
+**Behavior.**
+
+- Pagination is keyset by fact id: stable under concurrent writes and deletes, but **not chronological**. Pages append without reordering.
+- `created_at` is the date of the fact's last extraction; `agent_name` is the agent that extracted it (empty if deleted).
+- A fact id outside the visible silo answers 404, as does deleting twice (the UI treats 404 as "already gone").
+- A deleted fact can be extracted again from later turns, including turns still buffered in the same conversation.
+- A vector store failure or a lock timeout answers **503 + `Retry-After: 5`**; retry. Logs carry ids and counts, never fact text.
+
+Endpoints: [Internal API](../api/internal-api.md#memories).
 
 ## Exclusion, agent flag and kill switch
 
@@ -142,7 +179,7 @@ Agent export/import does not include memories.
 
 | Area | Reference |
 |---|---|
-| Memories CRUD, reset, default prompt | [Internal API](../api/internal-api.md#memories) |
+| Memories CRUD, reset, default prompt, facts list/delete | [Internal API](../api/internal-api.md#memories) |
 | `memories`, `exclude_from_memory` | [Public API](../api/public-api.md#shared-memory-parameters) |
 | Variables | [Environment Variables](../reference/environment-variables.md#shared-agent-memory) |
 
