@@ -4230,7 +4230,9 @@
       "requiresConversational": "Generating memories requires conversation memory. Without it, the agent can only recall its memories.",
       "selectMemory": "Select {{name}}",
       "descriptionLabel": "Tool description for {{name}}",
-      "descriptionHelp": "Each description tells the model when to recall that memory (up to 1000 characters)."
+      "descriptionHelp": "Optional. If left empty, the memory's own description is used. Up to 1000 characters.",
+      "descriptionPlaceholderEmpty": "Write a description: this memory has none. It is required.",
+      "inheritedDescription": "If left empty, the agent uses the memory's description: “{{description}}”"
     },
     "validation": {
       "nameRequired": "The agent name is required.",
@@ -4240,7 +4242,7 @@
       "promptTemplateQuestion": "The Prompt Template must include {question} before saving.",
       "scoreThresholdRequired": "A score threshold is required when using similarity score threshold search.",
       "mediaEmbeddingRequired": "Conversational agents require a media embedding service in Media Processing.",
-      "memoryDescriptionRequired": "Add a description for every selected memory."
+      "memoryDescriptionRequired": "Write a description here or on the memory."
     },
     "noAiServices": {
       "title": "No AI Services Configured",

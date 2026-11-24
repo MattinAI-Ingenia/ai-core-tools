@@ -4230,7 +4230,9 @@
       "requiresConversational": "La generación de memorias requiere memoria de conversación. Sin ella, el agente solo podrá consultar sus memorias.",
       "selectMemory": "Seleccionar {{name}}",
       "descriptionLabel": "Descripción de la herramienta para {{name}}",
-      "descriptionHelp": "Cada descripción indica al modelo cuándo consultar esa memoria (hasta 1000 caracteres)."
+      "descriptionHelp": "Opcional. Si la dejas vacía, se usa la descripción de la propia memoria. Hasta 1000 caracteres.",
+      "descriptionPlaceholderEmpty": "Escribe una descripción: esta memoria no tiene y es obligatoria.",
+      "inheritedDescription": "Si la dejas vacía, el agente usa la descripción de la memoria: «{{description}}»"
     },
     "validation": {
       "nameRequired": "El nombre del agente es obligatorio.",
@@ -4240,7 +4242,7 @@
       "promptTemplateQuestion": "La plantilla del prompt debe incluir {question} antes de guardar.",
       "scoreThresholdRequired": "Se requiere un umbral de puntuación al usar la búsqueda por umbral de similitud.",
       "mediaEmbeddingRequired": "Los agentes conversacionales requieren un servicio de embeddings de medios en Procesamiento multimedia.",
-      "memoryDescriptionRequired": "Añade una descripción a cada memoria seleccionada."
+      "memoryDescriptionRequired": "Escribe una descripción aquí o en la memoria."
     },
     "noAiServices": {
       "title": "No hay servicios de IA configurados",

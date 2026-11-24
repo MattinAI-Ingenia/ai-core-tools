@@ -5,13 +5,30 @@ export function buildMemoryLinksPayload(links: readonly AgentMemoryLink[]): Agen
   return links.map((l) => ({ memory_id: l.memory_id, description: l.description.trim() }));
 }
 
-/** A link whose memory is selectable in the card has a blank description (links to unlisted memories are ignored). */
+/** Check/uncheck a memory: unchecking stashes the link's override in `drafts`, re-checking restores it. */
+export function toggleMemoryLink(
+  links: readonly AgentMemoryLink[],
+  drafts: Readonly<Record<number, string>>,
+  memoryId: number,
+): { links: AgentMemoryLink[]; drafts: Record<number, string> } {
+  const existing = links.find((l) => l.memory_id === memoryId);
+  if (existing) {
+    return {
+      links: links.filter((l) => l.memory_id !== memoryId),
+      drafts: { ...drafts, [memoryId]: existing.description },
+    };
+  }
+  const { [memoryId]: draft, ...rest } = drafts;
+  return { links: [...links, { memory_id: memoryId, description: draft ?? '' }], drafts: rest };
+}
+
+/** A link of a listed memory is blank AND so is the memory's own description (nothing to show the model; unlisted memories are ignored). */
 export function hasBlankMemoryDescription(
   links: readonly AgentMemoryLink[],
   available: readonly AgentMemoryOption[],
 ): boolean {
-  const ids = new Set(available.map((m) => m.memory_id));
-  return links.some((l) => ids.has(l.memory_id) && !l.description.trim());
+  const own = new Map(available.map((m) => [m.memory_id, m.description?.trim() ?? '']));
+  return links.some((l) => own.has(l.memory_id) && !l.description.trim() && !own.get(l.memory_id));
 }
 
 /** The playground "exclude from memory" toggle only makes sense when the agent can recall memories. */

@@ -176,7 +176,7 @@ export interface Agent {
   middleware_ids?: number[];
   memories?: Array<{ memory_id: number; description: string }>;
   memory_enabled?: boolean;
-  available_memories?: Array<{ memory_id: number; name: string; scope: MemoryScope }>;
+  available_memories?: Array<{ memory_id: number; name: string; scope: MemoryScope; description?: string | null }>;
   created_at: string;
   last_used_date: string | null;
   request_count: number;

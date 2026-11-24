@@ -13,7 +13,7 @@ import AgentMemoriesCard, {
   type AgentMemoryLink,
   type AgentMemoryOption,
 } from '../components/forms/AgentMemoriesCard';
-import { buildMemoryLinksPayload, hasBlankMemoryDescription } from '../components/forms/agentMemories';
+import { buildMemoryLinksPayload, hasBlankMemoryDescription, toggleMemoryLink } from '../components/forms/agentMemories';
 import { Badge,ProviderBadge } from '../components/ui/Badge';
 import { TagInput } from '../components/ui/TagInput';
 import { Tabs } from '../components/ui/Tabs';
@@ -132,6 +132,8 @@ interface AgentFormData {
   middleware_ids: number[];
   memories: AgentMemoryLink[];
   memory_enabled: boolean;
+  /** Overrides of unchecked memories, restored on re-check (form-only; reset on load). */
+  memory_drafts: Record<number, string>;
   // OCR-specific fields
   vision_service_id?: number;
   vision_system_prompt?: string;
@@ -349,6 +351,7 @@ function AgentFormPage() {
     middleware_ids: [],
     memories: [],
     memory_enabled: true,
+    memory_drafts: {},
     rag_k: 10,
     rag_search_type: 'similarity',
     rag_score_threshold: null,
@@ -479,6 +482,7 @@ function AgentFormPage() {
         middleware_ids: response.middleware_ids || [],
         memories: response.memories || [],
         memory_enabled: response.memory_enabled ?? true,
+        memory_drafts: {},
         // OCR-specific fields
         vision_service_id: response.vision_service_id || undefined,
         vision_system_prompt: response.vision_system_prompt || '',
@@ -1651,6 +1655,11 @@ function AgentFormPage() {
                   hasMemory={formData.has_memory}
                   showErrors={!!fieldErrors.memory_descriptions}
                   onChange={(links) => setFormData((prev) => ({ ...prev, memories: links }))}
+                  onToggle={(memoryId) =>
+                    setFormData((prev) => {
+                      const next = toggleMemoryLink(prev.memories, prev.memory_drafts, memoryId);
+                      return { ...prev, memories: next.links, memory_drafts: next.drafts };
+                    })}
                   onEnabledChange={(enabled) => setFormData((prev) => ({ ...prev, memory_enabled: enabled }))}
                   onManage={() => navigate(`/apps/${appId}/memories`)}
                 />

@@ -11,6 +11,7 @@ export interface AgentMemoryOption {
   memory_id: number;
   name: string;
   scope: MemoryScope;
+  description?: string | null;
 }
 
 export interface AgentMemoryLink {
@@ -33,26 +34,21 @@ interface AgentMemoriesCardProps {
   /** Shows the "description required" error on blank descriptions (after a save attempt). */
   readonly showErrors: boolean;
   readonly onChange: (links: AgentMemoryLink[]) => void;
+  /** Check/uncheck a memory (the parent keeps the unchecked override so re-checking restores it). */
+  readonly onToggle: (memoryId: number) => void;
   readonly onEnabledChange: (enabled: boolean) => void;
   readonly onManage: () => void;
 }
 
 /** Pick the shared memories an agent can recall, each with the description its recall tool shows the model. */
 function AgentMemoriesCard({
-  memories, links, memoryEnabled, hasMemory, showErrors, onChange, onEnabledChange, onManage,
+  memories, links, memoryEnabled, hasMemory, showErrors, onChange, onToggle, onEnabledChange, onManage,
 }: AgentMemoriesCardProps) {
   const { t } = useTranslation('common');
   const byId = new Map(links.map((l) => [l.memory_id, l]));
   const selected = memories.filter((m) => byId.has(m.memory_id));
-  const firstBlankId = selected.find((m) => !byId.get(m.memory_id)?.description.trim())?.memory_id;
-
-  const toggle = (memory: AgentMemoryOption) => {
-    onChange(
-      byId.has(memory.memory_id)
-        ? links.filter((l) => l.memory_id !== memory.memory_id)
-        : [...links, { memory_id: memory.memory_id, description: '' }],
-    );
-  };
+  const isMissing = (m: AgentMemoryOption) => !byId.get(m.memory_id)?.description.trim() && !m.description?.trim();
+  const firstBlankId = selected.find(isMissing)?.memory_id;
 
   const setDescription = (memoryId: number, description: string) =>
     onChange(links.map((l) => (l.memory_id === memoryId ? { ...l, description } : l)));
@@ -106,7 +102,7 @@ function AgentMemoriesCard({
             {memories.map((memory) => (
               <ButtonCard
                 key={memory.memory_id}
-                onClick={() => toggle(memory)}
+                onClick={() => onToggle(memory.memory_id)}
                 ariaLabel={t('agentFormPage.memories.selectMemory', { name: memory.name })}
                 variant="selectable-check"
                 selected={byId.has(memory.memory_id)}
@@ -119,21 +115,24 @@ function AgentMemoriesCard({
 
           {selected.length > 0 && (
             <div className="mt-6 space-y-4">
-              <p className="text-xs text-fg-secondary dark:text-fg-secondary-dark">
+              <p id="memory_description_help" className="text-xs text-fg-secondary dark:text-fg-secondary-dark">
                 {t('agentFormPage.memories.descriptionHelp')}
               </p>
               {selected.map((memory) => {
                 const description = byId.get(memory.memory_id)?.description ?? '';
-                const blank = !description.trim();
+                const blank = isMissing(memory);
                 return (
                   <FormTextArea
                     key={memory.memory_id}
-                    id={memory.memory_id === firstBlankId ? FIRST_BLANK_MEMORY_DESCRIPTION_ID : `memory_description_${memory.memory_id}`}
+                    id={showErrors && memory.memory_id === firstBlankId ? FIRST_BLANK_MEMORY_DESCRIPTION_ID : `memory_description_${memory.memory_id}`}
                     label={t('agentFormPage.memories.descriptionLabel', { name: memory.name })}
                     value={description}
                     onChange={(e) => setDescription(memory.memory_id, e.target.value)}
                     maxLength={MEMORY_LINK_DESCRIPTION_MAX}
-                    required
+                    ariaDescribedBy="memory_description_help"
+                    helpText={memory.description?.trim()
+                      ? t('agentFormPage.memories.inheritedDescription', { description: memory.description.trim() })
+                      : t('agentFormPage.memories.descriptionPlaceholderEmpty')}
                     rows={2}
                     ariaInvalid={showErrors && blank}
                     error={showErrors && blank ? t('agentFormPage.validation.memoryDescriptionRequired') : undefined}

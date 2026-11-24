@@ -3,10 +3,11 @@ import { screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import AgentMemoriesCard, { type AgentMemoryLink } from '../../src/components/forms/AgentMemoriesCard';
+import { toggleMemoryLink } from '../../src/components/forms/agentMemories';
 import { renderWithProviders, tr } from './testUtils';
 
 const MEMORIES = [
-  { memory_id: 1, name: 'Team notes', scope: 'open' as const },
+  { memory_id: 1, name: 'Team notes', scope: 'open' as const, description: 'Own team notes' },
   { memory_id: 2, name: 'Preferences', scope: 'user' as const },
 ];
 
@@ -16,6 +17,7 @@ const enabledChanges: boolean[] = [];
 function Harness({ hasMemory = true, showErrors = false }: Readonly<{ hasMemory?: boolean; showErrors?: boolean }>) {
   const [links, setLinks] = useState<AgentMemoryLink[]>([]);
   const [enabled, setEnabled] = useState(true);
+  const [drafts, setDrafts] = useState<Record<number, string>>({});
   return (
     <AgentMemoriesCard
       memories={MEMORIES}
@@ -24,13 +26,19 @@ function Harness({ hasMemory = true, showErrors = false }: Readonly<{ hasMemory?
       hasMemory={hasMemory}
       showErrors={showErrors}
       onChange={(next) => { changes.push(next); setLinks(next); }}
+      onToggle={(id) => {
+        const next = toggleMemoryLink(links, drafts, id);
+        changes.push(next.links);
+        setLinks(next.links);
+        setDrafts(next.drafts);
+      }}
       onEnabledChange={(next) => { enabledChanges.push(next); setEnabled(next); }}
       onManage={vi.fn()}
     />
   );
 }
 
-const descriptionLabel = (name: string) => tr('agentFormPage.memories.descriptionLabel', { name });
+const labelMatcher = (name: string) => (accessible: string) => accessible.includes(tr('agentFormPage.memories.descriptionLabel', { name }));
 
 describe('AgentMemoriesCard', () => {
   it('associates a memory with a description and disassociates it', async () => {
@@ -42,7 +50,7 @@ describe('AgentMemoriesCard', () => {
     expect(changes.at(-1)).toEqual([{ memory_id: 1, description: '' }]);
 
     await user.type(
-      screen.getByRole('textbox', { name: new RegExp(descriptionLabel('Team notes')) }),
+      screen.getByRole('textbox', { name: labelMatcher('Team notes') }),
       'Facts about the team',
     );
     expect(changes.at(-1)).toEqual([{ memory_id: 1, description: 'Facts about the team' }]);
@@ -52,7 +60,21 @@ describe('AgentMemoriesCard', () => {
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
   });
 
-  it('flags a blank description after a save attempt', async () => {
+  it('shows the memory description as help text (not placeholder) and restores an unchecked override', async () => {
+    const { user } = renderWithProviders(<Harness showErrors />);
+    await user.click(screen.getByRole('checkbox', { name: 'Team notes' }));
+    const box = screen.getByRole('textbox', { name: labelMatcher('Team notes') });
+    expect(box).not.toHaveAttribute('placeholder');
+    expect(box).toHaveAccessibleDescription(new RegExp('Own team notes'));
+    expect(box).not.toBeRequired();
+    expect(screen.queryByText(tr('agentFormPage.validation.memoryDescriptionRequired'))).not.toBeInTheDocument();
+    await user.type(box, 'Mine');
+    await user.click(screen.getByRole('checkbox', { name: 'Team notes' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Team notes' }));
+    expect(screen.getByDisplayValue('Mine')).toBeInTheDocument();
+  });
+
+  it('flags a blank link only when the memory has no description either', async () => {
     const { user } = renderWithProviders(<Harness showErrors />);
     await user.click(screen.getByRole('checkbox', { name: 'Preferences' }));
     expect(screen.getByText(tr('agentFormPage.validation.memoryDescriptionRequired'))).toBeInTheDocument();
