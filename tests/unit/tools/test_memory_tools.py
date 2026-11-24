@@ -19,9 +19,10 @@ def _public(ext=None):
     return {"memory_identity": {"external_ids": ext or {}, "exclude": None}}
 
 
-def _memory(memory_id=3, name="Prefs", scope="user", retired=False):
+def _memory(memory_id=3, name="Prefs", scope="user", retired=False, description=None):
     svc = SimpleNamespace(end_of_service_at=None)
-    return SimpleNamespace(memory_id=memory_id, name=name, scope=scope, recall_k=4, write_every_n_turns=5, embedding_service=svc)
+    return SimpleNamespace(memory_id=memory_id, name=name, scope=scope, recall_k=4, write_every_n_turns=5,
+                           embedding_service=svc, description=description)
 
 
 @pytest.fixture
@@ -39,6 +40,17 @@ def _resolve(ctx, *pairs, agent=AGENT, expected_app_id=None):
 def test_internal_user_scope_resolves_user_key():
     out = _resolve(INTERNAL, ("my desc", _memory()))
     assert out == [ResolvedMemory(3, "Prefs", "my desc", 4, SiloKey("u", 7, None), 10, 5)]
+
+
+def test_effective_description():
+    assert memory_tools.effective_description("  link ", "mem") == "link"
+    assert memory_tools.effective_description("  ", " mem ") == "mem"
+    assert memory_tools.effective_description("", None) == ""
+
+
+def test_blank_link_uses_memory_description_override_wins():
+    assert _resolve(INTERNAL, ("", _memory(description=" from memory ")))[0].description == "from memory"
+    assert _resolve(INTERNAL, ("mine", _memory(description="from memory")))[0].description == "mine"
 
 
 def test_internal_open_scope_resolves_common_key():
@@ -292,3 +304,7 @@ def test_exclusion_commit_failure_still_returns_requested():
     db.commit.side_effect = RuntimeError("db")
     assert memory_tools.apply_turn_exclusion(db, conv, _ctx(True), None) is True
     db.rollback.assert_called_once()
+
+
+def test_effective_description_is_capped_at_1000():
+    assert len(memory_tools.effective_description("", "x" * 2000)) == 1000

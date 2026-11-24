@@ -66,16 +66,20 @@ class MemoryRepository:
         return {name: memory_id for name, memory_id in rows}
 
     @staticmethod
-    def get_ids_in_app(db: Session, memory_ids: set, app_id: int) -> set:
-        """Return the subset of memory_ids that belong to the app."""
-        if app_id is None:
-            raise ValueError("app_id is required")
+    def get_descriptions_in_app(db: Session, memory_ids: set, app_id: int) -> Dict[int, Optional[str]]:
+        """``{memory_id: description}`` for the subset of memory_ids that belong to the app."""
         if not memory_ids:
-            return set()
-        rows = db.query(Memory.memory_id).filter(
-            Memory.memory_id.in_(memory_ids), Memory.app_id == app_id
-        ).all()
-        return {r.memory_id for r in rows}
+            return {}
+        rows = db.query(Memory.memory_id, Memory.description).filter(
+            Memory.memory_id.in_(memory_ids), Memory.app_id == app_id).all()
+        return {memory_id: description for memory_id, description in rows}
+
+    @staticmethod
+    def has_links_without_override(db: Session, memory_id: int) -> bool:
+        """True if any agent link to the memory has a blank description (it relies on the memory's)."""
+        return db.query(AgentMemory.agent_id).filter(
+            AgentMemory.memory_id == memory_id,
+            func.coalesce(func.trim(AgentMemory.description), '') == '').first() is not None
 
     @staticmethod
     def create(db: Session, memory: Memory) -> Memory:
@@ -323,11 +327,11 @@ class MemoryRepository:
         return [(memory_id, description) for memory_id, description in rows]
 
     @staticmethod
-    def list_app_memory_options(db: Session, app_id: int) -> List[Tuple[int, str, str]]:
-        """``(memory_id, name, scope)`` of every memory of an app (agent form options)."""
-        rows = db.query(Memory.memory_id, Memory.name, Memory.scope).filter(
+    def list_app_memory_options(db: Session, app_id: int) -> List[Tuple[int, str, str, Optional[str]]]:
+        """``(memory_id, name, scope, description)`` of every memory of an app (agent form options)."""
+        rows = db.query(Memory.memory_id, Memory.name, Memory.scope, Memory.description).filter(
             Memory.app_id == app_id).order_by(Memory.name, Memory.memory_id).all()
-        return [(memory_id, name, scope) for memory_id, name, scope in rows]
+        return [(memory_id, name, scope, description) for memory_id, name, scope, description in rows]
 
     @staticmethod
     def delete_pending_for_agent_memories(db: Session, agent_id: int, memory_ids: List[int]) -> None:

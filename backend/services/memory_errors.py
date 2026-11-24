@@ -14,3 +14,10 @@ class MemoryPurgeIncompleteError(Exception):
     def __init__(self, failed_ids: list[int] | None = None) -> None:
         self.failed_ids = list(failed_ids or [])
         super().__init__(f"Memory data purge incomplete ({len(self.failed_ids)} silo(s) failed); retry later.")
+
+
+class MemoryDescriptionRequiredError(Exception):
+    """An agent-memory link and its memory both have a blank description (-> 422).
+
+    Deliberately not a ``ValueError``: the agents router maps those to 400.
+    """

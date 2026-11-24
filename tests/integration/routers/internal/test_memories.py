@@ -227,3 +227,20 @@ def test_delete_removes_pending_turns(client, db, fake_app, owner_headers, emb, 
     db.flush()
     assert client.delete(url(fake_app.app_id, f"/{mid}"), headers=owner_headers).status_code == 200
     assert db.query(MemoryPendingTurn).filter(MemoryPendingTurn.memory_id == mid).count() == 0
+
+
+@pytest.mark.parametrize("blank", [None, "   "])
+def test_blank_description_rejected_while_a_link_relies_on_it(client, db, fake_app, owner_headers, emb, blank):
+    memory = MemoryFactory(app=fake_app, embedding_service=emb, description="default text")
+    link = AgentMemoryFactory(memory=memory, agent__app=fake_app, description="")
+    db.flush()
+    mid = memory.memory_id
+    u = url(fake_app.app_id, f"/{mid}")
+    assert client.put(u, headers=owner_headers, json={"description": blank}).status_code == 422
+    db.expire_all()
+    assert db.get(Memory, mid).description == "default text"
+    link.description = "own override"
+    db.flush()
+    assert client.put(u, headers=owner_headers, json={"description": blank}).status_code == 200
+    db.expire_all()
+    assert db.get(Memory, mid).description is None

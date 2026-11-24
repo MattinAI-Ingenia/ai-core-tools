@@ -55,7 +55,7 @@ class AgentMemory(Base):
     __tablename__ = 'agent_memories'
     agent_id = Column(Integer, ForeignKey('Agent.agent_id', ondelete='CASCADE'), primary_key=True)
     memory_id = Column(Integer, ForeignKey('Memory.memory_id', ondelete='CASCADE'), primary_key=True, index=True)
-    description = Column(Text, nullable=False)  # How this agent uses the memory (recall tool description)
+    description = Column(Text, nullable=False)  # Optional override of the memory description ("" = use the memory's)
 
     agent = relationship('Agent', foreign_keys=[agent_id], back_populates='memory_associations')
     memory = relationship('Memory', foreign_keys=[memory_id], back_populates='agent_associations')

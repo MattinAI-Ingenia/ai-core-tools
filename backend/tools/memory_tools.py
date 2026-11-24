@@ -25,7 +25,7 @@ from repositories.memory_repository import MemoryRepository
 from services.memory_silo_service import MemorySiloService, SiloKey
 from services.silo_service import SiloService
 from tools.memory.settings import (
-    MEMORY_RESOLVE_TIMEOUT_S, RECALL_TIMEOUT_S, max_chars_per_fact, memory_feature_enabled,
+    MEMORY_RESOLVE_TIMEOUT_S, RECALL_TIMEOUT_S, effective_description, max_chars_per_fact, memory_feature_enabled,
 )
 from utils.logger import get_logger
 from utils.service_lifecycle import is_retired
@@ -44,7 +44,7 @@ class ResolvedMemory:
     """Plain-value snapshot of an active memory for one turn (no ORM state: safe across threads/sessions)."""
     memory_id: int
     name: str
-    description: str  # the association description: used ONLY as the recall tool description
+    description: str  # effective description (link override, else the memory's): used ONLY as the recall tool description
     recall_k: int
     key: SiloKey
     app_id: int
@@ -117,7 +117,8 @@ def resolve_active_memories(
                 _log_inactive("no_identity", agent_id, memory.memory_id)
                 continue
             resolved.append(ResolvedMemory(
-                memory_id=memory.memory_id, name=memory.name, description=(description or "").strip(),
+                memory_id=memory.memory_id, name=memory.name,
+                description=effective_description(description, memory.description),
                 recall_k=memory.recall_k, key=key, app_id=app_id,
                 write_every_n_turns=memory.write_every_n_turns))
         except Exception as exc:  # fail-soft: one broken memory must not break the turn
@@ -276,7 +277,8 @@ def build_recall_tool(resolved: ResolvedMemory, tool_name: Optional[str] = None,
                            time.monotonic() - start, type(exc).__name__)
             return NO_MEMORIES_MSG
 
-    # The association description is the tool description only; it never mixes into recalled content.
+    # The effective description is the tool description only; it never mixes into recalled content.
+    # ponytail: concurrent agent save + memory description clear can leave both blank; generic text covers it
     description = resolved.description or f"Recall saved notes from the '{resolved.name}' memory."
     return StructuredTool.from_function(
         coroutine=_recall, name=name, description=description, args_schema=RecallInput)

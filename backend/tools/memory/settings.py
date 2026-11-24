@@ -19,6 +19,12 @@ RECALL_TIMEOUT_S = 8  # one recall tool call, fail-soft on expiry
 PURGE_TIME_BUDGET_S = 20  # purge/reset stops after this; the rest is reported as failed (retryable)
 MAX_PENDING_TURNS_PER_CONVERSATION = 200
 MAX_TURN_TEXT_CHARS = 8000
+MAX_TOOL_DESCRIPTION_CHARS = 1000  # v1 cap of the recall tool description (Memory.description allows 2000)
+
+
+def effective_description(link_description: Optional[str], memory_description: Optional[str]) -> str:
+    """The recall tool description: the link's override if not blank, else the memory's (capped)."""
+    return ((link_description or "").strip() or (memory_description or "").strip())[:MAX_TOOL_DESCRIPTION_CHARS]
 
 
 def _env_int(name: str, default: int) -> int:

@@ -64,3 +64,9 @@ def test_extra_fields_forbidden():
         _create(app_id=999)
     with pytest.raises(ValidationError):
         MemoryUpdateSchema(app_id=999)
+
+
+def test_blank_description_becomes_none():
+    assert _create(description="   ").description is None
+    assert _create(description="  x ").description == "x"
+    assert MemoryUpdateSchema(description="   ").description is None

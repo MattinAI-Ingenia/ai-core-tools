@@ -17,6 +17,7 @@ from models.memory import Memory
 from repositories.ai_service_repository import AIServiceRepository
 from repositories.embedding_service_repository import EmbeddingServiceRepository
 from repositories.memory_repository import MemoryRepository
+from tools.memory.settings import effective_description
 from schemas.memory_schemas import (
     MemoryAgentRefSchema,
     MemoryCreateSchema,
@@ -24,7 +25,7 @@ from schemas.memory_schemas import (
     MemoryListItemSchema,
     MemoryUpdateSchema,
 )
-from services.memory_errors import MemoryConflictError, MemoryPurgeIncompleteError
+from services.memory_errors import MemoryConflictError, MemoryDescriptionRequiredError, MemoryPurgeIncompleteError
 from services.memory_silo_service import MemorySiloService
 from services.silo_service import SiloService
 from utils.error_handlers import DatabaseError, ValidationError
@@ -197,6 +198,7 @@ class MemoryService:
             ValidationError: scope / vector_db_type / embedding_service_id differ from the current value,
                 or the AI service is missing, foreign or newly selected while retired.
             MemoryConflictError: name already used.
+            MemoryDescriptionRequiredError: blank description while a link relies on it.
         """
         memory = MemoryRepository.get_by_id_and_app_id(db, memory_id, app_id)
         if memory is None:
@@ -212,6 +214,11 @@ class MemoryService:
                 "Delete and recreate the memory to use a different scope.")
         for field in ('scope', 'vector_db_type', 'embedding_service_id'):
             changes.pop(field, None)
+
+        if 'description' in changes and not effective_description(changes['description'], None) \
+                and MemoryRepository.has_links_without_override(db, memory_id):
+            raise MemoryDescriptionRequiredError(
+                "The memory description is used by agents without their own description")
 
         if changes.get('ai_service_id') is not None:
             MemoryService._check_ai_service(db, app_id, changes['ai_service_id'], memory.ai_service_id)

@@ -9,6 +9,11 @@ _NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 ._-]*$')
 _MAX_PROMPT_CHARS = 10000
 
 
+def _blank_to_none(value: Optional[str]) -> Optional[str]:
+    """Trim; a blank description is stored as NULL."""
+    return (value.strip() or None) if value is not None else None
+
+
 def _clean_name(value: str) -> str:
     value = value.strip()
     if not 1 <= len(value) <= 100 or not _NAME_RE.match(value):
@@ -39,6 +44,7 @@ class MemoryCreateSchema(BaseModel):
 
     _check_name = field_validator('name')(_clean_name)
     _check_prompt = field_validator('extraction_prompt')(_clean_prompt)
+    _check_description = field_validator('description')(_blank_to_none)
 
 
 class MemoryUpdateSchema(BaseModel):
@@ -59,6 +65,8 @@ class MemoryUpdateSchema(BaseModel):
     write_every_n_turns: Optional[int] = Field(default=None, ge=1, le=100)
 
     model_config = ConfigDict(extra='forbid')
+
+    _check_description = field_validator('description')(_blank_to_none)
 
     @field_validator('name')
     @classmethod

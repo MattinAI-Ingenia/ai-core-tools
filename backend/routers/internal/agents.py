@@ -13,6 +13,7 @@ from services.agent_import_service import AgentImportService
 from services.mcp_server_service import MCPServerService
 from services.marketplace_service import MarketplaceService
 from services.marketplace_quota_service import MarketplaceQuotaService
+from services.memory_errors import MemoryDescriptionRequiredError
 from services.system_settings_service import SystemSettingsService
 from services.user_service import UserService
 from db.database import get_db
@@ -467,6 +468,8 @@ async def create_or_update_agent(
             memory_refs = AgentService.validate_memory_selection(db, app_id, agent_data.memories)
         # Create or update agent
         created_agent_id = agent_service.create_or_update_agent(db, agent_dict, agent_data.type)
+    except MemoryDescriptionRequiredError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     

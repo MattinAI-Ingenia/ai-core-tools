@@ -271,9 +271,14 @@ class RuntimeSearchParamsSchema(BaseModel):
 # ==================== AGENT SCHEMAS ====================
 
 class AgentMemoryRef(BaseModel):
-    """Association of an agent with a Memory: how the agent uses it (recall tool description)."""
+    """Association of an agent with a Memory; ``description`` is an override (blank = use the memory description)."""
     memory_id: int
-    description: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+    description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] = ""
+
+    @field_validator("description", mode="before")
+    @classmethod
+    def _null_description_is_blank(cls, v: Any) -> Any:
+        return "" if v is None else v
 
     model_config = ConfigDict(from_attributes=True)
 

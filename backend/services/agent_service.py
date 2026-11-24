@@ -9,6 +9,8 @@ from repositories.skill_repository import SkillRepository
 from services.metadata_values_cache_service import MetadataValuesCacheService
 from repositories.middleware_repository import MiddlewareRepository
 from repositories.memory_repository import MemoryRepository
+from tools.memory.settings import effective_description
+from services.memory_errors import MemoryDescriptionRequiredError
 from models.middleware import AgentMiddleware, MiddlewareType
 from repositories.app_repository import AppRepository
 from services.a2a_server.lifecycle_service import schedule_owner_purge
@@ -163,8 +165,8 @@ class AgentService:
             if agent_id != 0 else []
         )
         available_memories = [
-            {"memory_id": mid, "name": name, "scope": scope}
-            for mid, name, scope in MemoryRepository.list_app_memory_options(db, app_id)
+            {"memory_id": mid, "name": name, "scope": scope, "description": desc or ""}
+            for mid, name, scope, desc in MemoryRepository.list_app_memory_options(db, app_id)
         ]
         
         # Get related information
@@ -1176,13 +1178,19 @@ class AgentService:
 
         Raises:
             ValueError: If any memory id does not belong to ``app_id`` (nothing is written).
+            MemoryDescriptionRequiredError: A link has no description and neither has its memory.
         """
         requested: Dict[int, str] = {}
         for ref in refs or []:
             requested[ref.memory_id] = ref.description
-        invalid = set(requested) - MemoryRepository.get_ids_in_app(db, set(requested), app_id)
+        memory_descriptions = MemoryRepository.get_descriptions_in_app(db, set(requested), app_id)
+        invalid = set(requested) - set(memory_descriptions)
         if invalid:
             raise ValueError(f"Invalid memory ids for this app: {sorted(invalid)}")
+        blank = sorted(mid for mid, desc in requested.items()
+                       if not effective_description(desc, memory_descriptions[mid]))
+        if blank:
+            raise MemoryDescriptionRequiredError(f"Memory link needs a description: memory ids {blank}")
         return requested
 
     def update_agent_memories(self, db: Session, agent_id: int, requested: Dict[int, str]) -> None:

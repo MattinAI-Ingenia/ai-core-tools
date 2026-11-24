@@ -14,7 +14,7 @@ from schemas.memory_schemas import (
     MemoryUpdateSchema,
 )
 from routers.controls.purge_incomplete import purge_incomplete_http_error
-from services.memory_errors import MemoryConflictError, MemoryPurgeIncompleteError
+from services.memory_errors import MemoryConflictError, MemoryDescriptionRequiredError, MemoryPurgeIncompleteError
 from services.memory_service import MemoryService
 from tools.memory.settings import get_default_extraction_prompt
 from utils.error_handlers import ValidationError
@@ -102,6 +102,8 @@ def update_memory(
         detail = MemoryService.update_memory(db, app_id, memory_id, data)
     except ValidationError as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
+    except MemoryDescriptionRequiredError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e))
     except MemoryConflictError as e:
         raise HTTPException(status.HTTP_409_CONFLICT, str(e))
     if detail is None:

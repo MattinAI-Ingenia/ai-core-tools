@@ -3,7 +3,8 @@ import pytest
 
 from models.agent import AGENT_KIND_INTERNAL_CHAT, Agent
 from models.conversation import Conversation
-from models.memory import AgentMemory, MemoryPendingTurn
+from models.memory import AgentMemory, Memory, MemoryPendingTurn
+from tools.memory_tools import effective_description
 from tests.factories import (
     AgentFactory, AIServiceFactory, AppFactory, EmbeddingServiceFactory, MemoryFactory, UserFactory,
     configure_factories,
@@ -56,8 +57,8 @@ def test_save_and_detail_roundtrip(client, db, scene):
     assert {m["memory_id"]: m["description"] for m in body["memories"]} == {s["m1"]: "user facts", s["m2"]: "shared"}
     assert body["memory_enabled"] is True
     assert body["available_memories"] == [
-        {"memory_id": s["m1"], "name": "alpha", "scope": "user"},
-        {"memory_id": s["m2"], "name": "beta", "scope": "open"},
+        {"memory_id": s["m1"], "name": "alpha", "scope": "user", "description": "A test memory"},
+        {"memory_id": s["m2"], "name": "beta", "scope": "open", "description": "A test memory"},
     ]
     assert client.get(_url(s), headers=s["headers"]).json()["memories"] == body["memories"]
 
@@ -74,13 +75,43 @@ def test_invalid_selection_is_400_and_changes_nothing(client, db, scene):
     assert db.get(Agent, s["agent"]).name != "renamed"
 
 
-def test_missing_description_is_422(client, db, scene):
+@pytest.mark.parametrize("memory_desc", [None, "   "])
+def test_blank_link_and_blank_memory_description_is_422(client, db, scene, memory_desc):
     s = scene
+    db.get(Memory, s["m1"]).description = memory_desc
+    db.commit()
     for desc in ("", "   "):
         resp = client.post(_url(s), headers=s["headers"], json=_body(
             s, memories=[{"memory_id": s["m1"], "description": desc}]))
         assert resp.status_code == 422
     assert _assocs(db, s["agent"]) == {}
+
+
+def test_one_unresolvable_link_rejects_the_whole_save(client, db, scene):
+    s = scene
+    db.get(Memory, s["m1"]).description = None
+    db.commit()
+    resp = client.post(_url(s), headers=s["headers"], json=_body(
+        s, name="renamed", memories=[{"memory_id": s["m2"], "description": "ok"},
+                                     {"memory_id": s["m1"], "description": ""}]))
+    assert resp.status_code == 422
+    assert _assocs(db, s["agent"]) == {}
+    db.expire_all()
+    assert db.get(Agent, s["agent"]).name != "renamed"
+
+
+def test_blank_link_uses_memory_description(client, db, scene):
+    """AC-57: a link without override is accepted and the recall tool carries the memory description."""
+    s = scene
+    resp = client.post(_url(s), headers=s["headers"], json=_body(
+        s, memories=[{"memory_id": s["m1"], "description": ""}]))
+    assert resp.status_code == 200
+    assert _assocs(db, s["agent"]) == {s["m1"]: ""}
+    memory = db.get(Memory, s["m1"])
+    assert memory.description  # factory default
+    assert effective_description("", memory.description) == memory.description
+    avail = {m["memory_id"]: m for m in client.get(_url(s), headers=s["headers"]).json()["available_memories"]}
+    assert avail[s["m1"]]["description"] == memory.description
 
 
 def test_flag_off_keeps_associations_and_partial_update_keeps_flag(client, db, scene):
