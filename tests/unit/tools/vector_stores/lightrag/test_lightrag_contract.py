@@ -1,4 +1,4 @@
-"""Contract test pinning lightrag-hku 1.5.6.
+"""Contract test pinning lightrag-hku 1.5.8.
 
 Fails loudly on a lightrag-hku bump; every assertion is an assumption the
 page-aware chunking / progress code relies on.
@@ -449,3 +449,19 @@ class TestVdbDropContract:
         for vdb in (rag.entities_vdb, rag.relationships_vdb, rag.chunks_vdb):
             assert inspect.iscoroutinefunction(vdb.drop)
             assert (await vdb.drop())["status"] == "success"
+
+
+class TestNormalizeEntityNameAcceptsNewKwargs:
+    """1.5.8 added keyword-only args to ``normalize_entity_name``; our canonicalizing
+    patch must forward them or EVERY extraction fails ("Failed to process entity")."""
+
+    def test_patch_forwards_keyword_only_kwargs(self):
+        from tools.vector_stores.lightrag.entity_name_normalization import (
+            ensure_entity_name_normalization_patch,
+        )
+
+        ensure_entity_name_normalization_patch()
+        from lightrag.operate import normalize_entity_name  # rebound to our patch
+
+        assert normalize_entity_name("MCF-40", final_space_pass=False) == "mcf 40"
+        assert normalize_entity_name("MCF-40") == "mcf 40"

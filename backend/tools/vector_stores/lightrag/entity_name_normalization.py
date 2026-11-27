@@ -1,6 +1,6 @@
 """Entity-name canonicalization for LightRAG (merge-key folding + variant tracking).
 
-LightRAG (lightrag-hku 1.5.6) merges entities only when the extracted
+LightRAG (lightrag-hku 1.5.8) merges entities only when the extracted
 ``entity_name`` matches EXACTLY after its own ``normalize_entity_name()``
 cleanup (HTML tags, full-width chars, quotes, NBSP, short-numeric filter).
 Names that differ only in case, accents, spaces or hyphens ("MCF-40" /
@@ -162,8 +162,10 @@ def _make_canonicalizing_normalize(original, merge_key_max_length: int) -> Calla
     clamped to LightRAG's own merge-key length limit so the variant rows can
     match the node name LightRAG will actually store.
     """
-    def normalize_entity_name_canonical(input_text: str) -> str:
-        cleaned = original(input_text)
+    def normalize_entity_name_canonical(input_text: str, **kwargs) -> str:
+        # LightRAG 1.5.8 passes ``final_space_pass`` (keyword-only) through;
+        # forward everything so future signature additions keep flowing.
+        cleaned = original(input_text, **kwargs)
         if not cleaned:
             return cleaned
         canonical = canonicalize_entity_name(cleaned)
