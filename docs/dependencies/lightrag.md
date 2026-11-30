@@ -1208,7 +1208,7 @@ concurrencia, bajar `UVICORN_WORKERS`, `DB_POOL_SIZE`/`DB_MAX_OVERFLOW` o subir
 | Afirmación | Comando / archivo |
 |---|---|
 | Versión que corre = `1.5.8` | `docker compose run --rm backend python -c "import importlib.metadata as m; print(m.version('lightrag-hku'))"` |
-| **Al subir versión**: el JSON guiado sigue activo | Buscar en el log del backend `LightRAG guided JSON`: debe decir `on (marker: ...)`. Un `off:` indica que el marcador ya no se puede derivar (ver 9.1.3) |
+| **Al subir versión**: el JSON guiado sigue activo | OJO: `LightRAG guided JSON on` es INFO y el nivel raíz del contenedor es WARNING — no aparece en `docker logs` (así era también con 1.5.6). Verifícalo indirectamente: la extracción debe producir entidades/relaciones JSON estructuradas (los nodos del grafo tienen `description` y tipo; un extraído en texto plano rompería la indexación con errores en el log) |
 | Versión fijada = `1.5.8` | `backend/Dockerfile` (paso de `pip install` del backend) |
 | Servicio = `backend` | `docker/docker-compose.yaml:42` |
 | Feature flag | `config.LIGHTRAG_ENABLED` + `is_lightrag_available` (`adapters.py`) |
