@@ -74,6 +74,13 @@ keyword-only; sin el reenvío, **toda** la extracción fallaba silenciosamente c
 - **Python 3.11+ obligatorio** (ya lo cumplimos); Redis y `PGGraphStorage`
   (Apache AGE) deprecados (no los usamos); chunks < 64 tokens rechazados
   (nuestros tamaños default no lo pisan).
+- **Duplicados de documento** (visto en el e2e real con GLM + bge-m3): reenviar
+  un documento idéntico a un workspace crea una fila nueva `dup-<hash>` en
+  `LIGHTRAG_DOC_STATUS` con status `failed` y error `File name already exists.
+  Original doc_id: ..., Status: ...` en lugar de ignorarlo en silencio (1.5.6
+  no dejaba rastro). El original queda intacto; el fallo es informativo y no
+  afecta a la indexación. Si la UI lista los docs fallidos del silo, estos
+  duplicados aparecerán como `failed`.
 - **Limpieza opcional**: `lightrag-gc-llm-cache --apply` (herramienta offline
   nueva) limpia filas de caché LLM huérfanas dejadas por borrados de versiones
   anteriores.
