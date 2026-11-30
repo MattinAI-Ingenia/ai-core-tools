@@ -70,7 +70,7 @@ class AgentMemory(Base):
 
 
 class MemoryPendingTurn(Base):
-    """Turn buffered for extraction: one row per (turn, active memory), deleted once processed."""
+    """Turn buffered for extraction: one row per (turn, active memory), deleted once processed, except the last 2 kept as context."""
     __tablename__ = 'memory_pending_turn'
     __table_args__ = (
         CheckConstraint('NOT (silo_user_id IS NOT NULL AND external_id IS NOT NULL)',
@@ -89,4 +89,5 @@ class MemoryPendingTurn(Base):
     billing_user_id = Column(Integer, nullable=True)  # no FK
     user_text = Column(Text, nullable=False)
     assistant_text = Column(Text, nullable=True)  # NULL = paused for approval, not completed yet
+    processed_at = Column(DateTime(timezone=True), nullable=True)  # set = already processed, kept only as extraction context
     create_date = Column(DateTime(timezone=True), server_default=text('now()'))
