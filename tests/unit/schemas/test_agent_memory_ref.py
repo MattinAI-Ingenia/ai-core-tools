@@ -1,4 +1,5 @@
-"""AgentMemoryRef: the link description is an optional override (0..1000 after strip)."""
+"""AgentMemoryRef: the link description is an optional override (0..1000 after strip); recall_k and
+write_every_n_turns are optional per-agent overrides (null = inherit the memory's value)."""
 import pytest
 from pydantic import ValidationError
 
@@ -17,3 +18,21 @@ def test_description_too_long_rejected():
 
 def test_null_description_is_blank():
     assert AgentMemoryRef(memory_id=1, description=None).description == ""
+
+
+def test_overrides_default_to_none_inherit():
+    ref = AgentMemoryRef(memory_id=1)
+    assert ref.recall_k is None and ref.write_every_n_turns is None
+
+
+def test_overrides_ranges():
+    ref = AgentMemoryRef(memory_id=1, recall_k=20, write_every_n_turns=100)
+    assert ref.recall_k == 20 and ref.write_every_n_turns == 100
+    with pytest.raises(ValidationError):
+        AgentMemoryRef(memory_id=1, recall_k=0)
+    with pytest.raises(ValidationError):
+        AgentMemoryRef(memory_id=1, recall_k=21)
+    with pytest.raises(ValidationError):
+        AgentMemoryRef(memory_id=1, write_every_n_turns=0)
+    with pytest.raises(ValidationError):
+        AgentMemoryRef(memory_id=1, write_every_n_turns=101)

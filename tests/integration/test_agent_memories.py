@@ -57,8 +57,10 @@ def test_save_and_detail_roundtrip(client, db, scene):
     assert {m["memory_id"]: m["description"] for m in body["memories"]} == {s["m1"]: "user facts", s["m2"]: "shared"}
     assert body["memory_enabled"] is True
     assert body["available_memories"] == [
-        {"memory_id": s["m1"], "name": "alpha", "scope": "user", "description": "A test memory"},
-        {"memory_id": s["m2"], "name": "beta", "scope": "open", "description": "A test memory"},
+        {"memory_id": s["m1"], "name": "alpha", "scope": "user", "description": "A test memory",
+         "recall_k": 5, "write_every_n_turns": 5},
+        {"memory_id": s["m2"], "name": "beta", "scope": "open", "description": "A test memory",
+         "recall_k": 5, "write_every_n_turns": 5},
     ]
     assert client.get(_url(s), headers=s["headers"]).json()["memories"] == body["memories"]
 
@@ -145,6 +147,7 @@ def test_unlink_deletes_pending_turns_of_that_memory_only(client, db, scene):
 
 
 def test_internal_chat_agent_cannot_be_linked(client, db, scene):
+    from schemas.agent_schemas import AgentMemoryRef
     from services.agent_service import AgentService
 
     s = scene
@@ -155,7 +158,7 @@ def test_internal_chat_agent_cannot_be_linked(client, db, scene):
         s, memories=[{"memory_id": s["m1"], "description": "a"}]))
     assert resp.status_code == 404
     with pytest.raises(ValueError):
-        AgentService().update_agent_memories(db, hidden.agent_id, {s["m1"]: "a"})
+        AgentService().update_agent_memories(db, hidden.agent_id, {s["m1"]: AgentMemoryRef(memory_id=s["m1"], description="a")})
     assert _assocs(db, hidden.agent_id) == {}
 
 
@@ -196,3 +199,25 @@ def test_duplicate_memory_id_last_description_wins(client, db, scene):
         s, memories=[{"memory_id": s["m1"], "description": "first"}, {"memory_id": s["m1"], "description": "last"}]))
     assert resp.status_code == 200, resp.text
     assert _assocs(db, s["agent"]) == {s["m1"]: "last"}
+
+
+def test_per_agent_overrides_roundtrip_and_validation(client, db, scene):  # per-link recall_k / write_every_n_turns
+    s = scene
+    resp = client.post(_url(s), headers=s["headers"], json=_body(
+        s, memories=[{"memory_id": s["m1"], "description": "a", "recall_k": 9, "write_every_n_turns": 2},
+                     {"memory_id": s["m2"], "description": "b"}]))  # no overrides -> inherit (null)
+    assert resp.status_code == 200, resp.text
+    body = {m["memory_id"]: m for m in resp.json()["memories"]}
+    assert body[s["m1"]]["recall_k"] == 9 and body[s["m1"]]["write_every_n_turns"] == 2
+    assert body[s["m2"]]["recall_k"] is None and body[s["m2"]]["write_every_n_turns"] is None
+    # out of range -> 422, nothing saved
+    for bad in ({"recall_k": 0}, {"recall_k": 21}, {"write_every_n_turns": 0}, {"write_every_n_turns": 101}):
+        r = client.post(_url(s), headers=s["headers"], json=_body(
+            s, memories=[{"memory_id": s["m1"], "description": "a", **bad}]))
+        assert r.status_code == 422, r.text
+    # clearing the overrides inherits again
+    resp = client.post(_url(s), headers=s["headers"], json=_body(
+        s, memories=[{"memory_id": s["m1"], "description": "a", "recall_k": None, "write_every_n_turns": None}]))
+    assert resp.status_code == 200, resp.text
+    body = {m["memory_id"]: m for m in resp.json()["memories"]}
+    assert body[s["m1"]]["recall_k"] is None and body[s["m1"]]["write_every_n_turns"] is None

@@ -3,7 +3,7 @@
 ``record_turn`` / ``record_paused_turn`` / ``complete_paused_turn`` buffer finished turns in ``memory_pending_turn``
 (one row per turn and active memory) from ``_finalize_turn`` and the pause paths. They are fail-soft: any error is a
 WARNING, never a failed turn. An extraction is scheduled only when a memory is due (buffered completed turns >= its
-``write_every_n_turns``).
+effective ``write_every_n_turns``, the agent link's override or the memory's value).
 
 Extraction runs on a dedicated thread pool with its own ``SessionLocal`` and uses a LEASE, not row locks: a
 non-blocking session-level advisory lock per (conversation, memory) on a pinned connection (no transaction open).
@@ -367,10 +367,12 @@ def _extract_conversation(conversation_id: int) -> None:
             return _log("disabled", conversation_id=conversation_id, start=start)
         agent_id, agent_service_id, app_id = agent.agent_id, agent.service_id, agent.app_id
         memories = [SimpleNamespace(
-            memory_id=m.memory_id, write_every_n_turns=m.write_every_n_turns, app_id=m.app_id, scope=m.scope,
+            memory_id=m.memory_id, write_every_n_turns=(assoc.write_every_n_turns
+                                                        if assoc.write_every_n_turns is not None
+                                                        else m.write_every_n_turns), app_id=m.app_id, scope=m.scope,
             extraction_prompt=m.extraction_prompt, vector_db_type=m.vector_db_type, description=m.description,
             ai_service_id=m.ai_service_id, embedding_service_id=m.embedding_service_id)
-            for _description, m in MemoryRepository.list_active_associations(db, agent_id, app_id)]
+            for assoc, m in MemoryRepository.list_active_associations(db, agent_id, app_id)]
         db.commit()  # no transaction open from here on, except inside a short step
         for memory in memories:
             _extract_memory(db, conversation_id, agent_id, agent_service_id, memory)

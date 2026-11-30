@@ -11,6 +11,8 @@ from schemas.memory_schemas import (
     DefaultPromptSchema,
     MemoryCreateSchema,
     MemoryDetailSchema,
+    MemoryFactSchema,
+    MemoryFactUpdateSchema,
     MemoryFactsPageSchema,
     MemoryListItemSchema,
     MemoryUpdateSchema,
@@ -174,6 +176,40 @@ def delete_memory_fact(
     if not deleted:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Memory fact not found")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@memories_router.put("/{memory_id}/facts/{fact_id}", summary="Edit one fact of a memory",
+                     response_model=MemoryFactSchema)
+def update_memory_fact(
+    app_id: int,
+    memory_id: int,
+    fact_id: str,
+    data: MemoryFactUpdateSchema,
+    auth_context: Annotated[AuthContext, Depends(get_current_user_oauth)],
+    db: Annotated[Session, Depends(get_db)],
+    role: Annotated[AppRole, Depends(require_min_role("viewer"))],
+):
+    """Edit a fact's text in the caller's visible silo (own ``user`` silo: any role; ``open`` silo: ADMINISTRATOR+).
+
+    The new text is re-embedded with the silo's embedding service (retired one: 409); the id and metadata are kept.
+    """
+    try:
+        canonical: Optional[str] = str(uuid.UUID(fact_id))
+    except ValueError:
+        canonical = None  # not a fact id: the service still applies the 403 / memory 404 checks, then answers 404
+    try:
+        updated = MemoryService.update_visible_fact(
+            db, app_id, memory_id, int(auth_context.identity.id), has_min_role(role, AppRole.ADMINISTRATOR),
+            canonical, data.text)
+    except AuthorizationError as e:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(e))
+    except MemoryStoreUnavailableError:
+        raise _unavailable()
+    if updated is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, MEMORY_NOT_FOUND_ERROR)
+    if not updated:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Memory fact not found")
+    return MemoryFactSchema(id=canonical, text=data.text)
 
 
 # Sync ``def``: the purge is blocking, so FastAPI runs these two in the thread pool (off the event loop).

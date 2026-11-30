@@ -1,6 +1,6 @@
 from typing import Dict, List, Optional, Tuple
 
-from sqlalchemy import and_, column, delete, func, select, table, text
+from sqlalchemy import and_, column, delete, func, select, table, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, joinedload, selectinload
 
@@ -122,10 +122,12 @@ class MemoryRepository:
         return db.query(AgentMemory).filter(AgentMemory.agent_id == agent_id).all()
 
     @staticmethod
-    def create_agent_association(db: Session, agent_id: int, memory_id: int,
-                                 description: Optional[str] = None) -> AgentMemory:
-        """Add an agent-memory association (no commit)."""
-        assoc = AgentMemory(agent_id=agent_id, memory_id=memory_id, description=description)
+    def create_agent_association(db: Session, agent_id: int, memory_id: int, description: Optional[str] = None,
+                                 recall_k: Optional[int] = None,
+                                 write_every_n_turns: Optional[int] = None) -> AgentMemory:
+        """Add an agent-memory association (no commit). ``recall_k`` / ``write_every_n_turns``: None = inherit."""
+        assoc = AgentMemory(agent_id=agent_id, memory_id=memory_id, description=description,
+                            recall_k=recall_k, write_every_n_turns=write_every_n_turns)
         db.add(assoc)
         return assoc
 
@@ -321,7 +323,7 @@ class MemoryRepository:
             return None
         return (table("langchain_pg_collection", column("uuid"), column("name")),
                 table("langchain_pg_embedding", column("id"), column("collection_id"),
-                      column("document"), column("cmetadata")))
+                      column("document"), column("cmetadata"), column("embedding")))
 
     @staticmethod
     def list_pgvector_facts(db: Session, silo_id: int, limit: int,
@@ -355,6 +357,38 @@ class MemoryRepository:
         return result.rowcount or 0
 
     @staticmethod
+    def get_pgvector_fact(db: Session, silo_id: int,
+                          fact_id: str) -> Optional[Tuple[str, str, dict]]:
+        """``(id, document, cmetadata)`` of one embedding of collection ``silo_<id>`` (None when missing)."""
+        tables = MemoryRepository._pgvector_tables(db)
+        if tables is None:
+            return None
+        set_local_timeouts(db, 2000, 5000)  # 55P03 / 57014 -> OperationalError -> 503 + Retry-After
+        coll, emb = tables
+        row = db.execute(select(emb.c.id, emb.c.document, emb.c.cmetadata).where(
+            emb.c.id == fact_id,
+            emb.c.collection_id.in_(select(coll.c.uuid).where(coll.c.name == _pg_collection_name(silo_id))))).first()
+        if row is None:
+            return None
+        return (row[0], row[1] or "", row[2] if isinstance(row[2], dict) else {})
+
+    @staticmethod
+    def update_pgvector_fact(db: Session, silo_id: int, fact_id: str, document: str, vector: List[float]) -> int:
+        """Replace one embedding's document and vector of collection ``silo_<id>`` (id and metadata kept).
+
+        Returns the rowcount; no commit. The caller holds the silo's shared lock.
+        """
+        tables = MemoryRepository._pgvector_tables(db)
+        if tables is None:
+            return 0
+        coll, emb = tables
+        result = db.execute(update(emb).where(
+            emb.c.id == fact_id,
+            emb.c.collection_id.in_(select(coll.c.uuid).where(coll.c.name == _pg_collection_name(silo_id)))
+        ).values(document=document, embedding=vector))
+        return result.rowcount or 0
+
+    @staticmethod
     def get_agent_names(db: Session, app_id: int, agent_ids: List[int]) -> Dict[int, str]:
         """``{agent_id: name}`` of the app's visible agents among ``agent_ids`` (one query)."""
         if not agent_ids:
@@ -376,19 +410,26 @@ class MemoryRepository:
     # ---- agent form / detail reads ----
 
     @staticmethod
-    def list_agent_memory_refs(db: Session, agent_id: int, app_id: int) -> List[Tuple[int, str]]:
-        """``(memory_id, description)`` of an agent's associations, one join, app-scoped."""
-        rows = db.query(AgentMemory.memory_id, AgentMemory.description).join(
+    def list_agent_memory_refs(db: Session, agent_id: int,
+                               app_id: int) -> List[Tuple[int, str, Optional[int], Optional[int]]]:
+        """``(memory_id, description, recall_k, write_every_n_turns)`` of an agent's associations
+        (overrides are None when not set), one join, app-scoped."""
+        rows = db.query(AgentMemory.memory_id, AgentMemory.description, AgentMemory.recall_k,
+                        AgentMemory.write_every_n_turns).join(
             Memory, Memory.memory_id == AgentMemory.memory_id).filter(
             AgentMemory.agent_id == agent_id, Memory.app_id == app_id).order_by(Memory.name, Memory.memory_id).all()
-        return [(memory_id, description) for memory_id, description in rows]
+        return [(memory_id, description, recall_k, write_every)
+                for memory_id, description, recall_k, write_every in rows]
 
     @staticmethod
-    def list_app_memory_options(db: Session, app_id: int) -> List[Tuple[int, str, str, Optional[str]]]:
-        """``(memory_id, name, scope, description)`` of every memory of an app (agent form options)."""
-        rows = db.query(Memory.memory_id, Memory.name, Memory.scope, Memory.description).filter(
+    def list_app_memory_options(db: Session, app_id: int) -> List[Tuple[int, str, str, Optional[str], int, int]]:
+        """``(memory_id, name, scope, description, recall_k, write_every_n_turns)`` of every memory of an app
+        (agent form options)."""
+        rows = db.query(Memory.memory_id, Memory.name, Memory.scope, Memory.description,
+                        Memory.recall_k, Memory.write_every_n_turns).filter(
             Memory.app_id == app_id).order_by(Memory.name, Memory.memory_id).all()
-        return [(memory_id, name, scope, description) for memory_id, name, scope, description in rows]
+        return [(memory_id, name, scope, description, recall_k, write_every)
+                for memory_id, name, scope, description, recall_k, write_every in rows]
 
     @staticmethod
     def delete_pending_for_agent_memories(db: Session, agent_id: int, memory_ids: List[int]) -> None:
@@ -404,16 +445,17 @@ class MemoryRepository:
     # ---- read path (per-turn resolution) ----
 
     @staticmethod
-    def list_active_associations(db: Session, agent_id: int, app_id: int) -> List[Tuple[str, Memory]]:
-        """``(association description, Memory)`` of an agent, one join filtered by ``Memory.app_id``.
+    def list_active_associations(db: Session, agent_id: int, app_id: int) -> List[Tuple[AgentMemory, Memory]]:
+        """``(association, Memory)`` of an agent, one join filtered by ``Memory.app_id``.
 
+        The association carries the per-agent overrides (recall_k / write_every_n_turns; None = inherit).
         The embedding service is eager-loaded (lifecycle check) so no lazy load happens later.
         """
-        rows = db.query(AgentMemory.description, Memory).join(
+        rows = db.query(AgentMemory, Memory).join(
             Memory, Memory.memory_id == AgentMemory.memory_id).options(
             joinedload(Memory.embedding_service)).filter(
             AgentMemory.agent_id == agent_id, Memory.app_id == app_id).order_by(Memory.name, Memory.memory_id).all()
-        return [(description, memory) for description, memory in rows]
+        return [(assoc, memory) for assoc, memory in rows]
 
     # ---- write path (turn buffer + extraction claim) ----
 

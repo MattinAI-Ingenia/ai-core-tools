@@ -279,6 +279,7 @@ export interface MemoryFact {
 export interface MemoryFactsPage {
   scope: MemoryScope;
   can_delete: boolean;
+  can_edit: boolean;
   items: MemoryFact[];
   next_cursor: string | null;
 }

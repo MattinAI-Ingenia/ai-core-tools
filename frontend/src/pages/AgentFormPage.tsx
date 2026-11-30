@@ -133,7 +133,7 @@ interface AgentFormData {
   memories: AgentMemoryLink[];
   memory_enabled: boolean;
   /** Overrides of unchecked memories, restored on re-check (form-only; reset on load). */
-  memory_drafts: Record<number, string>;
+  memory_drafts: Record<number, AgentMemoryLink>;
   // OCR-specific fields
   vision_service_id?: number;
   vision_system_prompt?: string;
@@ -480,7 +480,12 @@ function AgentFormPage() {
         skill_ids: response.skill_ids || [],
         exposed_chat_filters: response.exposed_chat_filters || [],
         middleware_ids: response.middleware_ids || [],
-        memories: response.memories || [],
+        memories: (response.memories || []).map((l) => ({
+          ...l,
+          // Real editable text: a link without its own override shows the memory's description
+          // (saving the unchanged text stores the inherit marker).
+          description: l.description || (response.available_memories ?? []).find((m) => m.memory_id === l.memory_id)?.description?.trim() || '',
+        })),
         memory_enabled: response.memory_enabled ?? true,
         memory_drafts: {},
         // OCR-specific fields
@@ -766,7 +771,7 @@ function AgentFormPage() {
       skill_ids: formData.skill_ids,
       exposed_chat_filters: formData.exposed_chat_filters,
       middleware_ids: formData.middleware_ids,
-      memories: buildMemoryLinksPayload(formData.memories),
+      memories: buildMemoryLinksPayload(formData.memories, agent?.available_memories ?? []),
       memory_enabled: formData.memory_enabled,
       // OCR-specific fields
       vision_service_id: formData.vision_service_id,
@@ -1657,7 +1662,7 @@ function AgentFormPage() {
                   onChange={(links) => setFormData((prev) => ({ ...prev, memories: links }))}
                   onToggle={(memoryId) =>
                     setFormData((prev) => {
-                      const next = toggleMemoryLink(prev.memories, prev.memory_drafts, memoryId);
+                      const next = toggleMemoryLink(prev.memories, prev.memory_drafts, memoryId, agent?.available_memories ?? []);
                       return { ...prev, memories: next.links, memory_drafts: next.drafts };
                     })}
                   onEnabledChange={(enabled) => setFormData((prev) => ({ ...prev, memory_enabled: enabled }))}

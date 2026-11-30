@@ -640,7 +640,12 @@
     "confirmDeleteMessage": "“{{text}}” will be erased. The agents may extract it again from future conversations.",
     "deleted": "Memory deleted. {{count}} remaining in the list.",
     "deleteFailed": "Failed to delete the memory",
-    "deleteRetry": "The memory store is unavailable. Try deleting again in a moment."
+    "deleteRetry": "The memory store is unavailable. Try deleting again in a moment.",
+    "editFact": "Edit memory {{row}}: {{text}}",
+    "edited": "Memory updated.",
+    "editFailed": "Failed to update the memory",
+    "editRetry": "The memory store is unavailable. Try editing again in a moment.",
+    "editEmpty": "Write the new text for the memory."
   },
   "memoryForm": {
     "name": "Name",
@@ -4270,9 +4275,11 @@
       "requiresConversational": "Generating memories requires conversation memory. Without it, the agent can only recall its memories.",
       "selectMemory": "Select {{name}}",
       "descriptionLabel": "Tool description for {{name}}",
-      "descriptionHelp": "Optional. If left empty, the memory's own description is used. Up to 1000 characters.",
+      "descriptionHelp": "The description each recall tool shows the model. It comes prefilled with the memory's: edit it to give this agent a different one (up to 1000 characters).",
       "descriptionPlaceholderEmpty": "Write a description: this memory has none. It is required.",
-      "inheritedDescription": "If left empty, the agent uses the memory's description: “{{description}}”"
+      "descriptionDefault": "Prefilled with the memory's current description: it is used unless you change it here. Clearing it follows the memory again.",
+      "recallKHelp": "Leave empty to use the memory's setting: {{value}}.",
+      "writeEveryHelp": "Leave empty to use the memory's setting: every {{value}} turns."
     },
     "validation": {
       "nameRequired": "The agent name is required.",

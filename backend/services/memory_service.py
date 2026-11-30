@@ -42,7 +42,9 @@ from utils.service_lifecycle import (
     SERVICE_KIND_AI,
     SERVICE_KIND_EMBEDDING,
     RetiredServiceAssignmentError,
+    ServiceRetiredError,
     ensure_assignable,
+    ensure_service_active,
 )
 from utils.vector_db_immutability import assert_embedding_service_immutable, assert_vector_db_type_immutable
 
@@ -167,7 +169,8 @@ class MemoryService:
         if memory is None:
             return None
         scope = memory.scope
-        page = MemoryFactsPageSchema(scope=scope, can_delete=scope == 'user' or can_admin)
+        page = MemoryFactsPageSchema(scope=scope, can_delete=scope == 'user' or can_admin,
+                                     can_edit=scope == 'user' or can_admin)
         silo = MemoryService._visible_silo(db, memory, user_id)
         if silo is None:
             return page
@@ -223,6 +226,47 @@ class MemoryService:
             raise MemoryStoreUnavailableError() from None
         logger.info("memory fact delete memory_id=%s silo_id=%s deleted=%s", memory_id, silo_id, deleted)
         return deleted
+
+    @staticmethod
+    def update_visible_fact(db: Session, app_id: int, memory_id: int, user_id: int, can_admin: bool,
+                            fact_id: Optional[str], text: str) -> Optional[bool]:
+        """Edit one fact of the caller's visible silo (re-embedded with the silo's embedding service).
+
+        Same visibility/permissions as :meth:`delete_visible_fact`: own ``user`` silo (any role) or the ``open``
+        one (ADMINISTRATOR+). The embedding service must be active: a retired one raises ``ServiceRetiredError``
+        (mapped to 409 by the global handler).
+
+        Returns:
+            None when the memory is not in the app; False when the fact is not in the visible silo; True if edited.
+
+        Raises:
+            AuthorizationError: ``open`` scope and the caller is not ADMINISTRATOR+ (checked before the id lookup).
+            MemoryStoreUnavailableError: the vector store or the embedding provider failed.
+            OperationalError: lock timeout (propagates to the router).
+        """
+        memory = MemoryRepository.get_by_id_and_app_id(db, memory_id, app_id)
+        if memory is None:
+            return None
+        if memory.scope == 'open' and not can_admin:
+            raise AuthorizationError("Only administrators can edit facts of an open memory")
+        silo = MemoryService._visible_silo(db, memory, user_id)
+        if silo is None or fact_id is None:  # nothing to look up: no lock, no store call
+            return False
+        try:
+            ensure_service_active(silo.embedding_service, SERVICE_KIND_EMBEDDING)
+        except ServiceRetiredError:
+            db.rollback()  # never block the caller's session on a retired service
+            raise
+        try:
+            updated = MemorySiloService.update_fact(db, silo, fact_id, text)
+        except SQLAlchemyError:
+            raise
+        except Exception as exc:
+            logger.error("memory fact update failed memory_id=%s silo_id=%s error=%s",
+                         memory_id, silo.silo_id, type(exc).__name__)
+            raise MemoryStoreUnavailableError() from None
+        logger.info("memory fact update memory_id=%s silo_id=%s updated=%s", memory_id, silo.silo_id, updated)
+        return updated
 
     @staticmethod
     def build_public_identity(

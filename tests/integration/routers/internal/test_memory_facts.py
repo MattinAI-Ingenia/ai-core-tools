@@ -8,6 +8,7 @@ import hashlib
 import logging
 import uuid
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from langchain_core.embeddings import Embeddings
@@ -62,6 +63,8 @@ def pg_cleanup(test_engine):
 @pytest.fixture
 def world(pg_cleanup, client, db, fake_app, owner_headers, monkeypatch):
     monkeypatch.setattr("tools.vector_stores.pgvector_store.get_embeddings_model", lambda es: DetEmbeddings())
+    # the fact-edit path embeds through services.memory_silo_service's own import
+    monkeypatch.setattr("services.memory_silo_service.get_embeddings_model", lambda es: DetEmbeddings())
     configure_factories(db)
     emb = EmbeddingServiceFactory(app=fake_app)
     mu = MemoryFactory(app=fake_app, embedding_service=emb, scope="user")
@@ -240,6 +243,78 @@ def test_delete_when_not_materialised_is_404(client, db, world):
     assert r.status_code == 404
 
 
+def test_edit_own_user_fact_replaces_text_and_vector(client, db, world):  # AC-55
+    sid = world.silo(world.mu, user_id=world.owner_id)
+    keep, drop = world.seed(sid, world.mu, ["keep me", "drop me"])
+    u = url(world.app.app_id, world.mu.memory_id)
+
+    r = client.put(u + f"/{drop}", json={"text": "now reads different"}, headers=world.owner)
+    assert r.status_code == 200 and r.json()["id"] == drop and r.json()["text"] == "now reads different"
+    assert sorted(world.similar(sid)) == ["keep me", "now reads different"]
+    # the vector followed the new text: searching for it finds only it and "keep me"
+    assert sorted(world.search(sid)) == ["keep me", "now reads different"]
+    texts = sorted(i["text"] for i in client.get(u, headers=world.owner).json()["items"])
+    assert texts == ["keep me", "now reads different"]
+    # metadata (agent/created_at) is untouched by the edit
+    meta = db.execute(text(
+        "SELECT e.cmetadata FROM langchain_pg_embedding e WHERE e.id = :i"), {"i": drop}).scalar()
+    assert meta["agent_id"] == world.agent.agent_id and meta["created_at"]
+
+
+def test_edit_fact_keeps_other_facts_and_page(client, db, world):
+    sid = world.silo(world.mu, user_id=world.owner_id)
+    (fid,) = world.seed(sid, world.mu, ["only one"])
+    u = url(world.app.app_id, world.mu.memory_id)
+    assert client.put(u + f"/{fid}", json={"text": "edited"}, headers=world.owner).status_code == 200
+    assert client.put(u + f"/{uuid.uuid4()}", json={"text": "x"}, headers=world.owner).status_code == 404
+    assert client.put(u + "/not-a-uuid", json={"text": "x"}, headers=world.owner).status_code == 404
+    assert world.similar(sid) == ["edited"]
+
+
+def test_edit_open_requires_administrator(client, db, world):
+    editor = world.member(CollaborationRole.EDITOR)
+    admin = world.member(CollaborationRole.ADMINISTRATOR)
+    common = world.silo(world.mo)
+    (fid,) = world.seed(common, world.mo, ["shared fact"])
+    u = url(world.app.app_id, world.mo.memory_id)
+    assert client.put(u + f"/{fid}", json={"text": "nope"}, headers=editor.headers).status_code == 403
+    assert client.put(u + f"/{uuid.uuid4()}", json={"text": "nope"}, headers=editor.headers).status_code == 403
+    assert client.put(u + f"/{fid}", json={"text": "edited by admin"}, headers=admin.headers).status_code == 200
+    assert world.similar(common) == ["edited by admin"]
+
+
+def test_edit_validation_and_not_materialised(client, db, world):
+    sid = world.silo(world.mu, user_id=world.owner_id)
+    (fid,) = world.seed(sid, world.mu, ["f"])
+    u = url(world.app.app_id, world.mu.memory_id, f"/{fid}")
+    assert client.put(u, json={"text": ""}, headers=world.owner).status_code == 422
+    assert client.put(u, json={"text": "   "}, headers=world.owner).status_code == 422
+    assert client.put(u, json={"text": "x" * 501}, headers=world.owner).status_code == 422
+    assert client.put(u, json={"text": "x" * 500}, headers=world.owner).status_code == 200
+    foreign = MemoryFactory(app=make_app(db))
+    db.flush()
+    assert client.put(url(world.app.app_id, foreign.memory_id, f"/{fid}"),
+                      json={"text": "x"}, headers=world.owner).status_code == 404
+    assert client.put(url(world.app.app_id, world.mu.memory_id, f"/{uuid.uuid4()}"),
+                      json={"text": "x"}, headers=world.owner).status_code == 404
+
+
+def test_edit_with_retired_embedding_is_409(client, db, world):
+    sid = world.silo(world.mu, user_id=world.owner_id)
+    (fid,) = world.seed(sid, world.mu, ["f"])
+    world.emb.end_of_service_at = past()
+    db.flush()
+    r = client.put(url(world.app.app_id, world.mu.memory_id, f"/{fid}"),
+                   json={"text": "new"}, headers=world.owner)
+    assert r.status_code == 409 and r.json()["error_code"] == "SERVICE_RETIRED"
+
+
+def test_edit_when_not_materialised_is_404(client, db, world):
+    r = client.put(url(world.app.app_id, world.mu.memory_id, f"/{uuid.uuid4()}"),
+                   json={"text": "x"}, headers=world.owner)
+    assert r.status_code == 404
+
+
 def test_delete_waits_for_exclusive_purge_lock_then_503(client, db, world, test_engine):
     sid = world.silo(world.mu, user_id=world.owner_id)
     (fid,) = world.seed(sid, world.mu, ["locked"])
@@ -340,7 +415,6 @@ def test_non_member_and_omniadmin_non_member_are_403(client, db, world, admin_he
 
 
 def test_qdrant_router_failure_is_503_and_delete_takes_no_lock(client, db, world, monkeypatch):
-    from unittest.mock import MagicMock
     from langchain_core.documents import Document
     from repositories.memory_repository import MemoryRepository
 
@@ -365,3 +439,33 @@ def test_qdrant_router_failure_is_503_and_delete_takes_no_lock(client, db, world
     store.scroll_page.side_effect = store.delete_ids.side_effect = RuntimeError("qdrant-secret")
     for r in (client.get(u, headers=world.owner), client.delete(u + f"/{fid}", headers=world.owner)):
         assert r.status_code == 503 and r.headers["Retry-After"] and "qdrant-secret" not in r.text
+
+
+def test_qdrant_edit_re_retrieves_and_upserts_under_lock(client, db, world, monkeypatch):
+    from langchain_core.documents import Document
+    from repositories.memory_repository import MemoryRepository
+
+    qm = MemoryFactory(app=world.app, embedding_service=world.emb, scope="user", vector_db_type="QDRANT")
+    db.flush()
+    world.silo(qm, user_id=world.owner_id, vdb="QDRANT")
+    store = MagicMock()
+    monkeypatch.setattr("services.memory_silo_service._get_vector_store", lambda **k: store)
+    monkeypatch.setattr("services.memory_silo_service.get_embeddings_model", lambda es: DetEmbeddings())
+    lock = MagicMock()
+    monkeypatch.setattr(MemoryRepository, "lock_silo_shared", lock)
+    u = url(world.app.app_id, qm.memory_id)
+    fid = str(uuid.uuid4())
+
+    store.get_point.return_value = Document(id=fid, page_content="old text", metadata={"agent_id": 1})
+    assert client.put(u + f"/{fid}", json={"text": "new text"}, headers=world.owner).status_code == 200
+    lock.assert_called()  # the upsert holds the shared silo lock (a purge must not overlap)
+    call = store.index_precomputed.call_args
+    assert call.args[1][0].id == fid and call.args[1][0].page_content == "new text"
+    assert call.args[1][0].metadata == {"agent_id": 1}
+    # a point deleted meanwhile (get_point -> None) is never resurrected
+    store.get_point.return_value = None
+    assert client.put(u + f"/{fid}", json={"text": "zombie"}, headers=world.owner).status_code == 404
+    store.index_precomputed.assert_called_once()
+    store.get_point.side_effect = RuntimeError("qdrant-secret")
+    r = client.put(u + f"/{fid}", json={"text": "boom"}, headers=world.owner)
+    assert r.status_code == 503 and r.headers["Retry-After"] and "qdrant-secret" not in r.text

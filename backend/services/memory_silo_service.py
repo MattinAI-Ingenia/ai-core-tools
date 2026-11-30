@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable, List, NamedTuple, Optional, Tuple
 
+from langchain_core.documents import Document
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -26,6 +27,7 @@ from models.silo import Silo, SiloType
 from repositories.internal_chat_repository import set_local_timeouts
 from repositories.memory_repository import MemoryRepository
 from services.silo_service import COLLECTION_PREFIX, _get_vector_store
+from tools.embeddingTools import get_embeddings_model
 from tools.memory.settings import PURGE_TIME_BUDGET_S
 from tools.vector_stores.qdrant_store import is_qdrant_not_found
 from utils.logger import get_logger
@@ -225,6 +227,88 @@ class MemorySiloService:
                     db.rollback()
                     return False
                 n = MemoryRepository.delete_pgvector_fact(db, silo_id, fact_id)
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+        if n > 0:
+            _invalidate_cache(silo_id)
+        return n > 0
+
+    @staticmethod
+    def get_fact(db: Session, silo_id: int, vector_db_type: Optional[str],
+                 fact_id: str) -> Optional[Tuple[str, str, dict]]:
+        """``(id, text, metadata)`` of one fact, or None when the silo/fact is gone.
+
+        Never builds an embeddings client (works with a retired embedding service). Qdrant: the read transaction is
+        closed first so none stays open during the network call.
+        """
+        if _is_qdrant(vector_db_type):
+            db.commit()
+            doc = _get_vector_store(vector_db_type=vector_db_type).get_point(
+                f"{COLLECTION_PREFIX}{silo_id}", fact_id)
+            return None if doc is None else (doc.id, doc.page_content, doc.metadata or {})
+        try:
+            return MemoryRepository.get_pgvector_fact(db, silo_id, fact_id)
+        except SQLAlchemyError:
+            db.rollback()
+            raise
+
+    @staticmethod
+    def update_fact(db: Session, silo: Silo, fact_id: str, text: str) -> bool:
+        """Replace one fact's text, re-embedding it with the silo's embedding service (id and metadata kept).
+
+        The embedding call happens BEFORE any lock (like the writer: purge/reset never wait on a provider).
+        Under the shared silo lock the fact must still exist: PGVector reports the rowcount; Qdrant re-retrieves
+        the point first so a concurrent delete is never resurrected (missing collection = gone). The vector-store
+        write has a short client timeout, like the writer's write under the lock.
+
+        Args:
+            silo: an attached Silo with ``embedding_service`` loaded (the caller joins it eagerly).
+
+        Returns:
+            False when the silo or the fact is gone.
+
+        Raises:
+            OperationalError: lock/statement timeout (mapped to 503 by the global handler). Any other error is
+                re-raised after rollback.
+        """
+        silo_id, vector_db_type, embedding_service = silo.silo_id, silo.vector_db_type, silo.embedding_service
+        # Plain values first: the commits below expire the ORM state.
+        current = MemorySiloService.get_fact(db, silo_id, vector_db_type, fact_id)
+        db.commit()  # end the caller's read transaction: the embedding call must not idle it in-transaction
+        if current is None:
+            return False
+        vector = get_embeddings_model(embedding_service).embed_query(text)  # network call, before any lock
+        db.commit()  # no-op safety: end any transaction the embedding path opened
+        if _is_qdrant(vector_db_type):
+            try:
+                store = _get_vector_store(vector_db_type=vector_db_type)
+                name = f"{COLLECTION_PREFIX}{silo_id}"
+                set_local_timeouts(db, 2000, 5000)
+                MemoryRepository.lock_silo_shared(db, silo_id, 2000)
+                if not MemoryRepository.silo_exists(db, silo_id):
+                    db.rollback()
+                    return False
+                fresh = store.get_point(name, fact_id)
+                if fresh is None:  # deleted meanwhile: never resurrect it
+                    db.rollback()
+                    return False
+                store.index_precomputed(name, [Document(id=fact_id, page_content=text, metadata=fresh.metadata)],
+                                        [vector], embedding_service=embedding_service)
+                db.commit()
+                n = 1
+            except Exception:
+                db.rollback()
+                raise
+        else:
+            try:
+                set_local_timeouts(db, 2000, 5000)
+                MemoryRepository.lock_silo_shared(db, silo_id, 2000)
+                if not MemoryRepository.silo_exists(db, silo_id):
+                    db.rollback()
+                    return False
+                n = MemoryRepository.update_pgvector_fact(db, silo_id, fact_id, text, vector)
                 db.commit()
             except Exception:
                 db.rollback()

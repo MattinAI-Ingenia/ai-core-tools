@@ -271,9 +271,15 @@ class RuntimeSearchParamsSchema(BaseModel):
 # ==================== AGENT SCHEMAS ====================
 
 class AgentMemoryRef(BaseModel):
-    """Association of an agent with a Memory; ``description`` is an override (blank = use the memory description)."""
+    """Association of an agent with a Memory.
+
+    ``description`` is an override (blank = use the memory description); ``recall_k`` and
+    ``write_every_n_turns`` are optional per-agent overrides (null = inherit the memory's value).
+    """
     memory_id: int
     description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] = ""
+    recall_k: Optional[int] = Field(default=None, ge=1, le=20)
+    write_every_n_turns: Optional[int] = Field(default=None, ge=1, le=100)
 
     @field_validator("description", mode="before")
     @classmethod

@@ -25,6 +25,11 @@ def _memory(memory_id=3, name="Prefs", scope="user", retired=False, description=
                            embedding_service=svc, description=description)
 
 
+def _assoc(description="d", recall_k=None, write_every_n_turns=None):
+    """The AgentMemory side of one association row (overrides None = inherit the memory's)."""
+    return SimpleNamespace(description=description, recall_k=recall_k, write_every_n_turns=write_every_n_turns)
+
+
 @pytest.fixture
 def assocs():
     def _set(*pairs):
@@ -38,8 +43,18 @@ def _resolve(ctx, *pairs, agent=AGENT, expected_app_id=None):
 
 
 def test_internal_user_scope_resolves_user_key():
-    out = _resolve(INTERNAL, ("my desc", _memory()))
+    out = _resolve(INTERNAL, (_assoc("my desc"), _memory()))
     assert out == [ResolvedMemory(3, "Prefs", "my desc", 4, SiloKey("u", 7, None), 10, 5)]
+
+
+def test_agent_overrides_apply_per_link():
+    out = _resolve(INTERNAL, (_assoc("d", recall_k=9, write_every_n_turns=2), _memory()))
+    assert out[0].recall_k == 9 and out[0].write_every_n_turns == 2
+
+
+def test_agent_overrides_null_inherit_memory_values():
+    out = _resolve(INTERNAL, (_assoc("d", recall_k=7), _memory()))
+    assert out[0].recall_k == 7 and out[0].write_every_n_turns == 5
 
 
 def test_effective_description():
@@ -49,43 +64,43 @@ def test_effective_description():
 
 
 def test_blank_link_uses_memory_description_override_wins():
-    assert _resolve(INTERNAL, ("", _memory(description=" from memory ")))[0].description == "from memory"
-    assert _resolve(INTERNAL, ("mine", _memory(description="from memory")))[0].description == "mine"
+    assert _resolve(INTERNAL, (_assoc(""), _memory(description=" from memory ")))[0].description == "from memory"
+    assert _resolve(INTERNAL, (_assoc("mine"), _memory(description="from memory")))[0].description == "mine"
 
 
 def test_internal_open_scope_resolves_common_key():
-    assert _resolve(INTERNAL, ("d", _memory(scope="open")))[0].key == SiloKey("o", None, None)
+    assert _resolve(INTERNAL, (_assoc(), _memory(scope="open")))[0].key == SiloKey("o", None, None)
 
 
 def test_internal_never_derives_external_hash():
     ctx = {"memory_identity": {"user_id": 5}}
-    key = _resolve(ctx, ("d", _memory()))[0].key
+    key = _resolve(ctx, (_assoc(), _memory()))[0].key
     assert key.kind == "u" and key.external_id is None
 
 
 def test_kill_switch_off(monkeypatch):
     monkeypatch.setenv("AICT_AGENT_MEMORY_ENABLED", "false")
-    assert _resolve(INTERNAL, ("d", _memory())) == []
+    assert _resolve(INTERNAL, (_assoc(), _memory())) == []
 
 
 def test_agent_flag_off():
     off = SimpleNamespace(agent_id=1, app_id=10, memory_enabled=False)
-    assert _resolve(INTERNAL, ("d", _memory()), agent=off) == []
+    assert _resolve(INTERNAL, (_assoc(), _memory()), agent=off) == []
 
 
 @pytest.mark.parametrize("ctx", [None, {}, {"user_id": 7}, {"memory_identity": "x"}, {"memory_identity": {}},
                                  {"memory_identity": {"user_id": True}}])
 def test_no_identity_is_inactive(ctx):
-    assert _resolve(ctx, ("d", _memory())) == []
+    assert _resolve(ctx, (_assoc(), _memory())) == []
 
 
 def test_public_external_id_wins_regardless_of_scope():
-    out = _resolve(_public({3: H}), ("d", _memory(scope="user")), ("d", _memory(memory_id=4, name="B", scope="open")))
+    out = _resolve(_public({3: H}), (_assoc(), _memory(scope="user")), (_assoc(), _memory(memory_id=4, name="B", scope="open")))
     assert [r.key for r in out] == [SiloKey("e", None, H), SiloKey("o", None, None)]
 
 
 def test_public_open_without_external_id_uses_common_key_and_user_scope_is_inactive():
-    out = _resolve(_public(), ("d", _memory(scope="open")), ("d", _memory(memory_id=4, name="B", scope="user")))
+    out = _resolve(_public(), (_assoc(), _memory(scope="open")), (_assoc(), _memory(memory_id=4, name="B", scope="user")))
     assert [(r.memory_id, r.key) for r in out] == [(3, SiloKey("o", None, None))]
 
 
@@ -93,17 +108,17 @@ def test_retired_embedding_is_inactive():
     m = _memory()
     m.embedding_service = SimpleNamespace(end_of_service_at=None)
     with patch("tools.memory_tools.is_retired", return_value=True):
-        assert _resolve(INTERNAL, ("d", m)) == []
+        assert _resolve(INTERNAL, (_assoc(), m)) == []
 
 
 def test_subagent_other_app_refused():
-    assert _resolve(INTERNAL, ("d", _memory()), expected_app_id=99) == []
-    assert len(_resolve(INTERNAL, ("d", _memory()), expected_app_id=10)) == 1
+    assert _resolve(INTERNAL, (_assoc(), _memory()), expected_app_id=99) == []
+    assert len(_resolve(INTERNAL, (_assoc(), _memory()), expected_app_id=10)) == 1
 
 
 def test_resolution_creates_no_silos():
     with patch("services.memory_silo_service.MemorySiloService.get_or_create_silo") as create:
-        _resolve(INTERNAL, ("d", _memory()))
+        _resolve(INTERNAL, (_assoc(), _memory()))
     create.assert_not_called()
 
 

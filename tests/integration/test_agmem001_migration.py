@@ -18,7 +18,8 @@ from sqlalchemy import create_engine, inspect, text
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-DB_HOST = "localhost"
+# Inside a test container the DB is not on localhost: override with TEST_DB_HOST.
+DB_HOST = os.environ.get("TEST_DB_HOST", "localhost")
 DB_PORT = "5433"
 DB_SUPERUSER = "test_user"
 DB_SUPERUSER_PASSWORD = "test_pass"  # pragma: allowlist secret

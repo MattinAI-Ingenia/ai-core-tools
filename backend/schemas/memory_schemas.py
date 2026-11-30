@@ -119,10 +119,24 @@ class MemoryFactSchema(BaseModel):
     agent_name: Optional[str] = None
 
 
+class MemoryFactUpdateSchema(BaseModel):
+    """Replace the text of one fact (re-embedded on save; the id and metadata are kept)."""
+    text: str = Field(min_length=1, max_length=500)
+
+    @field_validator('text')
+    @classmethod
+    def _clean_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("text must not be blank")
+        return value
+
+
 class MemoryFactsPageSchema(BaseModel):
     """A keyset page of facts (ascending fact id; not chronological)."""
     scope: Literal['user', 'open']
     can_delete: bool
+    can_edit: bool
     items: List[MemoryFactSchema] = Field(default_factory=list)
     next_cursor: Optional[str] = None
 

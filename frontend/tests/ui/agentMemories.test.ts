@@ -17,7 +17,31 @@ describe('agent memory helpers', () => {
     expect(buildMemoryLinksPayload([{ memory_id: 1, description: '  Facts  ' }])).toEqual([
       { memory_id: 1, description: 'Facts' },
     ]);
+    expect(buildMemoryLinksPayload([
+      { memory_id: 1, description: 'x', recall_k: 9, write_every_n_turns: 2 },
+      { memory_id: 2, description: 'y', recall_k: null, write_every_n_turns: undefined },
+    ])).toEqual([
+      { memory_id: 1, description: 'x', recall_k: 9, write_every_n_turns: 2 },
+      { memory_id: 2, description: 'y' },
+    ]);
     expect(buildMemoryLinksPayload([])).toEqual([]);
+  });
+
+  it('marks a description equal to the memory\'s own as the inherit marker', () => {
+    const available = [{ memory_id: 1, name: 'A', scope: 'open' as const, description: '  Own A  ' }];
+    expect(buildMemoryLinksPayload([{ memory_id: 1, description: 'Own A' }], available)).toEqual([
+      { memory_id: 1, description: '' },
+    ]);
+    expect(buildMemoryLinksPayload([{ memory_id: 1, description: '  own a  ' }], available)).toEqual([
+      { memory_id: 1, description: 'own a' },
+    ]);
+    expect(buildMemoryLinksPayload([{ memory_id: 1, description: 'Different' }], available)).toEqual([
+      { memory_id: 1, description: 'Different' },
+    ]);
+    // memories without a description: nothing to normalise
+    expect(buildMemoryLinksPayload([{ memory_id: 2, description: ' ' }], [
+      { memory_id: 2, name: 'B', scope: 'user' as const, description: null },
+    ])).toEqual([{ memory_id: 2, description: '' }]);
   });
 
   it('flags a blank description of a listed memory, ignoring links to unlisted ones', () => {
@@ -29,11 +53,14 @@ describe('agent memory helpers', () => {
     expect(hasBlankMemoryDescription([{ memory_id: 9, description: '' }], AVAILABLE)).toBe(false);
   });
 
-  it('keeps the override of an unchecked memory and restores it on re-check', () => {
-    const off = toggleMemoryLink([{ memory_id: 1, description: 'Mine' }], {}, 1);
-    expect(off).toEqual({ links: [], drafts: { 1: 'Mine' } });
-    expect(toggleMemoryLink(off.links, off.drafts, 1)).toEqual({ links: [{ memory_id: 1, description: 'Mine' }], drafts: {} });
+  it('keeps the overrides of an unchecked memory and restores them on re-check', () => {
+    const link = { memory_id: 1, description: 'Mine', recall_k: 9, write_every_n_turns: 2 };
+    const off = toggleMemoryLink([link], {}, 1);
+    expect(off).toEqual({ links: [], drafts: { 1: link } });
+    expect(toggleMemoryLink(off.links, off.drafts, 1)).toEqual({ links: [link], drafts: {} });
+    // a fresh check prefills the description with the memory's own
     expect(toggleMemoryLink([], {}, 2).links).toEqual([{ memory_id: 2, description: '' }]);
+    expect(toggleMemoryLink([], {}, 1, AVAILABLE).links).toEqual([{ memory_id: 1, description: 'Own A' }]);
   });
 
   it('shows the toggle only with conversation memory, memories enabled and at least one link', () => {

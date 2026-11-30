@@ -134,4 +134,93 @@ describe('Memory facts tab', () => {
     await user.click(screen.getByRole('button', { name: tr('memoriesPage.retry') }));
     expect(await screen.findByText('First fact')).toBeInTheDocument();
   });
+
+  it('hides edit when the caller cannot edit', async () => {
+    apiMock.getMemoryFacts.mockResolvedValue(page([fact('a', 'First fact')], { can_edit: false }));
+    setup();
+    await screen.findByText('First fact');
+    expect(within(rowFor('First fact')).getByRole('button', {
+      name: tr('memoryFacts.deleteFact', { row: 1, text: 'First fact' }),
+    })).toBeInTheDocument();
+    expect(within(rowFor('First fact')).queryByRole('button', {
+      name: tr('memoryFacts.editFact', { row: 1, text: 'First fact' }),
+    })).not.toBeInTheDocument();
+  });
+
+  it('edits a fact inline and saves the new text', async () => {
+    apiMock.getMemoryFacts.mockResolvedValue(page([fact('a', 'First fact'), fact('b', 'Second fact')], { can_edit: true }));
+    apiMock.updateMemoryFact.mockResolvedValue({ id: 'a', text: 'new text' } as never);
+    const { user } = setup();
+    await screen.findByText('First fact');
+
+    await user.click(within(rowFor('First fact')).getByRole('button', {
+      name: tr('memoryFacts.editFact', { row: 1, text: 'First fact' }),
+    }));
+    const box = screen.getByRole('textbox');
+    expect(box).toHaveValue('First fact');
+    await user.clear(box);
+    await user.type(box, 'new text');
+    await user.click(screen.getByRole('button', { name: tr('save') }));
+
+    await waitFor(() => expect(apiMock.updateMemoryFact).toHaveBeenCalledWith(7, 3, 'a', 'new text'));
+    expect(await screen.findByText('new text')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: tr('save') })).not.toBeInTheDocument();
+    expect(screen.getByText('Second fact')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(tr('memoryFacts.edited'));
+  });
+
+  it('cancels an inline edit without saving', async () => {
+    apiMock.getMemoryFacts.mockResolvedValue(page([fact('a', 'First fact')], { can_edit: true }));
+    const { user } = setup();
+    await screen.findByText('First fact');
+    await user.click(within(rowFor('First fact')).getByRole('button', {
+      name: tr('memoryFacts.editFact', { row: 1, text: 'First fact' }),
+    }));
+    await user.clear(screen.getByRole('textbox'));
+    await user.type(screen.getByRole('textbox'), 'unsaved');
+    await user.click(screen.getByRole('button', { name: tr('cancel') }));
+    expect(apiMock.updateMemoryFact).not.toHaveBeenCalled();
+    expect(screen.getByText('First fact')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: tr('save') })).not.toBeInTheDocument();
+  });
+
+  it('blocks saving an empty edit and shows the validation message', async () => {
+    apiMock.getMemoryFacts.mockResolvedValue(page([fact('a', 'First fact')], { can_edit: true }));
+    const { user } = setup();
+    await screen.findByText('First fact');
+    await user.click(within(rowFor('First fact')).getByRole('button', {
+      name: tr('memoryFacts.editFact', { row: 1, text: 'First fact' }),
+    }));
+    await user.clear(screen.getByRole('textbox'));
+    await user.click(screen.getByRole('button', { name: tr('save') }));
+    expect(apiMock.updateMemoryFact).not.toHaveBeenCalled();
+    expect(screen.getByText(tr('memoryFacts.editEmpty'))).toBeInTheDocument();
+  });
+
+  it('removes the row too when saving a fact that is already gone (404)', async () => {
+    apiMock.getMemoryFacts.mockResolvedValue(page([fact('a', 'First fact')], { can_edit: true }));
+    apiMock.updateMemoryFact.mockRejectedValue(apiError(404));
+    const { user } = setup();
+    await screen.findByText('First fact');
+    await user.click(within(rowFor('First fact')).getByRole('button', {
+      name: tr('memoryFacts.editFact', { row: 1, text: 'First fact' }),
+    }));
+    await user.type(screen.getByRole('textbox'), 'new');
+    await user.click(screen.getByRole('button', { name: tr('save') }));
+    await waitFor(() => expect(screen.queryByText('First fact')).not.toBeInTheDocument());
+  });
+
+  it('keeps the row and says to retry when the edit hits 503', async () => {
+    apiMock.getMemoryFacts.mockResolvedValue(page([fact('a', 'First fact')], { can_edit: true }));
+    apiMock.updateMemoryFact.mockRejectedValue(apiError(503));
+    const { user } = setup();
+    await screen.findByText('First fact');
+    await user.click(within(rowFor('First fact')).getByRole('button', {
+      name: tr('memoryFacts.editFact', { row: 1, text: 'First fact' }),
+    }));
+    await user.type(screen.getByRole('textbox'), 'new');
+    await user.click(screen.getByRole('button', { name: tr('save') }));
+    expect(await screen.findByText(tr('memoryFacts.editRetry'))).toBeInTheDocument();
+    expect(screen.getByText('First fact')).toBeInTheDocument();
+  });
 });

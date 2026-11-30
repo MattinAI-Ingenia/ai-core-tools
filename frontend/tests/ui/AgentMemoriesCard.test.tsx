@@ -3,7 +3,7 @@ import { screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import AgentMemoriesCard, { type AgentMemoryLink } from '../../src/components/forms/AgentMemoriesCard';
-import { toggleMemoryLink } from '../../src/components/forms/agentMemories';
+import { buildMemoryLinksPayload, toggleMemoryLink } from '../../src/components/forms/agentMemories';
 import { renderWithProviders, tr } from './testUtils';
 
 const MEMORIES = [
@@ -17,7 +17,7 @@ const enabledChanges: boolean[] = [];
 function Harness({ hasMemory = true, showErrors = false }: Readonly<{ hasMemory?: boolean; showErrors?: boolean }>) {
   const [links, setLinks] = useState<AgentMemoryLink[]>([]);
   const [enabled, setEnabled] = useState(true);
-  const [drafts, setDrafts] = useState<Record<number, string>>({});
+  const [drafts, setDrafts] = useState<Record<number, AgentMemoryLink>>({});
   return (
     <AgentMemoriesCard
       memories={MEMORIES}
@@ -27,7 +27,7 @@ function Harness({ hasMemory = true, showErrors = false }: Readonly<{ hasMemory?
       showErrors={showErrors}
       onChange={(next) => { changes.push(next); setLinks(next); }}
       onToggle={(id) => {
-        const next = toggleMemoryLink(links, drafts, id);
+        const next = toggleMemoryLink(links, drafts, id, MEMORIES);
         changes.push(next.links);
         setLinks(next.links);
         setDrafts(next.drafts);
@@ -41,18 +41,19 @@ function Harness({ hasMemory = true, showErrors = false }: Readonly<{ hasMemory?
 const labelMatcher = (name: string) => (accessible: string) => accessible.includes(tr('agentFormPage.memories.descriptionLabel', { name }));
 
 describe('AgentMemoriesCard', () => {
-  it('associates a memory with a description and disassociates it', async () => {
+  it('associates a memory with a prefilled description and disassociates it', async () => {
     changes.length = 0;
     const { user } = renderWithProviders(<Harness />);
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('checkbox', { name: 'Team notes' }));
-    expect(changes.at(-1)).toEqual([{ memory_id: 1, description: '' }]);
+    // a new link is prefilled with the memory's own description: real, editable text
+    expect(changes.at(-1)).toEqual([{ memory_id: 1, description: 'Own team notes' }]);
+    const box = screen.getByRole('textbox', { name: labelMatcher('Team notes') });
+    expect(box).toHaveValue('Own team notes');
 
-    await user.type(
-      screen.getByRole('textbox', { name: labelMatcher('Team notes') }),
-      'Facts about the team',
-    );
+    await user.clear(box);
+    await user.type(box, 'Facts about the team');
     expect(changes.at(-1)).toEqual([{ memory_id: 1, description: 'Facts about the team' }]);
 
     await user.click(screen.getByRole('checkbox', { name: 'Team notes' }));
@@ -60,14 +61,43 @@ describe('AgentMemoriesCard', () => {
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
   });
 
-  it('shows the memory description as help text (not placeholder) and restores an unchecked override', async () => {
-    const { user } = renderWithProviders(<Harness showErrors />);
+  it('treats an unchanged default as inherit when building the payload', async () => {
+    const { user } = renderWithProviders(<Harness />);
     await user.click(screen.getByRole('checkbox', { name: 'Team notes' }));
     const box = screen.getByRole('textbox', { name: labelMatcher('Team notes') });
-    expect(box).not.toHaveAttribute('placeholder');
-    expect(box).toHaveAccessibleDescription(new RegExp('Own team notes'));
+    // the untouched prefill is the memory's own description...
+    expect(changes.at(-1)).toEqual([{ memory_id: 1, description: 'Own team notes' }]);
+    // ...and the save payload marks it as the inherit marker (nothing to override)
+    expect(buildMemoryLinksPayload(changes.at(-1) as AgentMemoryLink[], MEMORIES)).toEqual([
+      { memory_id: 1, description: '' },
+    ]);
+    // clearing the field stores a blank link (inherit too, saved as ''); it does not refill
+    await user.clear(box);
+    expect(screen.getByRole('textbox', { name: labelMatcher('Team notes') })).toHaveValue('');
+    expect(buildMemoryLinksPayload(changes.at(-1) as AgentMemoryLink[], MEMORIES)).toEqual([
+      { memory_id: 1, description: '' },
+    ]);
+  });
+
+  it('keeps a different text as an explicit override in the payload', async () => {
+    const { user } = renderWithProviders(<Harness />);
+    await user.click(screen.getByRole('checkbox', { name: 'Team notes' }));
+    const box = screen.getByRole('textbox', { name: labelMatcher('Team notes') });
+    await user.clear(box);
+    await user.type(box, 'Mine');
+    expect(buildMemoryLinksPayload(changes.at(-1) as AgentMemoryLink[], MEMORIES)).toEqual([
+      { memory_id: 1, description: 'Mine' },
+    ]);
+  });
+
+  it('shows the default help text and restores an unchecked override', async () => {
+    const { user } = renderWithProviders(<Harness showErrors />);
+    await user.click(screen.getByRole('checkbox', { name: 'Team notes' }));
+    expect(screen.getByText(tr('agentFormPage.memories.descriptionDefault'))).toBeInTheDocument();
+    const box = screen.getByRole('textbox', { name: labelMatcher('Team notes') });
     expect(box).not.toBeRequired();
     expect(screen.queryByText(tr('agentFormPage.validation.memoryDescriptionRequired'))).not.toBeInTheDocument();
+    await user.clear(box);
     await user.type(box, 'Mine');
     await user.click(screen.getByRole('checkbox', { name: 'Team notes' }));
     await user.click(screen.getByRole('checkbox', { name: 'Team notes' }));
@@ -78,6 +108,23 @@ describe('AgentMemoriesCard', () => {
     const { user } = renderWithProviders(<Harness showErrors />);
     await user.click(screen.getByRole('checkbox', { name: 'Preferences' }));
     expect(screen.getByText(tr('agentFormPage.validation.memoryDescriptionRequired'))).toBeInTheDocument();
+  });
+
+  it('lets the per-agent recall_k and write_every_n_turns overrides be set and cleared', async () => {
+    changes.length = 0;
+    const { user } = renderWithProviders(<Harness />);
+    await user.click(screen.getByRole('checkbox', { name: 'Team notes' }));
+    expect(changes.at(-1)).toEqual([{ memory_id: 1, description: 'Own team notes' }]);
+
+    await user.type(screen.getByLabelText('Memories recalled'), '9');
+    expect(changes.at(-1)).toEqual([{ memory_id: 1, description: 'Own team notes', recall_k: 9 }]);
+    await user.type(screen.getByLabelText('Extract every N turns'), '2');
+    expect(changes.at(-1)).toEqual([{ memory_id: 1, description: 'Own team notes', recall_k: 9, write_every_n_turns: 2 }]);
+
+    await user.clear(screen.getByLabelText('Memories recalled'));
+    expect(changes.at(-1)).toEqual([{ memory_id: 1, description: 'Own team notes', recall_k: null, write_every_n_turns: 2 }]);
+    await user.clear(screen.getByLabelText('Extract every N turns'));
+    expect(changes.at(-1)).toEqual([{ memory_id: 1, description: 'Own team notes', recall_k: null, write_every_n_turns: null }]);
   });
 
   it('warns that generating memories needs conversation memory only when it is off', () => {

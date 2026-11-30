@@ -72,6 +72,7 @@ import type {
   ClaudePluginImportResult,
   Memory,
   MemoryDetail,
+  MemoryFact,
   MemoryFactsPage,
   MemoryPayload,
   Middleware,
@@ -175,9 +176,22 @@ export interface Agent {
   skill_ids?: number[];
   exposed_chat_filters?: string[];
   middleware_ids?: number[];
-  memories?: Array<{ memory_id: number; description: string }>;
+  memories?: Array<{
+    memory_id: number;
+    description: string;
+    /** Per-agent overrides; null/absent = inherit the memory's value. */
+    recall_k?: number | null;
+    write_every_n_turns?: number | null;
+  }>;
   memory_enabled?: boolean;
-  available_memories?: Array<{ memory_id: number; name: string; scope: MemoryScope; description?: string | null }>;
+  available_memories?: Array<{
+    memory_id: number;
+    name: string;
+    scope: MemoryScope;
+    description?: string | null;
+    recall_k?: number;
+    write_every_n_turns?: number;
+  }>;
   created_at: string;
   last_used_date: string | null;
   request_count: number;
@@ -1689,6 +1703,13 @@ class ApiService {
   async deleteMemoryFact(appId: number, memoryId: number, factId: string): Promise<void> {
     return this.request(`/internal/apps/${appId}/memories/${memoryId}/facts/${encodeURIComponent(factId)}`, {
       method: 'DELETE',
+    });
+  }
+
+  async updateMemoryFact(appId: number, memoryId: number, factId: string, text: string): Promise<MemoryFact> {
+    return this.request(`/internal/apps/${appId}/memories/${memoryId}/facts/${encodeURIComponent(factId)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ text }),
     });
   }
 

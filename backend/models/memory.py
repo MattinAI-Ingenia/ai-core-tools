@@ -53,9 +53,17 @@ class Memory(Base):
 class AgentMemory(Base):
     """Association table for Agent-Memory many-to-many relationship"""
     __tablename__ = 'agent_memories'
+    __table_args__ = (
+        CheckConstraint('recall_k IS NULL OR recall_k BETWEEN 1 AND 20', name='ck_agent_memory_recall_k'),
+        CheckConstraint('write_every_n_turns IS NULL OR write_every_n_turns BETWEEN 1 AND 100',
+                        name='ck_agent_memory_write_every_n_turns'),
+    )
     agent_id = Column(Integer, ForeignKey('Agent.agent_id', ondelete='CASCADE'), primary_key=True)
     memory_id = Column(Integer, ForeignKey('Memory.memory_id', ondelete='CASCADE'), primary_key=True, index=True)
     description = Column(Text, nullable=False)  # Optional override of the memory description ("" = use the memory's)
+    # Optional per-agent overrides (NULL = inherit the memory's value)
+    recall_k = Column(Integer, nullable=True)
+    write_every_n_turns = Column(Integer, nullable=True)
 
     agent = relationship('Agent', foreign_keys=[agent_id], back_populates='memory_associations')
     memory = relationship('Memory', foreign_keys=[memory_id], back_populates='agent_associations')

@@ -45,10 +45,10 @@ class ResolvedMemory:
     memory_id: int
     name: str
     description: str  # effective description (link override, else the memory's): used ONLY as the recall tool description
-    recall_k: int
+    recall_k: int  # effective per-turn recall count (link override, else the memory's)
     key: SiloKey
     app_id: int
-    write_every_n_turns: int = 1  # the memory's extraction cadence (the writer schedules only when due)
+    write_every_n_turns: int = 1  # effective extraction cadence (link override, else the memory's)
 
 
 class RecallInput(BaseModel):
@@ -101,7 +101,7 @@ def resolve_active_memories(
         return []
 
     resolved: List[ResolvedMemory] = []
-    for description, memory in MemoryRepository.list_active_associations(db, agent_id, app_id):
+    for assoc, memory in MemoryRepository.list_active_associations(db, agent_id, app_id):
         try:
             if is_retired(memory.embedding_service):
                 _log_inactive("embedding_retired", agent_id, memory.memory_id)
@@ -118,9 +118,11 @@ def resolve_active_memories(
                 continue
             resolved.append(ResolvedMemory(
                 memory_id=memory.memory_id, name=memory.name,
-                description=effective_description(description, memory.description),
-                recall_k=memory.recall_k, key=key, app_id=app_id,
-                write_every_n_turns=memory.write_every_n_turns))
+                description=effective_description(assoc.description, memory.description),
+                recall_k=assoc.recall_k if assoc.recall_k is not None else memory.recall_k,
+                key=key, app_id=app_id,
+                write_every_n_turns=(assoc.write_every_n_turns if assoc.write_every_n_turns is not None
+                                     else memory.write_every_n_turns)))
         except Exception as exc:  # fail-soft: one broken memory must not break the turn
             logger.warning("memory %s inactive this turn: %s", memory.memory_id, type(exc).__name__)
             _log_inactive("error", agent_id, memory.memory_id)

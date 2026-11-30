@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { BookMarked, Trash2 } from 'lucide-react';
+import { BookMarked, Pencil, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { apiService, ApiError } from '../../services/api';
 import { useConfirm } from '../../contexts/ConfirmContext';
@@ -10,10 +10,12 @@ import Alert from '../ui/Alert';
 import ButtonApp from '../ui/ButtonApp';
 import Table from '../ui/Table';
 import { BackgroundImage } from '../ui/BackgroundImage';
+import { FormTextArea } from '../ui/FormField';
 import { LoadingState } from '../ui/LoadingState';
 
 const PAGE_SIZE = 50;
 const ARIA_TEXT_MAX = 60;
+const FACT_TEXT_MAX = 500;
 const NOT_FOUND = 404;
 const UNAVAILABLE = 503;
 const NONE = '-';
@@ -27,13 +29,14 @@ function truncate(text: string): string {
   return text.length > ARIA_TEXT_MAX ? `${text.slice(0, ARIA_TEXT_MAX)}…` : text;
 }
 
-/** The facts the caller can see in a memory: paginated by the backend (stable id order), deletable when allowed. */
+/** The facts the caller can see in a memory: paginated by the backend (stable id order), editable when allowed. */
 function MemoryFactsTab({ appId, memoryId }: MemoryFactsTabProps) {
   const { t, i18n } = useTranslation('common');
   const confirm = useConfirm();
   const [facts, setFacts] = useState<MemoryFact[]>([]);
   const [scope, setScope] = useState<MemoryScope | null>(null);
   const [canDelete, setCanDelete] = useState(false);
+  const [canEdit, setCanEdit] = useState(false);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -41,7 +44,13 @@ function MemoryFactsTab({ appId, memoryId }: MemoryFactsTabProps) {
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const requestRef = useRef(0);
-  // Polite announcements (load more, delete) and, for a failed load more, the visible error text.
+  // Inline edit state: the fact being edited, its draft text and the save state.
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editText, setEditText] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const editTextarea = useRef<HTMLTextAreaElement | null>(null);
+  // Polite announcements (load more, save, delete) and, for a failed load more, the visible error text.
   const [liveMessage, setLiveMessage] = useState('');
   const deleteButtons = useRef(new Map<string, HTMLButtonElement | null>());
   const loadMoreButton = useRef<HTMLButtonElement | null>(null);
@@ -50,12 +59,16 @@ function MemoryFactsTab({ appId, memoryId }: MemoryFactsTabProps) {
   const pendingFocus = useRef<string | null>(null);
 
   useLayoutEffect(() => {
+    if (editingId) {
+      editTextarea.current?.focus();
+      return;
+    }
     const target = pendingFocus.current;
     if (target === null) return;
     pendingFocus.current = null;
     if (target === '') (emptyHeading.current ?? loadMoreButton.current)?.focus();
     else deleteButtons.current.get(target)?.focus();
-  }, [facts]);
+  }, [facts, editingId]);
 
   useEffect(() => {
     const request = ++requestRef.current;
@@ -68,6 +81,7 @@ function MemoryFactsTab({ appId, memoryId }: MemoryFactsTabProps) {
         setFacts(page.items);
         setScope(page.scope);
         setCanDelete(page.can_delete);
+        setCanEdit(page.can_edit);
         setNextCursor(page.next_cursor);
         setLoadMoreError(null);
       })
@@ -99,6 +113,7 @@ function MemoryFactsTab({ appId, memoryId }: MemoryFactsTabProps) {
         return [...prev, ...page.items.filter((f) => !seen.has(f.id))];
       });
       setCanDelete(page.can_delete);
+      setCanEdit(page.can_edit);
       setNextCursor(page.next_cursor);
       setLiveMessage(t('memoryFacts.loadedMore', { count: page.items.length }));
     } catch (err) {
@@ -135,6 +150,50 @@ function MemoryFactsTab({ appId, memoryId }: MemoryFactsTabProps) {
     pendingFocus.current = neighbour?.id ?? '';
     setFacts((prev) => prev.filter((f) => f.id !== fact.id));
     setLiveMessage(t('memoryFacts.deleted', { count: facts.length - 1 }));
+  }
+
+  const startEdit = (fact: MemoryFact) => {
+    setEditingId(fact.id);
+    setEditText(fact.text);
+    setEditError(null);
+    setLiveMessage('');
+  };
+
+  const cancelEdit = () => {
+    setEditingId(null);
+    setEditError(null);
+  };
+
+  async function handleEditSave(fact: MemoryFact) {
+    const text = editText.trim();
+    if (!text) {
+      setEditError(t('memoryFacts.editEmpty'));
+      return;
+    }
+    setSaving(true);
+    setEditError(null);
+    try {
+      await apiService.updateMemoryFact(appId, memoryId, fact.id, text);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === NOT_FOUND) {
+        // It is already gone: same outcome as deleting it.
+        setFacts((prev) => prev.filter((f) => f.id !== fact.id));
+        setLiveMessage(t('memoryFacts.deleted', { count: facts.length - 1 }));
+      } else {
+        toast.error(
+          err instanceof ApiError && err.status === UNAVAILABLE
+            ? t('memoryFacts.editRetry')
+            : errorMessage(err, t('memoryFacts.editFailed')),
+        );
+      }
+      setSaving(false);
+      setEditingId(null);
+      return;
+    }
+    setFacts((prev) => prev.map((f) => (f.id === fact.id ? { ...f, text } : f)));
+    setEditingId(null);
+    setSaving(false);
+    setLiveMessage(t('memoryFacts.edited'));
   }
 
   if (loading) {
@@ -178,9 +237,40 @@ function MemoryFactsTab({ appId, memoryId }: MemoryFactsTabProps) {
             columns={[
               {
                 header: t('memoryFacts.columns.text'),
-                render: (f) => (
-                  <span className="text-sm text-fg dark:text-fg-dark [overflow-wrap:anywhere] whitespace-pre-wrap">{f.text}</span>
-                ),
+                render: (f) =>
+                  editingId === f.id ? (
+                    <div aria-label={t('memoryFacts.confirmEditTitle')}>
+                      <FormTextArea
+                        id={`edit_fact_${f.id}`}
+                        label={t('memoryFacts.columns.text')}
+                        value={editText}
+                        onChange={(e) => setEditText(e.target.value)}
+                        maxLength={FACT_TEXT_MAX}
+                        rows={3}
+                        ref={editTextarea}
+                        ariaInvalid={!!editError}
+                        error={editError ?? undefined}
+                      />
+                      <div className="mt-2 flex gap-2">
+                        <ButtonApp
+                          label={t('save')}
+                          onClick={() => void handleEditSave(f)}
+                          variant="primary"
+                          size="compact"
+                          disabled={saving}
+                        />
+                        <ButtonApp
+                          label={t('cancel')}
+                          onClick={cancelEdit}
+                          variant="muted"
+                          size="compact"
+                          disabled={saving}
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <span className="text-sm text-fg dark:text-fg-dark [overflow-wrap:anywhere] whitespace-pre-wrap">{f.text}</span>
+                  ),
               },
               {
                 header: t('memoryFacts.columns.date'),
@@ -192,23 +282,37 @@ function MemoryFactsTab({ appId, memoryId }: MemoryFactsTabProps) {
                 render: (f) => f.agent_name ?? NONE,
                 className: 'px-6 py-4 text-xs text-fg-secondary dark:text-fg-secondary-dark [overflow-wrap:anywhere]',
               },
-              ...(canDelete
+              ...((canEdit || canDelete)
                 ? [
                     {
                       header: t('memoryFacts.columns.actions'),
                       render: (f: MemoryFact) => (
-                        <ButtonApp
-                          ref={(el) => {
-                            if (el) deleteButtons.current.set(f.id, el);
-                            else deleteButtons.current.delete(f.id);
-                          }}
-                          label={t('delete')}
-                          ariaLabel={t('memoryFacts.deleteFact', { row: facts.indexOf(f) + 1, text: truncate(f.text) })}
-                          onClick={() => void handleDelete(f)}
-                          variant="danger"
-                          size="compact"
-                          icon={<Trash2 className="w-4 h-4" aria-hidden="true" />}
-                        />
+                        <div className="flex gap-2">
+                          {canEdit && editingId !== f.id && (
+                            <ButtonApp
+                              label={t('edit')}
+                              ariaLabel={t('memoryFacts.editFact', { row: facts.indexOf(f) + 1, text: truncate(f.text) })}
+                              onClick={() => startEdit(f)}
+                              variant="secondary"
+                              size="compact"
+                              icon={<Pencil className="w-4 h-4" aria-hidden="true" />}
+                            />
+                          )}
+                          {canDelete && (
+                            <ButtonApp
+                              ref={(el) => {
+                                if (el) deleteButtons.current.set(f.id, el);
+                                else deleteButtons.current.delete(f.id);
+                              }}
+                              label={t('delete')}
+                              ariaLabel={t('memoryFacts.deleteFact', { row: facts.indexOf(f) + 1, text: truncate(f.text) })}
+                              onClick={() => void handleDelete(f)}
+                              variant="danger"
+                              size="compact"
+                              icon={<Trash2 className="w-4 h-4" aria-hidden="true" />}
+                            />
+                          )}
+                        </div>
                       ),
                     },
                   ]

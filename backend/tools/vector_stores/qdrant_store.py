@@ -234,6 +234,24 @@ class QdrantStore(VectorStoreInterface):
             raise
         return len(found)
 
+    def get_point(self, collection_name: str, point_id: str) -> Optional[Document]:
+        """One point's payload by id (raw client, no embeddings): a Document, or None when missing.
+
+        A missing collection is None; any other error propagates.
+        """
+        try:
+            found = self.client.retrieve(collection_name=collection_name, ids=[point_id], with_payload=True,
+                                         with_vectors=False, timeout=self._PRECOMPUTED_TIMEOUT_S)
+        except Exception as exc:
+            if is_qdrant_not_found(exc):
+                return None
+            raise
+        if not found:
+            return None
+        payload = found[0].payload or {}
+        return Document(id=str(found[0].id), page_content=payload.get("page_content", ""),
+                        metadata=payload.get("metadata") or {})
+
     # Top-level keys that identify an already-formatted Qdrant native filter
     _QDRANT_NATIVE_KEYS: frozenset = frozenset({'must', 'should', 'must_not', 'min_should'})
 

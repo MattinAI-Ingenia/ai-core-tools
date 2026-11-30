@@ -5,25 +5,40 @@ import Alert from '../ui/Alert';
 import { ButtonApp } from '../ui/ButtonApp';
 import { ButtonCard } from '../ui/ButtonCard';
 import { CardApp } from '../ui/CardApp';
-import { FormCheckbox, FormTextArea } from '../ui/FormField';
+import { FormCheckbox, FormField, FormTextArea } from '../ui/FormField';
 
 export interface AgentMemoryOption {
   memory_id: number;
   name: string;
   scope: MemoryScope;
   description?: string | null;
+  recall_k?: number;
+  write_every_n_turns?: number;
 }
 
 export interface AgentMemoryLink {
   memory_id: number;
+  /** Override of the recall tool description; '' = inherit the memory's own description. */
   description: string;
+  /** Per-agent overrides; null/undefined = inherit the memory's value. */
+  recall_k?: number | null;
+  write_every_n_turns?: number | null;
 }
 
 /** Same limit as the backend (`description` 1..1000 after stripping). */
 export const MEMORY_LINK_DESCRIPTION_MAX = 1000;
+const RECALL_K_MAX = 20;
+const WRITE_EVERY_MAX = 100;
 
 /** DOM id of the textarea the form focuses when a description is missing (the first blank one). */
 export const FIRST_BLANK_MEMORY_DESCRIPTION_ID = 'memory_description';
+
+/** Clamp a typed integer to the backend's range; blank -> null (inherit). */
+export function parseOverride(value: string, max: number): number | null {
+  const n = Number.parseInt(value, 10);
+  if (Number.isNaN(n)) return null;
+  return Math.max(1, Math.min(max, n));
+}
 
 interface AgentMemoriesCardProps {
   readonly memories: readonly AgentMemoryOption[];
@@ -50,8 +65,8 @@ function AgentMemoriesCard({
   const isMissing = (m: AgentMemoryOption) => !byId.get(m.memory_id)?.description.trim() && !m.description?.trim();
   const firstBlankId = selected.find(isMissing)?.memory_id;
 
-  const setDescription = (memoryId: number, description: string) =>
-    onChange(links.map((l) => (l.memory_id === memoryId ? { ...l, description } : l)));
+  const setLink = (memoryId: number, patch: Partial<AgentMemoryLink>) =>
+    onChange(links.map((l) => (l.memory_id === memoryId ? { ...l, ...patch } : l)));
 
   return (
     <CardApp
@@ -119,24 +134,56 @@ function AgentMemoriesCard({
                 {t('agentFormPage.memories.descriptionHelp')}
               </p>
               {selected.map((memory) => {
-                const description = byId.get(memory.memory_id)?.description ?? '';
+                const link = byId.get(memory.memory_id);
                 const blank = isMissing(memory);
                 return (
-                  <FormTextArea
-                    key={memory.memory_id}
-                    id={showErrors && memory.memory_id === firstBlankId ? FIRST_BLANK_MEMORY_DESCRIPTION_ID : `memory_description_${memory.memory_id}`}
-                    label={t('agentFormPage.memories.descriptionLabel', { name: memory.name })}
-                    value={description}
-                    onChange={(e) => setDescription(memory.memory_id, e.target.value)}
-                    maxLength={MEMORY_LINK_DESCRIPTION_MAX}
-                    ariaDescribedBy="memory_description_help"
-                    helpText={memory.description?.trim()
-                      ? t('agentFormPage.memories.inheritedDescription', { description: memory.description.trim() })
-                      : t('agentFormPage.memories.descriptionPlaceholderEmpty')}
-                    rows={2}
-                    ariaInvalid={showErrors && blank}
-                    error={showErrors && blank ? t('agentFormPage.validation.memoryDescriptionRequired') : undefined}
-                  />
+                  <div key={memory.memory_id} className="border border-line dark:border-line-dark rounded-lg p-4 space-y-3">
+                    <FormTextArea
+                      id={showErrors && memory.memory_id === firstBlankId ? FIRST_BLANK_MEMORY_DESCRIPTION_ID : `memory_description_${memory.memory_id}`}
+                      label={t('agentFormPage.memories.descriptionLabel', { name: memory.name })}
+                      value={link?.description ?? ''}
+                      placeholder={memory.description?.trim() || t('agentFormPage.memories.descriptionPlaceholderEmpty')}
+                      onChange={(e) => setLink(memory.memory_id, { description: e.target.value })}
+                      maxLength={MEMORY_LINK_DESCRIPTION_MAX}
+                      ariaDescribedBy="memory_description_help"
+                      helpText={memory.description?.trim()
+                        ? t('agentFormPage.memories.descriptionDefault', { description: memory.description.trim() })
+                        : t('agentFormPage.memories.descriptionPlaceholderEmpty')}
+                      rows={2}
+                      ariaInvalid={showErrors && blank}
+                      error={showErrors && blank ? t('agentFormPage.validation.memoryDescriptionRequired') : undefined}
+                    />
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <FormField
+                        id={`memory_recall_k_${memory.memory_id}`}
+                        type="number"
+                        label={t('memoryForm.recallK')}
+                        min={1}
+                        max={RECALL_K_MAX}
+                        step={1}
+                        value={link?.recall_k ?? ''}
+                        placeholder={String(memory.recall_k ?? 5)}
+                        onChange={(e) => setLink(memory.memory_id, {
+                          recall_k: parseOverride(e.target.value, RECALL_K_MAX),
+                        })}
+                        helpText={t('agentFormPage.memories.recallKHelp', { value: memory.recall_k ?? 5 })}
+                      />
+                      <FormField
+                        id={`memory_write_every_${memory.memory_id}`}
+                        type="number"
+                        label={t('memoryForm.writeEvery')}
+                        min={1}
+                        max={WRITE_EVERY_MAX}
+                        step={1}
+                        value={link?.write_every_n_turns ?? ''}
+                        placeholder={String(memory.write_every_n_turns ?? 5)}
+                        onChange={(e) => setLink(memory.memory_id, {
+                          write_every_n_turns: parseOverride(e.target.value, WRITE_EVERY_MAX),
+                        })}
+                        helpText={t('agentFormPage.memories.writeEveryHelp', { value: memory.write_every_n_turns ?? 5 })}
+                      />
+                    </div>
+                  </div>
                 );
               })}
             </div>
