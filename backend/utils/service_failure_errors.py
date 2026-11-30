@@ -42,23 +42,23 @@ def agent_service_failure(agent, error: ProviderError) -> ServiceCallFailedError
     )
 
 
-def silo_service_failure(silo_id: int, error: ProviderError, service_name=None) -> ServiceCallFailedError:
+def silo_service_failure(silo_id: int, error: ProviderError, service_name=None, app_id=None) -> ServiceCallFailedError:
     """A LightRAG silo's query-time service is dead: fix = change the silo's service."""
     return ServiceCallFailedError(
         message=f"Knowledge silo {silo_id} failed: {error.message}",
         code="SILO_SERVICE_FAILED",
         service_name=service_name,
-        app_id=None,
+        app_id=app_id,
         target_id=silo_id,
     )
 
 
-def silo_index_inconsistent(silo_id: int, detail: str) -> ServiceCallFailedError:
+def silo_index_inconsistent(silo_id: int, detail: str, app_id=None) -> ServiceCallFailedError:
     """The silo's index is in an inconsistent state: fix = rebuild the vectors."""
     return ServiceCallFailedError(
         message=f"Knowledge silo {silo_id} index is inconsistent: {detail}",
         code="SILO_INDEX_INCONSISTENT",
         service_name=None,
-        app_id=None,
+        app_id=app_id,
         target_id=silo_id,
     )

@@ -102,5 +102,4 @@ class ServiceHealthService:
         if not err.concerns_service or err.is_transient:
             return
         ServiceHealthService.record_failure(AIService, getattr(agent, "ai_service", None), err)
-        if not err.is_transient:
-            raise agent_service_failure(agent, err)
+        raise agent_service_failure(agent, err)

@@ -115,6 +115,8 @@ function SiloRebuildPanel({ appId, siloId, onComplete }: SiloRebuildPanelProps) 
     });
     if (!ok) return;
     setStartError(null);
+    setFinished(false);
+    setFinishedError(null);
     setStarting(true);
     try {
       await apiService.startLightragRebuild(appId, siloId);

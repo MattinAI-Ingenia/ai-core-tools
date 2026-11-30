@@ -8,11 +8,10 @@ automatically: the API first returns an estimate (counts, tokens, seconds, cost 
 ``PricingCatalog``), and the user starts it explicitly from the silo repair panel.
 """
 
-import asyncio
 import json
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
 
 from fastapi import HTTPException, status as http_status
@@ -28,6 +27,25 @@ logger = get_logger(__name__)
 
 # The rebuild writes progress as {"stage", "done", "total"} JSON on the silo row.
 _REBUILD_RUNNING = "running"
+# A run stuck in 'running' for longer than this is orphaned (worker process died): it can be
+# re-claimed. There is no in-process cleanup — the timestamp rides on rebuild_progress.
+_REBUILD_STALE_AFTER = timedelta(hours=24)
+
+
+def _rebuild_progress_claim() -> str:
+    """The rebuild_progress payload written when a run is claimed: its start timestamp."""
+    return json.dumps({"started_at": datetime.now().isoformat()})
+
+
+def _rebuild_started_at(progress: Any) -> Optional[datetime]:
+    """The start time stored on the claimed run, or None when it cannot be read."""
+    if not progress:
+        return None
+    try:
+        started = json.loads(progress).get("started_at")
+        return datetime.fromisoformat(started) if started else None
+    except (TypeError, ValueError):
+        return None
 
 
 class LightRagRebuildService:
@@ -138,9 +156,22 @@ class LightRagRebuildService:
             raise NotFoundError(f"Silo {silo_id} not found")
         LightRagRebuildService._require_lightrag(silo)
 
+        # An orphaned run (worker died mid-rebuild) older than the stale cutoff is released,
+        # so the silo never stays locked forever; the atomic claim below then races normally.
+        if silo.rebuild_state == _REBUILD_RUNNING:
+            started = _rebuild_started_at(silo.rebuild_progress)
+            if started is not None and datetime.now() - started > _REBUILD_STALE_AFTER:
+                db.query(Silo).filter(Silo.silo_id == silo_id).update(
+                    {"rebuild_state": None, "rebuild_progress": None}, synchronize_session=False
+                )
+                db.commit()
+
         rowcount = db.query(Silo).filter(
             Silo.silo_id == silo_id, Silo.rebuild_state.is_(None)
-        ).update({"rebuild_state": _REBUILD_RUNNING, "rebuild_progress": None}, synchronize_session=False)
+        ).update(
+            {"rebuild_state": _REBUILD_RUNNING, "rebuild_progress": _rebuild_progress_claim()},
+            synchronize_session=False,
+        )
         db.commit()
         if rowcount == 0:
             raise ConflictError(
@@ -154,8 +185,13 @@ class LightRagRebuildService:
             LightRagRebuildService._update_silo(silo_id, {"rebuild_state": None, "rebuild_progress": None})
             raise
 
-        thread = threading.Thread(target=LightRagRebuildService._run_rebuild, args=(silo_id,), daemon=True)
-        thread.start()
+        try:
+            thread = threading.Thread(target=LightRagRebuildService._run_rebuild, args=(silo_id,), daemon=True)
+            thread.start()
+        except Exception:
+            # No worker will settle the silo: release the claim ourselves.
+            LightRagRebuildService._update_silo(silo_id, {"rebuild_state": None, "rebuild_progress": None})
+            raise
         return {"already_running": False}
 
     @staticmethod
@@ -167,6 +203,9 @@ class LightRagRebuildService:
                 progress = json.loads(silo.rebuild_progress)
             except (TypeError, ValueError):
                 progress = None
+        if progress is not None and "stage" not in progress:
+            # Still only the claim marker: no progress written yet.
+            progress = None
         # A finished rebuild reports the failure it ended with (if any) so the UI can show it
         # instead of a success message over an index that is still broken.
         error = silo.last_error if not running else None
@@ -198,18 +237,22 @@ class LightRagRebuildService:
                 from lightrag.tools.rebuild_vdb import DEFAULT_BATCH_SIZE  # noqa: WPS433
 
                 graph = rag.chunk_entity_relation_graph
+                started_at = _rebuild_started_at(
+                    db.query(Silo.rebuild_progress).filter(Silo.silo_id == silo_id).scalar()
+                )
+                started_iso = started_at.isoformat() if started_at else datetime.now().isoformat()
                 await rvdb.rebuild_entities_vdb(
                     graph, rag.entities_vdb, rag.global_config,
-                    progress_callback=LightRagRebuildService._progress_callback(silo_id, "entities"),
+                    progress_callback=LightRagRebuildService._progress_callback(silo_id, "entities", started_iso),
                 )
                 await rvdb.rebuild_relationships_vdb(
                     graph, rag.relationships_vdb, rag.global_config,
-                    progress_callback=LightRagRebuildService._progress_callback(silo_id, "relationships"),
+                    progress_callback=LightRagRebuildService._progress_callback(silo_id, "relationships", started_iso),
                 )
                 await rvdb.rebuild_chunks_vdb(
                     rag.text_chunks, rag.chunks_vdb,
                     batch_size=DEFAULT_BATCH_SIZE,
-                    progress_callback=LightRagRebuildService._progress_callback(silo_id, "chunks"),
+                    progress_callback=LightRagRebuildService._progress_callback(silo_id, "chunks", started_iso),
                 )
 
             store._run_on_collection_loop(collection, _run_all())
@@ -250,15 +293,18 @@ class LightRagRebuildService:
         return f"Vector rebuild failed: {type(exc).__name__}"
 
     @staticmethod
-    def _progress_callback(silo_id: int, stage: str):
+    def _progress_callback(silo_id: int, stage: str, started_at: str):
         def report(done: int, total: int) -> None:
-            LightRagRebuildService._set_rebuild_progress(silo_id, stage, done, total)
+            LightRagRebuildService._set_rebuild_progress(silo_id, stage, done, total, started_at)
         return report
 
     @staticmethod
-    def _set_rebuild_progress(silo_id: int, stage: str, done: int, total: int) -> None:
+    def _set_rebuild_progress(silo_id: int, stage: str, done: int, total: int, started_at: str) -> None:
+        # started_at rides along in every write so an orphaned run can always be dated.
         LightRagRebuildService._update_silo(silo_id, {
-            "rebuild_progress": json.dumps({"stage": stage, "done": done, "total": total}),
+            "rebuild_progress": json.dumps(
+                {"stage": stage, "done": done, "total": total, "started_at": started_at}
+            ),
         })
 
     # ------------------------------------------------------------------

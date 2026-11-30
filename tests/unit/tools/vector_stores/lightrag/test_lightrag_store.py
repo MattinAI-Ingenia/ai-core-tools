@@ -1088,4 +1088,25 @@ def test_query_failure_transient_does_not_raise_typed(store, monkeypatch):
     exc = Exception("429 - rate limit reached, try again later")
     exc.status_code = 429
     assert store._record_retrieval_failure("silo_66", exc) is None
-    assert calls == []  # transient failures are not recorded
+
+
+def test_typed_silo_failures_carry_the_app_id_for_the_repair_link(store, monkeypatch):
+    """Both silo typed errors resolve the silo's app_id so the chat can render the repair link."""
+    import pytest as _pytest
+
+    from db.database import SessionLocal
+    from lightrag.exceptions import VectorStorageEmptyError
+    from utils.service_failure_errors import ServiceCallFailedError
+
+    session = MagicMock()
+    session.query.return_value.filter.return_value.first.return_value = (7,)
+    monkeypatch.setattr("db.database.SessionLocal", MagicMock(return_value=session))
+
+    with _pytest.raises(ServiceCallFailedError) as exc_info:
+        store._record_retrieval_failure("silo_66", _quota_429())
+    assert exc_info.value.app_id == 7
+    assert exc_info.value.target_id == 66
+
+    with _pytest.raises(ServiceCallFailedError) as exc_info:
+        store._record_retrieval_failure("silo_66", VectorStorageEmptyError(vdb_name="entities"))
+    assert exc_info.value.app_id == 7

@@ -1813,6 +1813,22 @@ def _set_silo_error(silo_id: int, message: str) -> None:
         db.close()
 
 
+def _silo_app_id(silo_id: int):
+    """The silo's app id, for repair links in typed errors (None when it cannot be read)."""
+    from db.database import SessionLocal  # noqa: WPS433
+    from models.silo import Silo  # noqa: WPS433
+
+    db = SessionLocal()
+    try:
+        row = db.query(Silo.app_id).filter(Silo.silo_id == silo_id).first()
+        return row[0] if row else None
+    except Exception as exc:
+        logger.warning("Could not read Silo %s app_id: %s", silo_id, exc)
+        return None
+    finally:
+        db.close()
+
+
 def _clear_silo_error_if_set(silo_id: int) -> None:
     """Clear a silo-level failure after a successful query (write only when set)."""
     from db.database import SessionLocal  # noqa: WPS433
@@ -2329,11 +2345,12 @@ class LightRAGStore(VectorStoreInterface):
         silo_id = _silo_id_from_collection(collection_name)
         if not silo_id:
             return
+        app_id = _silo_app_id(silo_id)
         if _is_vector_storage_empty(exc):
             _set_silo_error(silo_id, f"LightRAG index inconsistent: {exc}")
             from utils.service_failure_errors import silo_index_inconsistent  # noqa: WPS433
 
-            raise silo_index_inconsistent(silo_id, str(exc))
+            raise silo_index_inconsistent(silo_id, str(exc), app_id=app_id)
         from models.ai_service import AIService  # noqa: WPS433
         from models.embedding_service import EmbeddingService  # noqa: WPS433
         from services.service_health_service import ServiceHealthService  # noqa: WPS433
@@ -2350,6 +2367,7 @@ class LightRAGStore(VectorStoreInterface):
 
             raise silo_service_failure(
                 silo_id, err, service_name=getattr(self.extract_service, "description", None),
+                app_id=app_id,
             )
 
     def _record_retrieval_success(self, collection_name: str) -> None:

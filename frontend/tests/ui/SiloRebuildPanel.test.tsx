@@ -94,3 +94,34 @@ describe('Silo vector rebuild panel', () => {
     expect(await screen.findByText(tr('siloRebuild.done'))).toBeInTheDocument();
   });
 });
+
+
+describe('Silo vector rebuild panel: retry after a failed rebuild', () => {
+  it('a second run clears the previous failure while running and shows the success note', async () => {
+    apiMock.getApp.mockResolvedValue({ app_id: 7, name: 'Demo', user_role: 'owner' } as never);
+    apiMock.getLightragRebuildEstimate.mockResolvedValue(ESTIMATE as never);
+    apiMock.startLightragRebuild.mockResolvedValue({ already_running: false } as never);
+    apiMock.getLightragRebuildStatus
+      .mockResolvedValueOnce({ running: false, progress: null, error: null } as never)   // initial
+      .mockResolvedValueOnce({ running: false, progress: null, error: 'Vector rebuild failed: boom' } as never) // settle 1
+      .mockResolvedValueOnce({ running: true, progress: { stage: 'entities', done: 1, total: 12 }, error: null } as never) // start 2
+      .mockResolvedValue({ running: false, progress: null, error: null } as never);      // settle 2
+
+    renderWithProviders(<SiloRebuildPanel appId={7} siloId={66} onComplete={vi.fn()} />);
+    await screen.findByText(tr('siloRebuild.title'));
+
+    // First run: fails, the error is shown.
+    await userEvent.click(screen.getByRole('button', { name: tr('siloRebuild.startButton') }));
+    await userEvent.click(await screen.findByRole('button', { name: tr('confirm') }));
+    expect(await screen.findByText('Vector rebuild failed: boom')).toBeInTheDocument();
+
+    // Second run: the old error disappears while it runs.
+    await userEvent.click(screen.getByRole('button', { name: tr('siloRebuild.startButton') }));
+    await userEvent.click(await screen.findByRole('button', { name: tr('confirm') }));
+    await screen.findByText(tr('siloRebuild.running'));
+    expect(screen.queryByText('Vector rebuild failed: boom')).not.toBeInTheDocument();
+
+    // The second run succeeds.
+    await waitFor(() => expect(screen.getByText(tr('siloRebuild.done'))).toBeInTheDocument(), { timeout: 4000 });
+  });
+});

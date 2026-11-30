@@ -32,8 +32,8 @@ _QUOTA_MARKERS = (
     "insufficient_quota",
     "credits remaining",
     "out of credits",
-    "billing",
-    "plan",
+    "billing details",
+    "check your plan",
 )
 
 

@@ -463,7 +463,8 @@ export interface LightragRebuildStatus {
 }
 
 /** A single vector-search hit. Mirrors ResultCard's SearchResult shape. */
-export interface SearchResult {  page_content: string;
+export interface SearchResult {
+  page_content: string;
   metadata: Record<string, unknown>;
   score?: number;
   id?: string;

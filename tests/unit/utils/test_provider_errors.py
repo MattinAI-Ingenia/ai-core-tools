@@ -29,6 +29,14 @@ def test_quota_429_is_structural():
     assert err.is_transient is False
 
 
+def test_generic_429_mentioning_the_plan_is_not_quota():
+    """A 429 whose text merely mentions the provider's plan is not quota exhaustion."""
+    exc = _StatusError("429 - your current plan allows 100 requests per minute", 429)
+    err = classify_provider_error(exc, "test-service")
+    assert err.kind == ProviderErrorKind.RATE_LIMIT
+    assert err.is_transient is True
+
+
 def test_rate_limit_429_is_transient():
     """A plain 429 rate limit is transient: retry later fixes it."""
     exc = _StatusError("429 - rate limit reached, try again later", 429)

@@ -201,7 +201,7 @@ class TestRunRebuild:
         progress = []
         monkeypatch.setattr(
             LightRagRebuildService, "_set_rebuild_progress",
-            staticmethod(lambda silo_id, stage, done, total: progress.append((stage, done, total))),
+            staticmethod(lambda silo_id, stage, done, total, started_at: progress.append((stage, done, total))),
         )
         monkeypatch.setattr(module.ServiceHealthService, "record_success", staticmethod(lambda *a: None))
 
@@ -251,3 +251,91 @@ def test_rebuild_status_reports_the_failure(monkeypatch):
     status = LightRagRebuildService.rebuild_status(session, silo)
     assert status["running"] is False
     assert status["error"] == "Vector rebuild failed: boom"
+
+
+class TestStaleRunningRecovery:
+    def _running_silo(self, progress: str):
+        session = _patch_db_session(MagicMock())  # placeholder; replaced below
+        return session
+
+    def test_orphaned_run_older_than_the_cutoff_is_released(self, monkeypatch):
+        session = _patch_db_session(monkeypatch)
+        silo = _fake_silo()
+        silo.rebuild_state = "running"
+        old = (module.datetime.now() - module._REBUILD_STALE_AFTER - module.timedelta(hours=1)).isoformat()
+        silo.rebuild_progress = module.json.dumps({"started_at": old})
+        session.query.return_value.filter.return_value.first.return_value = silo
+        session.query.return_value.filter.return_value.update.side_effect = [1, 1]  # clear, then claim
+
+        thread = MagicMock()
+        monkeypatch.setattr(module.threading, "Thread", MagicMock(return_value=thread))
+        with patch("services.lightrag_rebuild_service.ensure_lightrag_services_reachable"):
+            result = LightRagRebuildService.start_rebuild(session, 66)
+
+        assert result == {"already_running": False}
+        assert thread.start.called
+
+    def test_recent_run_stays_blocked(self, monkeypatch):
+        session = _patch_db_session(monkeypatch)
+        silo = _fake_silo()
+        silo.rebuild_state = "running"
+        recent = (module.datetime.now() - module.timedelta(minutes=5)).isoformat()
+        silo.rebuild_progress = module.json.dumps({"started_at": recent})
+        session.query.return_value.filter.return_value.first.return_value = silo
+        session.query.return_value.filter.return_value.update.return_value = 0  # claim matches nothing
+
+        with pytest.raises(ConflictError) as exc_info:
+            LightRagRebuildService.start_rebuild(session, 66)
+        assert exc_info.value.error_code == "SILO_REBUILD_RUNNING"
+
+    def test_run_without_a_readable_start_stays_blocked(self, monkeypatch):
+        """Legacy rows (or unreadable payloads) keep blocking: never steal a live run."""
+        session = _patch_db_session(monkeypatch)
+        silo = _fake_silo()
+        silo.rebuild_state = "running"
+        silo.rebuild_progress = "not json"
+        session.query.return_value.filter.return_value.first.return_value = silo
+        session.query.return_value.filter.return_value.update.return_value = 0
+
+        with pytest.raises(ConflictError):
+            LightRagRebuildService.start_rebuild(session, 66)
+
+    def test_thread_start_failure_releases_the_claim(self, monkeypatch):
+        session = _patch_db_session(monkeypatch)
+        silo = _fake_silo()
+        session.query.return_value.filter.return_value.first.return_value = silo
+        session.query.return_value.filter.return_value.update.return_value = 1
+
+        monkeypatch.setattr(
+            module.threading, "Thread",
+            MagicMock(side_effect=RuntimeError("can not start new thread")),
+        )
+        with patch("services.lightrag_rebuild_service.ensure_lightrag_services_reachable"):
+            with pytest.raises(RuntimeError, match="can not start new thread"):
+                LightRagRebuildService.start_rebuild(session, 66)
+
+        update_values = session.query.return_value.filter.return_value.update.call_args_list[-1].args[0]
+        assert update_values["rebuild_state"] is None
+
+    def test_claim_writes_the_start_timestamp(self, monkeypatch):
+        session = _patch_db_session(monkeypatch)
+        silo = _fake_silo()
+        session.query.return_value.filter.return_value.first.return_value = silo
+        session.query.return_value.filter.return_value.update.return_value = 1
+
+        thread = MagicMock()
+        monkeypatch.setattr(module.threading, "Thread", MagicMock(return_value=thread))
+        with patch("services.lightrag_rebuild_service.ensure_lightrag_services_reachable"):
+            LightRagRebuildService.start_rebuild(session, 66)
+
+        claim_values = session.query.return_value.filter.return_value.update.call_args_list[0].args[0]
+        assert module._rebuild_started_at(claim_values["rebuild_progress"]) is not None
+
+    def test_rebuild_status_hides_the_bare_claim_marker(self):
+        session = _patch_db_session(MagicMock())
+        silo = _fake_silo()
+        silo.rebuild_state = "running"
+        silo.rebuild_progress = module._rebuild_progress_claim()
+        status = LightRagRebuildService.rebuild_status(session, silo)
+        assert status["running"] is True
+        assert status["progress"] is None

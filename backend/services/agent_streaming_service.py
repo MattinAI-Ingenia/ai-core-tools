@@ -1022,7 +1022,7 @@ class AgentStreamingService:
                     ctx.fresh_agent if ctx is not None else None, exc
                 )
             except ServiceCallFailedError as typed:
-                metrics_status, metrics_error_code, metrics_error_message = "ERROR", typed.code, typed.message
+                metrics_status, metrics_error_code, metrics_error_message = "ERROR", typed.error_code, typed.message
                 terminal_event_yielded = True
                 yield AgentStreamEvent(
                     "error", typed.to_dict(),

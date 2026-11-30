@@ -47,9 +47,10 @@ def test_silo_service_failure_factory():
 
 
 def test_silo_index_inconsistent_factory():
-    err = silo_index_inconsistent(66, "vectors missing")
+    err = silo_index_inconsistent(66, "vectors missing", app_id=7)
     assert err.error_code == "SILO_INDEX_INCONSISTENT"
     assert err.target_id == 66
+    assert err.app_id == 7
     assert "66" in err.message
 
 
