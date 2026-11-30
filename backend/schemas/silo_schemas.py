@@ -2,7 +2,7 @@ from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from typing import Optional, List, Dict, Any, Literal
 from datetime import datetime
 from schemas.embedding_service_schemas import EmbeddingServiceOptionSchema
-from schemas.service_lifecycle_schemas import ServiceLifecycleWarningSchema
+from schemas.service_lifecycle_schemas import ServiceHealthSchema, ServiceLifecycleWarningSchema
 
 
 class SiloListItemSchema(BaseModel):
@@ -17,6 +17,7 @@ class SiloListItemSchema(BaseModel):
     lightrag_vector_db_type: Optional[str] = None
     is_frozen: bool = False
     lifecycle_warnings: List[ServiceLifecycleWarningSchema] = []
+    health: ServiceHealthSchema = ServiceHealthSchema()
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -58,6 +59,7 @@ class SiloDetailSchema(BaseModel):
     video_ai_service_id: Optional[int] = None
     # Form data
     output_parsers: List[Dict[str, Any]]
+    health: ServiceHealthSchema = ServiceHealthSchema()
     embedding_services: List[EmbeddingServiceOptionSchema]
     vector_db_options: List[Dict[str, Any]] = []
     # AI services (app + system): [{service_id, name, provider, supports_video}] —

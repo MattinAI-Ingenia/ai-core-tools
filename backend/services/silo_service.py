@@ -11,6 +11,7 @@ from models.media import Media
 from models.silo import Silo
 from models.resource import Resource, RESOURCE_STATUS_ERROR, RESOURCE_STATUS_INDEXED
 from models.embedding_service import EmbeddingService
+from models.ai_service import AIService
 from models.output_parser import OutputParser
 from db.database import SessionLocal
 from db.database import db as db_obj
@@ -3335,11 +3336,28 @@ class SiloService:
         # Dependency warnings: one lookup context for the whole list, never per silo.
         lifecycle_ctx = ServiceLifecycleService.build_context(db, app_id)
 
+        # Health: one query per service role for the whole list, never per silo.
+        embedding_ids = {s.embedding_service_id for s in silos if s.embedding_service_id}
+        ai_ids = {
+            sid
+            for s in silos
+            for sid in (s.extract_service_id, s.keywords_service_id)
+            if sid
+        }
+        embedding_map = {
+            s.service_id: s
+            for s in db.query(EmbeddingService).filter(EmbeddingService.service_id.in_(embedding_ids))
+        } if embedding_ids else {}
+        ai_map = {
+            s.service_id: s
+            for s in db.query(AIService).filter(AIService.service_id.in_(ai_ids))
+        } if ai_ids else {}
+
         result = []
         for silo in silos:
             # Get document count
             docs_count = SiloService.count_docs_in_silo(silo.silo_id, db)
-            
+
             result.append(SiloListItemSchema(
                 silo_id=silo.silo_id,
                 name=silo.name,
@@ -3349,6 +3367,13 @@ class SiloService:
                 docs_count=docs_count,
                 vector_db_type=silo.vector_db_type,
                 lifecycle_warnings=ServiceLifecycleService.warnings_for_silo(silo.silo_id, lifecycle_ctx),
+                health=ServiceHealthService.build_health(
+                    ("embedding_service", embedding_map.get(silo.embedding_service_id)),
+                    ("extract_service", ai_map.get(silo.extract_service_id)),
+                    ("keywords_service", ai_map.get(silo.keywords_service_id)),
+                    silo_error=silo.last_error,
+                    silo_error_at=silo.last_error_at,
+                ),
             ))
         
         return result
@@ -3494,6 +3519,13 @@ class SiloService:
                 # Metadata definition fields for playground
                 metadata_fields=metadata_fields,
                 lifecycle_warnings=ServiceLifecycleService.warnings_for_silo(silo.silo_id, lifecycle_ctx),
+                health=ServiceHealthService.build_health(
+                    ("embedding_service", silo.embedding_service),
+                    ("extract_service", getattr(silo, "extract_service", None)),
+                    ("keywords_service", getattr(silo, "keywords_service", None)),
+                    silo_error=silo.last_error,
+                    silo_error_at=silo.last_error_at,
+                ),
             )
         except Exception as e:
             logger.error(f"Error creating SiloDetailSchema: {str(e)}")

@@ -1473,3 +1473,44 @@ class TestPromptTemplateDefault:
 
         assert AgentService().update_agent_prompt(MagicMock(), 5, 'template', '') is True
         assert agent.prompt_template == '{question}'
+
+
+class TestGetAgentsListServiceHealth:
+    """Agent responses expose the health of the agent's own AI service."""
+
+    def _agents_with_service(self, mocker, ai_services_dict):
+        db = MagicMock()
+        service = AgentService()
+        agent = make_agent(service_id=1)
+        mocker.patch('services.agent_service.AgentRepository.get_by_app_id', return_value=[agent])
+        mocker.patch(
+            'services.agent_service.AgentRepository.get_ai_services_dict_by_app_id',
+            return_value=ai_services_dict,
+        )
+        return service.get_agents_list(db, app_id=1)
+
+    def test_warning_when_the_service_has_a_recorded_error(self, mocker):
+        result = self._agents_with_service(mocker, {1: {
+            "name": "glm", "model_name": "glm-5-3-flash", "provider": "OpenAI",
+            "last_error": "out of credits", "last_error_at": datetime(2026, 11, 30, 10, 0),
+        }})
+        assert result[0].service_health.model_dump() == {
+            "status": "warning", "source": "ai_service",
+            "message": "out of credits", "since": datetime(2026, 11, 30, 10, 0),
+        }
+
+    def test_ok_when_the_service_is_healthy(self, mocker):
+        result = self._agents_with_service(mocker, {1: {
+            "name": "glm", "model_name": "glm-5-3-flash", "provider": "OpenAI",
+            "last_error": None, "last_error_at": None,
+        }})
+        assert result[0].service_health.model_dump() == {"status": "ok", "source": None, "message": None, "since": None}
+
+    def test_ok_when_the_agent_has_no_service(self, mocker):
+        db = MagicMock()
+        service = AgentService()
+        agent = make_agent(service_id=None)
+        mocker.patch('services.agent_service.AgentRepository.get_by_app_id', return_value=[agent])
+        mocker.patch('services.agent_service.AgentRepository.get_ai_services_dict_by_app_id', return_value={})
+        result = service.get_agents_list(db, app_id=1)
+        assert result[0].service_health.model_dump() == {"status": "ok", "source": None, "message": None, "since": None}

@@ -8,6 +8,19 @@ from pydantic import BaseModel, Field, field_validator
 from utils.service_lifecycle import MAX_DEPRECATION_NOTICE_LENGTH, normalize_deprecation_notice, to_utc
 
 
+class ServiceHealthSchema(BaseModel):
+    """Last recorded failure of a resource's dependencies (service-failure warnings).
+
+    ``status`` is "ok" until something fails; a warning names the failing
+    ``source`` ("ai_service", "embedding_service", "extract_service",
+    "keywords_service" or "silo") so the UI can point at the repair.
+    """
+    status: Literal["ok", "warning"] = "ok"
+    source: Optional[str] = None
+    message: Optional[str] = None
+    since: Optional[datetime] = None
+
+
 class ServiceLifecycleFieldsMixin(BaseModel):
     """Editable end-of-service fields (create/update payloads and export files).
 

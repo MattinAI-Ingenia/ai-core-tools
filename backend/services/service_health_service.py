@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any, Optional, Type, Union
+from typing import Any, Dict, Optional, Type, Union
 
 from db.database import SessionLocal
 from models.ai_service import AIService
@@ -62,6 +62,27 @@ class ServiceHealthService:
             logger.warning("Could not clear failure on %s %s: %s", model.__name__, service_id, exc)
         finally:
             session.close()
+
+    @staticmethod
+    def build_health(*pairs, silo_error: Optional[str] = None, silo_error_at: Optional[Any] = None) -> Dict[str, Any]:
+        """Compute the health payload for a resource's dependencies.
+
+        ``pairs`` are ``(source, service)`` where the service may be an ORM object or a plain
+        dict (the agent list serializer reuses the repository's service dict). ``silo_error``
+        wins over service errors: an inconsistent index needs a rebuild, not a config change.
+        """
+        if isinstance(silo_error, str) and silo_error:
+            return {"status": "warning", "source": "silo", "message": silo_error, "since": silo_error_at}
+        for source, service in pairs:
+            if service is None:
+                continue
+            if isinstance(service, dict):
+                message, since = service.get("last_error"), service.get("last_error_at")
+            else:
+                message, since = service.last_error, getattr(service, "last_error_at", None)
+            if isinstance(message, str) and message:
+                return {"status": "warning", "source": source, "message": message, "since": since}
+        return {"status": "ok", "source": None, "message": None, "since": None}
 
     @staticmethod
     def record_agent_success(agent: Optional[Any]) -> None:

@@ -15,6 +15,7 @@ from models.middleware import AgentMiddleware, MiddlewareType
 from repositories.app_repository import AppRepository
 from services.a2a_server.lifecycle_service import schedule_owner_purge
 from services.service_lifecycle_service import ServiceLifecycleService
+from services.service_health_service import ServiceHealthService
 from utils import a2a_config
 from repositories.system_one_service_repository import SystemOneServiceRepository
 from schemas.system_one_schemas import DEFAULT_MAX_STATE_CHARS, MAX_STATE_CHARS_ERROR, MIN_MAX_STATE_CHARS, QuestionList, questions_error_message
@@ -296,6 +297,7 @@ class AgentService:
                 lifecycle_warnings=ServiceLifecycleService.warnings_for_agent(
                     lifecycle_ctx.agent_refs.get(agent.agent_id), lifecycle_ctx
                 ),
+                service_health=ServiceHealthService.build_health(("ai_service", ai_service_info)),
             ))
 
         return result
@@ -381,6 +383,9 @@ class AgentService:
 
         return AgentDetailSchema(
             agent_id=agent.agent_id,
+            service_health=ServiceHealthService.build_health(
+                ("ai_service", getattr(agent, "ai_service", None)),
+            ),
             name=agent.name or "",
             description=getattr(agent, 'description', '') or "",
             system_prompt=getattr(agent, 'system_prompt', '') or "",

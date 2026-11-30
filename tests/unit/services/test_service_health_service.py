@@ -1,3 +1,4 @@
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -70,3 +71,43 @@ class TestRecordSuccess:
 
         session.rollback.assert_called_once()
         session.close.assert_called_once()
+
+
+class TestBuildHealth:
+    """The health payload exposed on silo/agent responses (service-failure warnings)."""
+
+    def test_warning_from_first_failing_service(self):
+        failing = SimpleNamespace(last_error="key rejected", last_error_at=datetime(2026, 11, 30, 10, 0))
+        healthy = SimpleNamespace(last_error=None, last_error_at=None)
+
+        health = ServiceHealthService.build_health(
+            ("embedding_service", healthy), ("extract_service", failing),
+        )
+
+        assert health == {
+            "status": "warning", "source": "extract_service",
+            "message": "key rejected", "since": failing.last_error_at,
+        }
+
+    def test_silo_error_wins_over_services(self):
+        service = SimpleNamespace(last_error="key rejected", last_error_at=datetime(2026, 11, 30))
+
+        health = ServiceHealthService.build_health(
+            ("embedding_service", service),
+            silo_error="index inconsistent", silo_error_at=datetime(2026, 11, 29),
+        )
+
+        assert health["source"] == "silo" and "index inconsistent" in health["message"]
+        assert health["since"] == datetime(2026, 11, 29)
+
+    def test_ok_when_all_healthy_or_missing(self):
+        assert ServiceHealthService.build_health(
+            ("embedding_service", None), ("extract_service", SimpleNamespace(last_error=None, last_error_at=None)),
+        ) == {"status": "ok", "source": None, "message": None, "since": None}
+
+    def test_dict_shaped_service_is_accepted(self):
+        # The agent list serializer passes the repository's service dict, not an ORM object.
+        health = ServiceHealthService.build_health(
+            ("ai_service", {"last_error": "quota exhausted", "last_error_at": datetime(2026, 11, 30)}),
+        )
+        assert health["status"] == "warning" and health["message"] == "quota exhausted"
