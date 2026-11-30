@@ -121,15 +121,16 @@ kwargs del patch):
   el `environment:` del servicio `backend` de `docker/docker-compose.yaml`
   (solo en `.env` no basta).
 - **Primer arranque tras el upgrade**: 1.5.8 crea una identidad de
-  configuración en Postgres (`LIGHTRAG_CONFIG`) en el primer bind. Nuestros
-  procesos usan `working_dir` temporales distintos, así que con
-  `UVICORN_WORKERS=2` (default) dos procesos del primer arranque podrían crear
-  identidades distintas y uno quedaría con `ConfigurationIdentityError` en
-  cada silo hasta reiniciar. Mitigación: primer arranque con
-  `UVICORN_WORKERS=1` (o reiniciar tras el primer arranque que haya abierto
-  algún silo LightRAG). Creada la identidad, los procesos siguientes la
-  adoptan (con un WARNING inocuo del ancla en cada arranque, porque el
-  `working_dir` es temporal).
+  configuración en Postgres (`LIGHTRAG_CONFIG`) en el primer bind. **Verificado
+  con 2 procesos concurrentes sobre un workspace virgen (nov 2026)**: ambos
+  resuelven la MISMA identidad (uno la crea, el otro la adopta) y abren/finalizan
+  sin error; solo queda ruido de una carrera de DDL en Neo4j
+  (`EquivalentSchemaRuleAlreadyExists` sobre el índice fulltext, inofensiva
+  porque el índice ya existe). No hace falta el baile del primer arranque con
+  `UVICORN_WORKERS=1`: si algún día apareciera un `ConfigurationIdentityError`
+  en el primer arranque, reiniciar el backend lo resuelve (los procesos
+  siguientes adoptan la identidad creada, con un WARNING inocuo del ancla en
+  cada arranque, porque el `working_dir` es temporal).
 - **Editar la `description` de un EmbeddingService usado por silos LightRAG**
   bloquea el silo en 1.5.8 (`EmbeddingBaselineMismatchError`) donde 1.5.6 solo
   devolvía resultados vacíos. No editar la `description` de servicios en uso
