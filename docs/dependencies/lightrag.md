@@ -74,13 +74,16 @@ keyword-only; sin el reenvío, **toda** la extracción fallaba silenciosamente c
 - **Python 3.11+ obligatorio** (ya lo cumplimos); Redis y `PGGraphStorage`
   (Apache AGE) deprecados (no los usamos); chunks < 64 tokens rechazados
   (nuestros tamaños default no lo pisan).
-- **Duplicados de documento** (visto en el e2e real con GLM + bge-m3): reenviar
-  un documento idéntico a un workspace crea una fila nueva `dup-<hash>` en
-  `LIGHTRAG_DOC_STATUS` con status `failed` y error `File name already exists.
-  Original doc_id: ..., Status: ...` en lugar de ignorarlo en silencio (1.5.6
-  no dejaba rastro). El original queda intacto; el fallo es informativo y no
-  afecta a la indexación. Si la UI lista los docs fallidos del silo, estos
-  duplicados aparecerán como `failed`.
+- **Duplicados de documento** (visto en el e2e real): reenviar un documento
+  idéntico a un workspace crea una fila `dup-<hash>` en `LIGHTRAG_DOC_STATUS`
+  con status `failed` y error `File name already exists. Original doc_id: ...,
+  Status: ...`. **No es nuevo de 1.5.8** — el mecanismo es idéntico en 1.5.6
+  (verificado contra ambos wheels; la BD de dev ya tenía 2.627 filas `dup-*`
+  antes del bump) — y nuestra UI no lista esas filas: el progreso del feeder ya
+  las descuenta (las `dup-*` cuyo error dice `Status: processed` o
+  `batch_duplicate` cuentan como indexadas; solo `failed` indica que el
+  original falló; ver el comentario de `_aprocess_enqueued_with_progress` en
+  `lightrag_store.py`). Nada que arreglar.
 - **Limpieza opcional**: `lightrag-gc-llm-cache --apply` (herramienta offline
   nueva) limpia filas de caché LLM huérfanas dejadas por borrados de versiones
   anteriores.
