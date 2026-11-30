@@ -26,6 +26,16 @@ _BEDROCK_RATE_LIMIT_CODES = {"ThrottlingException", "ServiceQuotaExceededExcepti
 # The Gemini API answers an invalid key with 400 (not 401) and this reason.
 _INVALID_KEY_MARKERS = ("API_KEY_INVALID", "API key not valid")
 
+# Rate-limit responses that are actually quota exhaustion: retrying does not fix them.
+_QUOTA_MARKERS = (
+    "credit_balance_exhausted",
+    "insufficient_quota",
+    "credits remaining",
+    "out of credits",
+    "billing",
+    "plan",
+)
+
 
 class ProviderErrorKind(str, Enum):
     AUTH = "auth"              # 401/403: key missing, wrong, revoked or without access
@@ -39,11 +49,29 @@ class ProviderErrorKind(str, Enum):
 class ProviderError:
     kind: ProviderErrorKind
     message: str
+    transient: Optional[bool] = None  # set by classify_provider_error; None = infer from kind/message
 
     @property
     def concerns_service(self) -> bool:
         """True when the fix is on the service configuration (key or quota), not on the input."""
         return self.kind in (ProviderErrorKind.AUTH, ProviderErrorKind.RATE_LIMIT)
+
+    @property
+    def is_transient(self) -> bool:
+        """True when retrying (later, or unchanged) can fix it; False when the fix is on the service.
+
+        Quota exhaustion arrives as 429 but is not transient: credits do not replenish on retry.
+        """
+        if self.transient is not None:
+            return self.transient
+        if self.kind in (ProviderErrorKind.UNAVAILABLE, ProviderErrorKind.RETIRED):
+            return True
+        if self.kind == ProviderErrorKind.AUTH:
+            return False
+        if self.kind == ProviderErrorKind.RATE_LIMIT:
+            lowered = self.message.lower()
+            return not any(marker in lowered for marker in _QUOTA_MARKERS)
+        return True  # OTHER: unknown cause, treat as retryable
 
 
 def _status_of(exc: BaseException) -> Optional[int]:
@@ -136,10 +164,18 @@ def classify_provider_error(exc: BaseException, service_label: str, step: Option
     kind = _kind_of(exc)
     if kind is ProviderErrorKind.AUTH:
         message = f"{service_label} rejected its credentials (API key missing, wrong or revoked)."
+        transient = False
     elif kind is ProviderErrorKind.RATE_LIMIT:
-        message = f"{service_label} hit its rate limit or ran out of quota. Try again later or check the provider account."
+        if any(marker in str(exc).lower() for marker in _QUOTA_MARKERS):
+            message = f"{service_label} has run out of credits or quota. Check the provider account."
+            transient = False
+        else:
+            message = f"{service_label} hit its rate limit. Try again later."
+            transient = True
     elif kind is ProviderErrorKind.UNAVAILABLE:
         message = f"{service_label} is unavailable right now (provider error). Try again later."
+        transient = True
     else:
         message = f"{step or service_label} failed ({type(exc).__name__}). The details are in the server logs."
-    return ProviderError(kind=kind, message=message)
+        transient = True
+    return ProviderError(kind=kind, message=message, transient=transient)
