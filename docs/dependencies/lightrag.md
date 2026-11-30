@@ -78,6 +78,61 @@ keyword-only; sin el reenvío, **toda** la extracción fallaba silenciosamente c
   nueva) limpia filas de caché LLM huérfanas dejadas por borrados de versiones
   anteriores.
 
+**Arreglos de código en nuestro repo para este bump** (además del reenvío de
+kwargs del patch):
+
+- **Conexiones si falla la inicialización** (`lightrag_store.py`,
+  `_get_rag_instance`): las comprobaciones nuevas de 1.5.8 lanzan DESPUÉS de
+  abrir las conexiones (driver de Neo4j, cliente de Qdrant, referencia al pool
+  de Postgres). Si `initialize_storages()` falla, se llama
+  `rag.finalize_storages()` en el mismo loop de colección y se relanza; el
+  intento fallido no queda en caché.
+- **Reintento de `wipe_workspace`** (`lightrag_store.py`): si un wipe anterior
+  falló tras el paso de vectores (grafo intacto, vectores fuera), la
+  comprobación de cobertura de 1.5.8 (`VectorStorageEmptyError`) impediría
+  reabrir el silo y el reintento nunca podría ejecutarse. La ruta de wipe
+  construye con `rebuilding_vector_storage=True` (solo salta esa comprobación;
+  en un wipe exitoso los vectores están vacíos, así que el estado es idéntico).
+
+**Precauciones de despliegue** (por entorno, antes de/poco después del bump):
+
+- **Silos PGVECTOR con >2000 dimensiones** (bloqueante condicional): 1.5.8
+  valida la dimensión contra el índice al preparar la tabla vectorial y lanza
+  `ValueError` (1.5.6 ignoraba el fallo del `CREATE INDEX` y seguía sin índice
+  ANN). Comprobar antes de desplegar:
+  ```sql
+  SELECT table_name FROM information_schema.tables
+  WHERE lower(table_name) ~ '^lightrag_vdb_.*_[0-9]+d$'
+    AND substring(lower(table_name) from '_([0-9]+)d$')::int > 2000;
+  ```
+  Si devuelve filas: declarar `POSTGRES_VECTOR_INDEX_TYPE=HNSW_HALFVEC`
+  (hasta 4000 dim; convierte los vectores existentes a float16, **sin vuelta
+  atrás** — copia de seguridad antes) o `VCHORDRQ` (extensión VectorChord) en
+  el `environment:` del servicio `backend` de `docker/docker-compose.yaml`
+  (solo en `.env` no basta).
+- **Primer arranque tras el upgrade**: 1.5.8 crea una identidad de
+  configuración en Postgres (`LIGHTRAG_CONFIG`) en el primer bind. Nuestros
+  procesos usan `working_dir` temporales distintos, así que con
+  `UVICORN_WORKERS=2` (default) dos procesos del primer arranque podrían crear
+  identidades distintas y uno quedaría con `ConfigurationIdentityError` en
+  cada silo hasta reiniciar. Mitigación: primer arranque con
+  `UVICORN_WORKERS=1` (o reiniciar tras el primer arranque que haya abierto
+  algún silo LightRAG). Creada la identidad, los procesos siguientes la
+  adoptan (con un WARNING inocuo del ancla en cada arranque, porque el
+  `working_dir` es temporal).
+- **Editar la `description` de un EmbeddingService usado por silos LightRAG**
+  bloquea el silo en 1.5.8 (`EmbeddingBaselineMismatchError`) donde 1.5.6 solo
+  devolvía resultados vacíos. No editar la `description` de servicios en uso
+  (la identidad de modelo que pasamos a LightRAG es la `description`, ver
+  `build_embedding_func` en `backend/tools/vector_stores/lightrag/adapters.py`).
+- **Rollback a 1.5.6**: 1.5.8 añade el estado de documento `deleting`
+  (`DocStatus.DELETING`). Si un borrado quedó a medias, 1.5.6 lanza `ValueError`
+  al leer esas filas. Antes de volver a 1.5.6, comprobar que no hay filas con
+  `status = 'deleting'` en `LIGHTRAG_DOC_STATUS` (reintentar/resolver con
+  1.5.8). Las tablas nuevas (`LIGHTRAG_CONFIG`,
+  `LIGHTRAG_VDB_MIGRATION_STATE` si se creó) quedan en la base de datos pero
+  1.5.6 no las lee.
+
 > Las secciones siguientes documentan internos verificados sobre **1.5.6**; en
 > el bump a 1.5.8 se re-verificaron los puntos marcados arriba y los que los
 > tests de integración ejercitan (storages PG, borrado, wipe, grafo). El resto

@@ -219,7 +219,8 @@ class TestDocIdPrefixing:
         assert "res7-res7-p3-chunk-000" not in result
 
     def test_enforce_chunk_token_limit_before_embedding(self):
-        # Confirmed importable on lightrag-hku 1.5.6 -- a plain import, so a
+        # Confirmed importable on lightrag-hku 1.5.6 and 1.5.8 -- a plain
+        # import, so a
         # future bump that removes/renames it fails this test loudly instead
         # of skipping it green.
         from lightrag.utils import enforce_chunk_token_limit_before_embedding

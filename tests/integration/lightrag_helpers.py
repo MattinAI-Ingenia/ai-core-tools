@@ -96,7 +96,8 @@ def stub_llm_calls_recorder():
         calls.append(text)
         if '"high_level_keywords"' in text:
             # LightRAG's keyword-extraction call: one prompt with the query at
-            # the end (see extract_keywords_only, lightrag/operate.py, 1.5.6).
+            # the end (see extract_keywords_only, lightrag/operate.py, 1.5.6
+            # and 1.5.8 — the PROMPTS text is unchanged between them).
             query = (
                 prompt.split("User Query:")[-1].split("---Output")[0]
                 if "User Query:" in prompt else prompt
@@ -198,8 +199,9 @@ def delete_lightrag_rows(workspace: str) -> None:
     """Remove this workspace's rows from every LightRAG PostgreSQL table.
 
     Belt-and-braces test cleanup, independent of ``delete_collection``, so a
-    failing test never leaves rows behind. The tables are lowercase (``lightrag_*``, verified against lightrag-hku
-    1.5.6) and their vector variants carry the embedding-model suffix, hence
+    failing test never leaves rows behind. The tables are lowercase
+    (``lightrag_*``, verified against lightrag-hku 1.5.6 and unchanged in
+    1.5.8) and their vector variants carry the embedding-model suffix, hence
     the case-insensitive prefix match.
     """
     from sqlalchemy import text
