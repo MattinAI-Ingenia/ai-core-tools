@@ -4485,8 +4485,8 @@
     "notFoundMessage": "The requested agent could not be found.",
     "editPrompts": "Edit Prompts",
     "memory": "Memory",
-    "excludeFromMemory": "Exclude from memory",
-    "excludeFromMemoryHelp": "Nothing from this conversation is saved to the agent's memories.",
+    "enableMemory": "Enable memory",
+    "enableMemoryHelp": "What the agent learns in this conversation is saved to its memories. Turned off, it can still recall them.",
     "conversations": "Conversations",
     "chat": {
       "reset": "Reset",

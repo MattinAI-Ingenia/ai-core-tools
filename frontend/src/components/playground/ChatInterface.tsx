@@ -66,8 +66,8 @@ interface ChatInterfaceBaseProps {
   /** Extra controls rendered at the start of the chat toolbar (left of "Reset"). */
   toolbarStart?: React.ReactNode;
   /**
-   * Playground only: show the "exclude from memory" toggle (agent with conversation memory, memories enabled and
-   * at least one linked). Its value travels with every message as `exclude_from_memory`.
+   * Playground only: show the "enable memory" toggle (agent with conversation memory, memories enabled and
+   * at least one linked). Its inverse travels with every message as `exclude_from_memory`.
    */
   showMemoryToggle?: boolean;
   /** When set, the "Reset" button is drawn inside this element (a page-level header slot) instead of the toolbar. */
@@ -1123,10 +1123,10 @@ function ChatInterface({
                 <FormCheckbox
                   id={memoryToggleId}
                   variant="toggle"
-                  label={t('agentPlayground.excludeFromMemory')}
-                  helpText={t('agentPlayground.excludeFromMemoryHelp')}
-                  checked={excludeFromMemory}
-                  onChange={(e) => setExcludeFromMemory(e.target.checked)}
+                  label={t('agentPlayground.enableMemory')}
+                  helpText={t('agentPlayground.enableMemoryHelp')}
+                  checked={!excludeFromMemory}
+                  onChange={(e) => setExcludeFromMemory(!e.target.checked)}
                 />
               </div>
             )}

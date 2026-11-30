@@ -64,7 +64,7 @@ export function hasBlankMemoryDescription(
   return links.some((l) => own.has(l.memory_id) && !l.description.trim() && !own.get(l.memory_id));
 }
 
-/** The playground "exclude from memory" toggle only makes sense when the agent can recall memories. */
+/** The playground "enable memory" toggle only makes sense when the agent can recall memories. */
 export function shouldShowMemoryToggle(agent: {
   has_memory?: boolean;
   memory_enabled?: boolean;

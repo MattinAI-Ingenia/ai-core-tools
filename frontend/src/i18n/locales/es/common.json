@@ -4485,8 +4485,8 @@
     "notFoundMessage": "No se ha encontrado el agente solicitado.",
     "editPrompts": "Editar prompts",
     "memory": "Memoria",
-    "excludeFromMemory": "Excluir de la memoria",
-    "excludeFromMemoryHelp": "Nada de esta conversación se guardará en las memorias del agente.",
+    "enableMemory": "Activar memoria",
+    "enableMemoryHelp": "Lo que el agente aprenda en esta conversación se guarda en sus memorias. Desactivado, puede seguir consultándolas.",
     "conversations": "Conversaciones",
     "chat": {
       "reset": "Reiniciar conversación",
