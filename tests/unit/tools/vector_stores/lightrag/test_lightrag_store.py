@@ -1006,3 +1006,67 @@ def test_has_legacy_documents_false_when_no_row(store):
     conn.execute.return_value.first.return_value = None
 
     assert store.has_legacy_documents("silo_1", 7, "a.pdf") is False
+
+
+# ---------------------------------------------------------------------------
+# Service-health recording on retrieval (spec: passive detection)
+# ---------------------------------------------------------------------------
+
+
+def _quota_429(message="429 - {'error': {'code': 'credit_balance_exhausted'}}"):
+    exc = Exception(message)
+    exc.status_code = 429
+    return exc
+
+
+def _record_failure_patch(monkeypatch):
+    from services.service_health_service import ServiceHealthService
+
+    calls = []
+    monkeypatch.setattr(
+        ServiceHealthService, "record_failure",
+        staticmethod(lambda model, service, error: calls.append((model, service, error))),
+    )
+    return calls
+
+
+def test_query_failure_records_service_failure(store, monkeypatch):
+    """A structural retrieval failure records the failure on the silo's query-time services."""
+    calls = _record_failure_patch(monkeypatch)
+    store._record_retrieval_failure("silo_66", _quota_429())
+    models = sorted({model.__name__ for model, _, _ in calls})
+    assert models == ["AIService", "EmbeddingService"]
+
+
+def test_query_failure_skips_non_provider_errors(store, monkeypatch):
+    """Our own bugs (no provider status) are not blamed on the service."""
+    calls = _record_failure_patch(monkeypatch)
+    store._record_retrieval_failure("silo_66", ValueError("bad input"))
+    assert calls == []
+
+
+def test_query_success_clears_service_failure(store, monkeypatch):
+    """A successful retrieval clears a previously recorded failure."""
+    from services.service_health_service import ServiceHealthService
+
+    clears = []
+    monkeypatch.setattr(
+        ServiceHealthService, "record_success",
+        staticmethod(lambda model, service: clears.append((model, service))),
+    )
+    store._record_retrieval_success("silo_66")
+    models = sorted({model.__name__ for model, _ in clears})
+    assert models == ["AIService", "EmbeddingService"]
+
+
+def test_vector_storage_empty_sets_silo_error(store, monkeypatch):
+    """A LightRAG VectorStorageEmptyError marks the silo itself, not a service."""
+    from db.database import SessionLocal
+    from lightrag.exceptions import VectorStorageEmptyError
+
+    session = MagicMock()
+    monkeypatch.setattr("db.database.SessionLocal", MagicMock(return_value=session))
+    store._record_retrieval_failure("silo_66", VectorStorageEmptyError(vdb_name="entities"))
+    update_kwargs = session.query.return_value.filter.return_value.update.call_args.args[0]
+    assert update_kwargs["last_error"]  # carries the inconsistency summary
+    assert "last_error_at" in update_kwargs
