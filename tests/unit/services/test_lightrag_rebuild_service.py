@@ -238,3 +238,16 @@ class AsyncCounter:
         if cb:
             cb(1, 1)
         return {"label": self.name, "count": 1}
+
+
+def test_rebuild_status_reports_the_failure(monkeypatch):
+    """A finished rebuild reports its failure so the panel shows it instead of a success note."""
+    session = _patch_db_session(monkeypatch)
+    silo = _fake_silo()
+    silo.rebuild_state = None
+    silo.last_error = "Vector rebuild failed: boom"
+    session.query.return_value.filter.return_value.first.return_value = silo
+
+    status = LightRagRebuildService.rebuild_status(session, silo)
+    assert status["running"] is False
+    assert status["error"] == "Vector rebuild failed: boom"

@@ -17,6 +17,7 @@ import { useApiMutation } from '../hooks/useApiMutation';
 import { errorMessage } from '../constants/messages';
 import type { AgentMCPUsage } from '../core/types';
 import type { ServiceLifecycleWarning } from '../types/services';
+import type { ServiceHealth } from '../types/services';
 import ServiceLifecycleAlert from '../components/services/ServiceLifecycleAlert';
 import Title from '../components/ui/Title';
 import LoadingState from '../components/ui/LoadingState';
@@ -50,6 +51,7 @@ interface Agent {
     model: string;
   } | null;
   lifecycle_warnings?: ServiceLifecycleWarning[];
+  service_health?: ServiceHealth;
 }
 
 // Define the App type

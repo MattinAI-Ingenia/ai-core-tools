@@ -1,0 +1,96 @@
+import { screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+
+import SiloRebuildPanel from '../../src/components/silo/SiloRebuildPanel';
+import { apiMock } from './apiMock';
+import { renderWithProviders, tr } from './testUtils';
+
+const ESTIMATE = {
+  entities: 12,
+  relationships: 30,
+  chunks: 400,
+  estimated_tokens: 211_000,
+  estimated_seconds: 45,
+  estimated_cost_usd: 0.0042,
+};
+
+function setup(role: string, status: unknown = { running: false, progress: null, error: null }) {
+  apiMock.getApp.mockResolvedValue({ app_id: 7, name: 'Demo', user_role: role } as never);
+  apiMock.getLightragRebuildEstimate.mockResolvedValue(ESTIMATE as never);
+  apiMock.getLightragRebuildStatus.mockResolvedValue(status as never);
+  apiMock.startLightragRebuild.mockResolvedValue({ already_running: false } as never);
+  const onComplete = vi.fn();
+  const view = renderWithProviders(
+    <SiloRebuildPanel appId={7} siloId={66} onComplete={onComplete} />,
+  );
+  return { onComplete, user: view.user, container: view.container };
+}
+
+describe('Silo vector rebuild panel', () => {
+  it('an administrator sees the estimate and an enabled start button', async () => {
+    setup('administrator');
+    expect(await screen.findByText(tr('siloRebuild.title'))).toBeInTheDocument();
+    expect(await screen.findByText('12')).toBeInTheDocument();
+    expect(screen.getByText('400')).toBeInTheDocument();
+    expect(screen.getByText('211,000')).toBeInTheDocument();
+    expect(screen.getByText('~45 s')).toBeInTheDocument();
+    expect(screen.getByText('$0.0042')).toBeInTheDocument();
+    const button = screen.getByRole('button', { name: tr('siloRebuild.startButton') });
+    expect(button).toBeEnabled();
+  });
+
+  it('a viewer or editor sees nothing at all', async () => {
+    const { container } = setup('viewer');
+    await waitFor(() => expect(apiMock.getApp).toHaveBeenCalled());
+    // The panel renders nothing (the location probe of the harness stays).
+    expect(screen.queryByText(tr('siloRebuild.title'))).not.toBeInTheDocument();
+    expect(apiMock.getLightragRebuildEstimate).not.toHaveBeenCalled();
+    expect(apiMock.getLightragRebuildStatus).not.toHaveBeenCalled();
+    void container;
+  });
+
+  it('starting asks for confirmation, then shows the running progress', async () => {
+    apiMock.getApp.mockResolvedValue({ app_id: 7, name: 'Demo', user_role: 'owner' } as never);
+    apiMock.getLightragRebuildEstimate.mockResolvedValue(ESTIMATE as never);
+    apiMock.startLightragRebuild.mockResolvedValue({ already_running: false } as never);
+    apiMock.getLightragRebuildStatus
+      .mockResolvedValueOnce({ running: false, progress: null, error: null } as never)
+      .mockResolvedValue({ running: true, progress: { stage: 'entities', done: 1, total: 12 }, error: null } as never);
+    renderWithProviders(<SiloRebuildPanel appId={7} siloId={66} onComplete={vi.fn()} />);
+    await screen.findByText(tr('siloRebuild.title'));
+    await userEvent.click(screen.getByRole('button', { name: tr('siloRebuild.startButton') }));
+
+    // The confirm dialog appears before anything is sent.
+    expect(screen.getByText(tr('siloRebuild.confirmTitle'))).toBeInTheDocument();
+    expect(apiMock.startLightragRebuild).not.toHaveBeenCalled();
+
+    await userEvent.click(await screen.findByRole('button', { name: tr('confirm') }));
+    await waitFor(() => expect(apiMock.startLightragRebuild).toHaveBeenCalledWith(7, 66));
+
+    // Once running, the progress shows up (an immediate status read right after the start).
+    await waitFor(() => expect(apiMock.getLightragRebuildStatus).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(tr('siloRebuild.running'))).toBeInTheDocument();
+  });
+
+  it('when the rebuild finishes the panel clears the warning via onComplete', async () => {
+    apiMock.getApp.mockResolvedValue({ app_id: 7, name: 'Demo', user_role: 'owner' } as never);
+    apiMock.getLightragRebuildEstimate.mockResolvedValue(ESTIMATE as never);
+    apiMock.startLightragRebuild.mockResolvedValue({ already_running: false } as never);
+    apiMock.getLightragRebuildStatus
+      .mockResolvedValueOnce({ running: false, progress: null, error: null } as never)
+      .mockResolvedValueOnce({ running: true, progress: { stage: 'entities', done: 1, total: 12 }, error: null } as never)
+      .mockResolvedValue({ running: false, progress: null, error: null } as never);
+    const onComplete = vi.fn();
+    renderWithProviders(
+      <SiloRebuildPanel appId={7} siloId={66} onComplete={onComplete} />,
+    );
+    await screen.findByText(tr('siloRebuild.title'));
+    await userEvent.click(screen.getByRole('button', { name: tr('siloRebuild.startButton') }));
+    await userEvent.click(await screen.findByRole('button', { name: tr('confirm') }));
+
+    // The settling poll ticks every 2 s.
+    await waitFor(() => expect(onComplete).toHaveBeenCalled(), { timeout: 4000 });
+    expect(await screen.findByText(tr('siloRebuild.done'))).toBeInTheDocument();
+  });
+});

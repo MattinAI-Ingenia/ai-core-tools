@@ -30,6 +30,32 @@
     "repairLink": "Review the configuration",
     "badge": "Service failure"
   },
+  "siloRebuild": {
+    "title": "Regenerate vectors",
+    "description": "Rebuilds this silo's vector index from its knowledge graph when the index is inconsistent (for example after a storage failure). It uses the silo's embedding service.",
+    "entities": "Entities",
+    "relationships": "Relationships",
+    "chunks": "Chunks",
+    "tokens": "Estimated tokens",
+    "time": "Estimated time",
+    "cost": "Estimated cost",
+    "costUnknown": "Unavailable for this model",
+    "estimateFailed": "Could not calculate the estimate.",
+    "startButton": "Regenerate now",
+    "confirmTitle": "Regenerate vectors?",
+    "confirmMessage": "The current vectors are dropped and everything is re-embedded from the knowledge graph. This consumes embedding tokens, and queries will fail until it finishes.",
+    "startFailed": "Could not start the regeneration.",
+    "running": "Regenerating vectors…",
+    "progress": "{{stage}}: {{done}} / {{total}}",
+    "stage_entities": "Entities",
+    "stage_relationships": "Relationships",
+    "stage_chunks": "Chunks",
+    "minutes_one": "~{{count}} min",
+    "minutes_other": "~{{count}} min",
+    "seconds_one": "~{{count}} s",
+    "seconds_other": "~{{count}} s",
+    "done": "Vectors regenerated successfully."
+  },
   "readOnlyBanner": {
     "title": "Read-only mode:",
     "description": "Only users with the {{minRole}} role can modify these settings. You have {{userRole}} access."

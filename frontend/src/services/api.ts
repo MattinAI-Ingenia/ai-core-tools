@@ -443,9 +443,27 @@ export interface Silo {
   vector_db_options?: VectorDbOption[];
 }
 
+/** LightRAG vector rebuild estimate (backend/services/lightrag_rebuild_service.py). */
+export interface LightragRebuildEstimate {
+  entities: number;
+  relationships: number;
+  chunks: number;
+  estimated_tokens: number;
+  estimated_seconds: number;
+  /** Null when the model has no pricing entry: the UI shows a "unknown cost" note instead. */
+  estimated_cost_usd: number | null;
+}
+
+/** LightRAG vector rebuild progress (backend/services/lightrag_rebuild_service.py). */
+export interface LightragRebuildStatus {
+  running: boolean;
+  progress: { stage: string; done: number; total: number } | null;
+  /** Present when the rebuild ended with a failure; the index may still be broken. */
+  error?: string | null;
+}
+
 /** A single vector-search hit. Mirrors ResultCard's SearchResult shape. */
-export interface SearchResult {
-  page_content: string;
+export interface SearchResult {  page_content: string;
   metadata: Record<string, unknown>;
   score?: number;
   id?: string;
@@ -2385,6 +2403,21 @@ class ApiService {
 
   async getSilo(appId: number, siloId: number): Promise<Silo> {
     return this.request(`/internal/apps/${appId}/silos/${siloId}`);
+  }
+
+  /** LightRAG vector rebuild (service-failure warnings repair path; ADMINISTRATOR+). */
+  async getLightragRebuildEstimate(appId: number, siloId: number): Promise<LightragRebuildEstimate> {
+    return this.request(`/internal/apps/${appId}/silos/${siloId}/lightrag/rebuild-estimate`);
+  }
+
+  async startLightragRebuild(appId: number, siloId: number): Promise<{ already_running: boolean }> {
+    return this.request(`/internal/apps/${appId}/silos/${siloId}/lightrag/rebuild-vectors`, {
+      method: 'POST',
+    });
+  }
+
+  async getLightragRebuildStatus(appId: number, siloId: number): Promise<LightragRebuildStatus> {
+    return this.request(`/internal/apps/${appId}/silos/${siloId}/lightrag/rebuild-status`);
   }
 
   async getSiloOptions(appId: number): Promise<Pick<Silo, 'vector_db_options' | 'embedding_services' | 'output_parsers'>> {

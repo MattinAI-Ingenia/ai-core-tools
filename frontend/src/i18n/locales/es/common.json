@@ -30,6 +30,32 @@
     "repairLink": "Revisar la configuración",
     "badge": "Fallo de servicio"
   },
+  "siloRebuild": {
+    "title": "Regenerar vectores",
+    "description": "Reconstruye el índice de vectores de este silo a partir de su grafo de conocimiento cuando el índice es inconsistente (por ejemplo tras un fallo de almacenamiento). Usa el servicio de embeddings del silo.",
+    "entities": "Entidades",
+    "relationships": "Relaciones",
+    "chunks": "Chunks",
+    "tokens": "Tokens estimados",
+    "time": "Tiempo estimado",
+    "cost": "Coste estimado",
+    "costUnknown": "No disponible para este modelo",
+    "estimateFailed": "No se pudo calcular la estimación.",
+    "startButton": "Regenerar ahora",
+    "confirmTitle": "¿Regenerar los vectores?",
+    "confirmMessage": "Los vectores actuales se eliminan y todo se vuelve a calcular a partir del grafo de conocimiento. Consume tokens de embeddings y las búsquedas fallarán hasta que termine.",
+    "startFailed": "No se pudo iniciar la regeneración.",
+    "running": "Regenerando vectores…",
+    "progress": "{{stage}}: {{done}} / {{total}}",
+    "stage_entities": "Entidades",
+    "stage_relationships": "Relaciones",
+    "stage_chunks": "Chunks",
+    "minutes_one": "~{{count}} min",
+    "minutes_other": "~{{count}} min",
+    "seconds_one": "~{{count}} s",
+    "seconds_other": "~{{count}} s",
+    "done": "Vectores regenerados correctamente."
+  },
   "readOnlyBanner": {
     "title": "Modo de solo lectura:",
     "description": "Solo los usuarios con el rol de {{minRole}} pueden modificar esta configuración. Tienes acceso de {{userRole}}."

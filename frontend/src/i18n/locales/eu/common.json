@@ -30,6 +30,32 @@
     "repairLink": "Berrikusi konfigurazioa",
     "badge": "Zerbitzu-errorea"
   },
+  "siloRebuild": {
+    "title": "Bektoreak birsortu",
+    "description": "Silo honen bektore-indizea berriro eraikitzen du ezagutzaren grafotik, indizea koherentea ez denean (adibidez biltegiratze-akats baten ondoren). Siloaren embedding zerbitzua erabiltzen du.",
+    "entities": "Entitateak",
+    "relationships": "Erlazioak",
+    "chunks": "Chunks",
+    "tokens": "Estimatutako tokenak",
+    "time": "Estimatutako denbora",
+    "cost": "Estimatutako kostua",
+    "costUnknown": "Eredu honetan ez dago erabilgarri",
+    "estimateFailed": "Ezin izan da estimazioa kalkulatu.",
+    "startButton": "Birsortu orain",
+    "confirmTitle": "Bektoreak birsortu?",
+    "confirmMessage": "Uneko bektoreak ezabatu eta dena berriro kalkulatuko da ezagutzaren grafotik. Embedding tokenak kontsumitzen ditu, eta kontsultek huts egingo dute amaitu arte.",
+    "startFailed": "Ezin izan da birsorrera hasi.",
+    "running": "Bektoreak birsortzen…",
+    "progress": "{{stage}}: {{done}} / {{total}}",
+    "stage_entities": "Entitateak",
+    "stage_relationships": "Erlazioak",
+    "stage_chunks": "Chunks",
+    "minutes_one": "~{{count}} min",
+    "minutes_other": "~{{count}} min",
+    "seconds_one": "~{{count}} s",
+    "seconds_other": "~{{count}} s",
+    "done": "Bektoreak behar bezala birsortu dira."
+  },
   "readOnlyBanner": {
     "title": "Irakurtzeko soilik modua:",
     "description": "{{minRole}} rola duten erabiltzaileek bakarrik alda ditzakete ezarpen hauek. Zuk {{userRole}} sarbidea duzu."

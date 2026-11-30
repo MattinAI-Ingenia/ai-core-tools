@@ -10,6 +10,7 @@ import { LoadingState } from '../components/ui/LoadingState';
 import Alert from '../components/ui/Alert';
 import type { ServiceLifecycleWarning } from '../types/services';
 import ServiceLifecycleAlert from '../components/services/ServiceLifecycleAlert';
+import SiloRebuildPanel from '../components/silo/SiloRebuildPanel';
 
 // Define the Silo type
 interface VectorDbOption {
@@ -160,6 +161,14 @@ function SiloFormPage() {
 
 
       {silo && <ServiceLifecycleAlert warnings={silo.lifecycle_warnings} variant="full" />}
+
+      {isEditing && appId && silo?.vector_db_type === 'LIGHTRAG' && siloId && (
+        <SiloRebuildPanel
+          appId={Number.parseInt(appId, 10)}
+          siloId={Number.parseInt(siloId, 10)}
+          onComplete={() => void loadSilo(Number.parseInt(siloId, 10))}
+        />
+      )}
 
       {/* Silo Form */}
       <SiloForm

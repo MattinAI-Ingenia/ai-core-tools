@@ -167,7 +167,10 @@ class LightRagRebuildService:
                 progress = json.loads(silo.rebuild_progress)
             except (TypeError, ValueError):
                 progress = None
-        return {"running": running, "progress": progress}
+        # A finished rebuild reports the failure it ended with (if any) so the UI can show it
+        # instead of a success message over an index that is still broken.
+        error = silo.last_error if not running else None
+        return {"running": running, "progress": progress, "error": error}
 
     # ------------------------------------------------------------------
     # Worker thread
