@@ -2331,18 +2331,26 @@ class LightRAGStore(VectorStoreInterface):
             return
         if _is_vector_storage_empty(exc):
             _set_silo_error(silo_id, f"LightRAG index inconsistent: {exc}")
-            return
+            from utils.service_failure_errors import silo_index_inconsistent  # noqa: WPS433
+
+            raise silo_index_inconsistent(silo_id, str(exc))
         from models.ai_service import AIService  # noqa: WPS433
         from models.embedding_service import EmbeddingService  # noqa: WPS433
         from services.service_health_service import ServiceHealthService  # noqa: WPS433
         from utils.provider_errors import classify_provider_error  # noqa: WPS433
 
         err = classify_provider_error(exc, "Knowledge index (LightRAG)")
-        if not err.concerns_service:
+        if not err.concerns_service or err.is_transient:
             return
         ServiceHealthService.record_failure(AIService, self.extract_service, err)
         ServiceHealthService.record_failure(AIService, self.keywords_service, err)
         ServiceHealthService.record_failure(EmbeddingService, self.embedding_service, err)
+        if not err.is_transient:
+            from utils.service_failure_errors import silo_service_failure  # noqa: WPS433
+
+            raise silo_service_failure(
+                silo_id, err, service_name=getattr(self.extract_service, "description", None),
+            )
 
     def _record_retrieval_success(self, collection_name: str) -> None:
         """Clear silo/service failures after a successful retrieval (writes only when set)."""

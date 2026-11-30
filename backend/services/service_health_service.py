@@ -62,3 +62,24 @@ class ServiceHealthService:
             logger.warning("Could not clear failure on %s %s: %s", model.__name__, service_id, exc)
         finally:
             session.close()
+
+    @staticmethod
+    def record_agent_success(agent: Optional[Any]) -> None:
+        """Clear a recorded failure on the agent's LLM after a successful turn (cheap when healthy)."""
+        ServiceHealthService.record_success(AIService, getattr(agent, "ai_service", None))
+
+    @staticmethod
+    def record_or_raise_agent_failure(agent: Optional[Any], exc: BaseException) -> None:
+        """On a failed agent turn: record structural provider errors on the agent's service and
+        re-raise them as ServiceCallFailedError. Non-provider exceptions pass through untouched
+        (they are our bugs, not the service's) and transient ones keep today's graceful behavior.
+        """
+        from utils.provider_errors import classify_provider_error
+        from utils.service_failure_errors import agent_service_failure
+
+        err = classify_provider_error(exc, "AI service")
+        if not err.concerns_service or err.is_transient:
+            return
+        ServiceHealthService.record_failure(AIService, getattr(agent, "ai_service", None), err)
+        if not err.is_transient:
+            raise agent_service_failure(agent, err)

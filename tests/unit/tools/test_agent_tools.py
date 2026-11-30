@@ -11,6 +11,7 @@ All external dependencies are mocked — no LLM, MCP server or database is touch
 import json
 import httpx
 import types
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1151,3 +1152,73 @@ async def test_arun_retries_once_only_on_dropped_connection(exc, calls, expect):
         result = await tool._arun("q")
     assert run.await_count == calls
     assert expect in result
+
+
+# === Structural provider failures propagate as typed errors (service-failure warnings) ===
+
+
+def _quota_429_exc():
+    exc = Exception(
+        "Error code: 429 - {'error': {'message': 'You have no credits remaining.', "
+        "'code': 'credit_balance_exhausted'}}"
+    )
+    exc.status_code = 429
+    return exc
+
+
+def _rate_limit_exc():
+    exc = Exception("429 - rate limit reached, try again later")
+    exc.status_code = 429
+    return exc
+
+
+@pytest.mark.asyncio
+async def test_iact_tool_arun_structural_failure_raises_typed_error(monkeypatch):
+    from services.service_health_service import ServiceHealthService
+    from utils.service_failure_errors import ServiceCallFailedError
+
+    recorded = []
+    monkeypatch.setattr(
+        ServiceHealthService, "record_failure",
+        staticmethod(lambda model, service, error: recorded.append((model, service))),
+    )
+    agent = _make_agent("Experto FR")
+    agent.agent_id = 41
+    agent.app_id = 1
+
+    tool = agentTools.IACTTool(agent)
+    tool.react_agent = SimpleNamespace(ainvoke=AsyncMock(side_effect=_quota_429_exc()))
+
+    with pytest.raises(ServiceCallFailedError) as exc_info:
+        await tool._arun("q")
+    assert exc_info.value.error_code == "AGENT_SERVICE_FAILED"
+    assert exc_info.value.target_id == 41
+    assert recorded, "structural failure must be recorded on the agent's service"
+
+
+@pytest.mark.asyncio
+async def test_iact_tool_arun_transient_failure_keeps_graceful_string(monkeypatch):
+    agent = _make_agent("Experto FR")
+
+    tool = agentTools.IACTTool(agent)
+    tool.react_agent = SimpleNamespace(ainvoke=AsyncMock(side_effect=_rate_limit_exc()))
+
+    result = await tool._arun("q")
+    assert "Error executing agent tool" in (result if isinstance(result, str) else result[0])
+
+
+@pytest.mark.asyncio
+async def test_iact_tool_arun_success_clears_service_failure(monkeypatch):
+    from services.service_health_service import ServiceHealthService
+
+    cleared = []
+    monkeypatch.setattr(
+        ServiceHealthService, "record_success",
+        staticmethod(lambda model, service: cleared.append((model, service))),
+    )
+    agent = _make_agent("Experto FR")
+    tool = agentTools.IACTTool(agent)
+    tool.react_agent = SimpleNamespace(ainvoke=AsyncMock(return_value={"messages": []}))
+
+    await tool._arun("q")
+    assert cleared, "success must clear a recorded failure on the agent's service"

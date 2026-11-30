@@ -17,6 +17,7 @@ from tools.knowledge_router import (
 )
 from tools.aiServiceTools import get_llm, get_output_parser
 from utils.service_lifecycle import ServiceRetiredError
+from utils.service_failure_errors import ServiceCallFailedError
 from tools.ai.fileTools import fetch_file_in_base64
 from tools.ai.workspaceTools import create_download_url_tool
 from typing import Any, Optional, Dict, List, Sequence, Tuple, Type, Union
@@ -2161,13 +2162,25 @@ class IACTTool(BaseTool):
             formatted_prompt = self._format_tool_query(query)
             messages = [HumanMessage(content=formatted_prompt)]
             result = self.react_agent.invoke({"messages": messages})
+            from services.service_health_service import ServiceHealthService
+
+            ServiceHealthService.record_agent_success(self.agent)
             return self._extract_result(result)
         except ServiceRetiredError as e:
+            error = e
+            raise
+        except ServiceCallFailedError as e:
             error = e
             raise
         except Exception as e:
             error = e
             logger.error(f"Error executing agent tool {self.name}: {str(e)}")
+            from services.service_health_service import ServiceHealthService
+
+            try:
+                ServiceHealthService.record_or_raise_agent_failure(self.agent, e)
+            except ServiceCallFailedError:
+                raise
             return f"Error executing agent tool: {str(e)}"
         finally:
             self._record_metrics(query, started_at, result, error)
@@ -2438,15 +2451,29 @@ class IACTTool(BaseTool):
                 raise self.deferred_error
             if self.citation_offset is None:
                 text, _ = await self._run_subagent_retrying(query)
+                from services.service_health_service import ServiceHealthService
+
+                ServiceHealthService.record_agent_success(self.agent)
                 return text
             async with self.citation_lock:
                 text, graph = await self._run_subagent_retrying(query)
                 text, graph = self.claim_citations(text, graph)
+            from services.service_health_service import ServiceHealthService
+
+            ServiceHealthService.record_agent_success(self.agent)
             return text, graph_artifact(graph)
         except ServiceRetiredError:
             raise
+        except ServiceCallFailedError:
+            raise
         except Exception as e:
             logger.error(f"Error executing agent tool {self.name} (async): {str(e)}")
+            from services.service_health_service import ServiceHealthService
+
+            try:
+                ServiceHealthService.record_or_raise_agent_failure(self.agent, e)
+            except ServiceCallFailedError:
+                raise
             if self.citation_offset is None:
                 return f"Error executing agent tool: {str(e)}"
             # Router mode: this text is shown to the end user as the answer

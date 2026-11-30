@@ -1032,8 +1032,13 @@ def _record_failure_patch(monkeypatch):
 
 def test_query_failure_records_service_failure(store, monkeypatch):
     """A structural retrieval failure records the failure on the silo's query-time services."""
+    import pytest as _pytest
+
+    from utils.service_failure_errors import ServiceCallFailedError
+
     calls = _record_failure_patch(monkeypatch)
-    store._record_retrieval_failure("silo_66", _quota_429())
+    with _pytest.raises(ServiceCallFailedError):
+        store._record_retrieval_failure("silo_66", _quota_429())
     models = sorted({model.__name__ for model, _, _ in calls})
     assert models == ["AIService", "EmbeddingService"]
 
@@ -1060,13 +1065,27 @@ def test_query_success_clears_service_failure(store, monkeypatch):
 
 
 def test_vector_storage_empty_sets_silo_error(store, monkeypatch):
-    """A LightRAG VectorStorageEmptyError marks the silo itself, not a service."""
+    """A LightRAG VectorStorageEmptyError marks the silo itself and raises the typed error."""
+    import pytest as _pytest
+
     from db.database import SessionLocal
     from lightrag.exceptions import VectorStorageEmptyError
+    from utils.service_failure_errors import ServiceCallFailedError
 
     session = MagicMock()
     monkeypatch.setattr("db.database.SessionLocal", MagicMock(return_value=session))
-    store._record_retrieval_failure("silo_66", VectorStorageEmptyError(vdb_name="entities"))
+    with _pytest.raises(ServiceCallFailedError) as exc_info:
+        store._record_retrieval_failure("silo_66", VectorStorageEmptyError(vdb_name="entities"))
+    assert exc_info.value.error_code == "SILO_INDEX_INCONSISTENT"
     update_kwargs = session.query.return_value.filter.return_value.update.call_args.args[0]
     assert update_kwargs["last_error"]  # carries the inconsistency summary
     assert "last_error_at" in update_kwargs
+
+
+def test_query_failure_transient_does_not_raise_typed(store, monkeypatch):
+    """A transient rate-limit records nothing and raises nothing: graceful path keeps it."""
+    calls = _record_failure_patch(monkeypatch)
+    exc = Exception("429 - rate limit reached, try again later")
+    exc.status_code = 429
+    assert store._record_retrieval_failure("silo_66", exc) is None
+    assert calls == []  # transient failures are not recorded

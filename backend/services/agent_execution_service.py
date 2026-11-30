@@ -3286,6 +3286,11 @@ class AgentExecutionService:
                 status, error_code = "ERROR", type(exc).__name__
                 # A Chat turn stores only the class chain + log correlation id (the text can echo the message).
                 error_message = chat_failure_summary(exc) if turn_config is not None else str(exc)[:2000]
+                # Passive recording: structural provider failures land on the agent's service
+                # and surface as the typed red error; everything else passes through.
+                from services.service_health_service import ServiceHealthService
+
+                ServiceHealthService.record_or_raise_agent_failure(fresh_agent, exc)
                 raise
             finally:
                 finished_at = datetime.utcnow()
@@ -3341,6 +3346,12 @@ class AgentExecutionService:
             # As of langchain-mcp-adapters 0.1.0, MCP client doesn't need manual cleanup
             if mcp_client:
                 logger.info("MCP client will be cleaned up automatically")
+            if status == "SUCCESS":
+                # Passive recording: a completed turn proves the agent's LLM works; clears a
+                # recorded failure (no write in the healthy case).
+                from services.service_health_service import ServiceHealthService
+
+                ServiceHealthService.record_agent_success(fresh_agent)
     
     async def _ainvoke_with_checkpoint_recovery(
         self, agent_chain, message_payload, config, fresh_agent, session_id_for_cache, graph_input=None,
