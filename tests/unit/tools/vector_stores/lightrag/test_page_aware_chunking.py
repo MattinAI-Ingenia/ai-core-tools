@@ -48,8 +48,8 @@ def _char_tokenizer():
 def _fake_rag(chunk_token_size=120, fixed_token_overrides=None):
     """Minimal fake ``rag`` carrying everything ``_achunk_page_aware`` reads.
 
-    ``default_chunker_config`` IS importable on lightrag-hku 1.5.6 (confirmed
-    live), so no hand-built fallback was needed.
+    ``default_chunker_config`` IS importable on lightrag-hku 1.5.6 and 1.5.8
+    (confirmed live), so no hand-built fallback was needed.
     """
     from lightrag.parser.routing import default_chunker_config
 
@@ -222,7 +222,8 @@ class TestRealFixedTokenChunking:
             span = chunk.get("_source_span")
             if span is None:
                 # The real chunker's trailing chunk can omit _source_span
-                # (observed live on lightrag-hku 1.5.6) — _assign_start_pages
+                # (observed live on lightrag-hku 1.5.6; unchanged in 1.5.8) —
+                # _assign_start_pages
                 # carries the previous page forward for it, nothing to
                 # independently verify here.
                 continue
@@ -254,7 +255,8 @@ class TestRealFixedTokenChunking:
 
 # ---------------------------------------------------------------------------
 # .find() fallback (no _source_span) — tested directly against
-# _assign_start_pages, since the real R/P chunkers on lightrag-hku 1.5.6 DO
+# _assign_start_pages, since the real R/P chunkers on lightrag-hku 1.5.6 (and
+# still on 1.5.8) DO
 # emit _source_span (see report) so this path is exercised synthetically.
 # ---------------------------------------------------------------------------
 

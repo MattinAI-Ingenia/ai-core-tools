@@ -425,6 +425,44 @@ def test_wipe_workspace_touches_nothing_when_the_rag_cannot_be_built(store):
         m.assert_called_once_with("silo_1")
 
 
+def test_wipe_workspace_builds_with_rebuilding_vector_storage(store):
+    # R4: a previously failed wipe left vectors dropped but the graph intact;
+    # the wipe must open the silo through 1.5.8's gate bypass.
+    mocks = _patch_steps(store)
+
+    store.wipe_workspace("silo_1")
+
+    store._get_rag_instance.assert_called_once_with("silo_1", rebuilding_vector_storage=True)
+
+
+def test_get_rag_instance_sets_rebuilding_vector_storage_on_the_built_instance(store, monkeypatch):
+    rag = _rag_with_vdbs([])
+    rag.initialize_storages = AsyncMock()
+    rag.finalize_storages = AsyncMock()
+    monkeypatch.setattr(store, "_build_rag", lambda name: rag)
+
+    store._get_rag_instance("silo_1", rebuilding_vector_storage=True)
+    assert rag.rebuilding_vector_storage is True
+    store._rag_instances.pop("silo_1")
+    store._collection_loops["silo_1"].close()
+
+
+def test_failed_initialize_storages_finalizes_and_is_not_cached(store, monkeypatch):
+    # R3: 1.5.8's init-time checks raise after the storages opened; the failed
+    # attempt must finalise them (no leaked connections) and leave no cache.
+    rag = _rag_with_vdbs([])
+    rag.initialize_storages = AsyncMock(side_effect=RuntimeError("VectorStorageEmptyError"))
+    rag.finalize_storages = AsyncMock()
+    monkeypatch.setattr(store, "_build_rag", lambda name: rag)
+
+    with pytest.raises(RuntimeError, match="VectorStorageEmptyError"):
+        store._get_rag_instance("silo_1")
+
+    rag.finalize_storages.assert_awaited_once()
+    assert "silo_1" not in store._rag_instances
+    store._collection_loops["silo_1"].close()
+
+
 def test_cleanup_vector_storage_drop_exception_is_a_failed_vdb(store):
     ok = {"status": "success"}
     rag = _rag_with_vdbs([ok, ok, ok])

@@ -28,7 +28,7 @@ LLM/embedding *quality* is a separate benchmark
 
 Environment requirements (validated before running, otherwise SKIP)
 -------------------------------------------------------------------
-* ``lightrag-hku`` importable (the backend image pins 1.5.6),
+* ``lightrag-hku`` importable (the backend image pins 1.5.8),
 * ``LIGHTRAG_ENABLED=true``, ``NEO4J_URI``/``NEO4J_PASSWORD`` set,
 * the Neo4j server reachable, and
 * the test's workspace (``silo_<id>``) absent from Neo4j — the Neo4j server is
@@ -60,7 +60,7 @@ lightrag = pytest.importorskip(
     reason=(
         "lightrag-hku is not installed in this environment. AC-8 requires real "
         "LightRAG (see docs/dependencies/lightrag.md §1); run this test where it "
-        "is available — e.g. the backend image, which pins lightrag-hku==1.5.6."
+        "is available — e.g. the backend image, which pins lightrag-hku==1.5.8."
     ),
 )
 

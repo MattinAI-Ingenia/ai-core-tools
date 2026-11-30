@@ -98,7 +98,8 @@ services:
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:?NEO4J_PASSWORD must be set in .env}
       # LightRAG indexing concurrency. Read by lightrag as dataclass field
       # defaults at import time, so they must be set here (container env), not
-      # in Python. Defaults below match lightrag 1.5.6's own defaults, so
+      # in Python. Defaults below match lightrag 1.5.8's own defaults
+      # (unchanged since 1.5.6), so
       # leaving them unset changes nothing.
       MAX_PARALLEL_INSERT: ${MAX_PARALLEL_INSERT:-3}      # LightRAG documents at once (one document = one file, not one page)
       MAX_ASYNC_LLM: ${MAX_ASYNC_LLM:-4}                  # concurrent LLM calls per role
@@ -125,7 +126,8 @@ services:
       # constrains decoding. false = prompt-only JSON (LightRAG's own mode).
       LIGHTRAG_EXTRACT_GUIDED_JSON: ${LIGHTRAG_EXTRACT_GUIDED_JSON:-true}
       # LightRAG query budget. Same import-time dataclass-default mechanism as
-      # the concurrency vars above. Defaults match lightrag 1.5.6's own.
+      # the concurrency vars above. Defaults match lightrag 1.5.8's own
+      # (unchanged since 1.5.6).
       CHUNK_TOP_K: ${CHUNK_TOP_K:-20}                     # text chunks reaching the context
       MAX_TOTAL_TOKENS: ${MAX_TOTAL_TOKENS:-30000}        # whole-context ceiling
       # Graph entities/relations per retrieval; per-agent rag_k overrides it.

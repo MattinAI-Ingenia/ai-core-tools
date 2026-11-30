@@ -1,7 +1,7 @@
 """LightRAG implementation of the vector store interface.
 
 This module provides a LightRAG-backed implementation of
-:class:`VectorStoreInterface`, wrapping ``lightrag-hku==1.5.6``'s embedded
+:class:`VectorStoreInterface`, wrapping ``lightrag-hku==1.5.8``'s embedded
 Python API behind the same abstract interface used by PGVectorStore and
 QdrantStore.
 
@@ -9,7 +9,7 @@ All ``lightrag`` imports are **lazy** (inside methods) so this file is
 importable even when ``lightrag-hku`` is not installed.
 
 Note: Requires ``lightrag-hku`` and its storage extras:
-    pip install 'lightrag-hku[offline-storage]==1.5.6'
+    pip install 'lightrag-hku[offline-storage]==1.5.8'
 """
 
 from __future__ import annotations
@@ -146,7 +146,7 @@ def _parse_entity_types(raw: Optional[str]) -> List[str]:
 def _build_entity_types_guidance(entity_types: List[str]) -> str:
     """Render a type list into LightRAG's ``entity_types_guidance`` shape.
 
-    LightRAG 1.5.6 does not accept a bare type list — its extraction
+    LightRAG 1.5.8 does not accept a bare type list — its extraction
     prompt only reads ``addon_params['entity_types_guidance']``, a
     multi-line instruction string (see ``lightrag/prompt.py``'s
     ``default_entity_types_guidance``). This mirrors that shape (header
@@ -308,7 +308,7 @@ def _assign_start_pages(chunks: list, clean: str, starts: List[Tuple[int, int]])
             # Theoretical O(k * n) ceiling if many consecutive chunks lack
             # _source_span (k = chunk count, n = len(clean)). Currently
             # dormant: F always emits spans here, and R/V/P-via-R all emit
-            # spans on lightrag-hku 1.5.6 too — flagged so this isn't
+            # spans on lightrag-hku 1.5.6 and 1.5.8 — flagged so this isn't
             # silently reintroduced as a real hot path on a future bump.
             found = clean.find(chunk.get("content") or "", cursor)
             if found >= 0:
@@ -2261,7 +2261,7 @@ class LightRAGStore(VectorStoreInterface):
         collection's dedicated loop without blocking the caller's own loop."""
         return await self._get_or_create_collection_loop(collection_name).arun(coro)
 
-    def _get_rag_instance(self, collection_name: str):
+    def _get_rag_instance(self, collection_name: str, rebuilding_vector_storage: bool = False):
         """Return a cached ``LightRAG`` instance for *collection_name*.
 
         Thread-safe: checking the cache and, if absent, building the
@@ -2270,6 +2270,11 @@ class LightRAGStore(VectorStoreInterface):
         all happen under that collection's lock — so two threads racing to
         first-touch the same collection can never both build it, matching
         ``_aget_rag_instance``'s guarantee (which now simply delegates here).
+
+        ``rebuilding_vector_storage=True`` builds the instance with 1.5.8's
+        gate bypass so a silo whose vectors are gone while the graph survives
+        (a previously failed wipe) can still be opened. Only the wipe path
+        uses it; a cached instance already initialised ignores the flag.
 
         Used by synchronous callers (indexing, background threads); async
         callers should use ``_aget_rag_instance`` instead.
@@ -2286,13 +2291,34 @@ class LightRAGStore(VectorStoreInterface):
                 return self._rag_instances[collection_name]
 
             rag = self._build_rag(collection_name)
+            if rebuilding_vector_storage:
+                # LightRAG dataclass field, read by the vector-space gate at
+                # initialize_storages() (expect_empty_vector_storage): set
+                # after the build so _build_rag's signature stays unchanged.
+                rag.rebuilding_vector_storage = True
             collection_loop = self._get_or_create_collection_loop(collection_name)
             # initialize_storages() opens the Neo4j driver — run it on this
             # collection's OWN dedicated loop so every later call (query,
             # insert, ...) can keep reusing that same loop instead of a fresh
             # throwaway one.
             with _INIT_STORAGES_LOCK:
-                collection_loop.run(rag.initialize_storages())
+                try:
+                    collection_loop.run(rag.initialize_storages())
+                except Exception:
+                    # 1.5.8's init-time checks (vector-space gate, config
+                    # identity, vector-index dimension) raise AFTER the
+                    # storages opened; finalise here or every retry on a
+                    # rejected silo leaks the Neo4j driver / Qdrant client /
+                    # Postgres pool reference. The instance is NOT cached,
+                    # so the next attempt starts clean.
+                    try:
+                        collection_loop.run(rag.finalize_storages(), timeout=30)
+                    except Exception:
+                        logger.warning(
+                            "Error finalising LightRAG storages of '%s' after "
+                            "a failed initialize", collection_name, exc_info=True,
+                        )
+                    raise
             self._rag_instances[collection_name] = rag
             if self._fingerprint is not None:
                 _SHARED_RUNTIME.fingerprints[collection_name] = self._fingerprint
@@ -2435,7 +2461,7 @@ class LightRAGStore(VectorStoreInterface):
         if self.language:
             rag.addon_params["language"] = self.language
 
-        # entity_types resolution — LightRAG 1.5.6 reads
+        # entity_types resolution — LightRAG 1.5.8 (like 1.5.6) reads
         # addon_params['entity_types_guidance'] (a guidance string), not a
         # bare type list. LightRAG does not localize its own default
         # guidance, so a Spanish silo left blank gets this project's Spanish
@@ -2843,7 +2869,11 @@ class LightRAGStore(VectorStoreInterface):
         not raise at build time); raises RuntimeError naming the failed steps if any
         step failed (the others still ran).
         """
-        self._get_rag_instance(collection_name)  # fail before any step if it cannot be built
+        # rebuilding_vector_storage=True: if a previous wipe failed after the
+        # vector step, the silo has a graph but no vectors and 1.5.8's
+        # initialize-time coverage check would refuse to open it — the wipe
+        # could then never be retried.
+        self._get_rag_instance(collection_name, rebuilding_vector_storage=True)
         failed = self._wipe_steps(collection_name)
         if failed:
             raise RuntimeError(
