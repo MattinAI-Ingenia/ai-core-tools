@@ -1,0 +1,291 @@
+"""LightRAG vector rebuild: estimate, start and track (service-failure warnings).
+
+A LightRAG silo whose vectors are gone while its graph survives (``VectorStorageEmptyError``)
+is repaired by re-embedding the graph's entities/relationships and the text chunks KV store
+— the same job ``lightrag.tools.rebuild_vdb`` performs offline, run here inside the silo's
+own collection event loop. The rebuild costs real embedding tokens, so it is never started
+automatically: the API first returns an estimate (counts, tokens, seconds, cost from the
+``PricingCatalog``), and the user starts it explicitly from the silo repair panel.
+"""
+
+import asyncio
+import json
+import threading
+import time
+from datetime import datetime
+from typing import Any, Dict, Optional
+
+from fastapi import HTTPException, status as http_status
+
+from db.database import SessionLocal
+from models.silo import Silo
+from services.silo_service import ensure_lightrag_services_reachable
+from services.service_health_service import ServiceHealthService
+from utils.error_handlers import ConflictError, NotFoundError
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+# The rebuild writes progress as {"stage", "done", "total"} JSON on the silo row.
+_REBUILD_RUNNING = "running"
+
+
+class LightRagRebuildService:
+    """Estimate and run a LightRAG vector rebuild for one silo."""
+
+    SAMPLE_SIZE = 16  # embeddings issued to measure the service's rate before estimating
+
+    # ------------------------------------------------------------------
+    # Estimate
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def estimate_rebuild(db, silo) -> Dict[str, Any]:
+        """Counts, tokens (≈ chars/4), seconds and cost of a full vector rebuild."""
+        LightRagRebuildService._require_lightrag(silo)
+        ensure_lightrag_services_reachable(silo)
+        store = LightRagRebuildService._open_store(silo)
+        collection = f"silo_{silo.silo_id}"
+        # rebuilding_vector_storage=True: an inconsistent silo must still be openable.
+        rag = store._get_rag_instance(collection, rebuilding_vector_storage=True)
+        entities, relationships, chunks, chars = store._run_on_collection_loop(
+            collection, LightRagRebuildService._collect_source_stats(rag)
+        )
+        rate = LightRagRebuildService._sample_embed_chars_per_second(silo)
+        tokens = chars // 4
+        seconds = max(1, round(chars / rate)) if rate > 0 else 0
+        return {
+            "entities": entities,
+            "relationships": relationships,
+            "chunks": chunks,
+            "estimated_tokens": tokens,
+            "estimated_seconds": seconds,
+            "estimated_cost_usd": LightRagRebuildService._cost_for(db, silo, tokens),
+        }
+
+    @staticmethod
+    async def _collect_source_stats(rag) -> tuple:
+        """Read the rebuild's own sources (graph nodes/edges, chunks KV) once.
+
+        Mirrors what ``rebuild_vdb`` would re-embed: valid labels/edges/chunks
+        only, and the untruncated content lengths as a conservative estimate.
+        """
+        from lightrag.tools.rebuild_vdb import DEFAULT_BATCH_SIZE, _iter_row_batches, _relation_has_vector
+
+        graph = rag.chunk_entity_relation_graph
+        entities = relationships = chunks = 0
+        chars = 0
+
+        async for labels in graph.iter_labels(DEFAULT_BATCH_SIZE):
+            valid = [str(label) for label in labels if label is not None and str(label).strip()]
+            entities += len(valid)
+            nodes = await graph.get_nodes_batch(valid)
+            for name in valid:
+                node = nodes.get(name) or {}
+                if isinstance(node, dict):
+                    chars += len(name) + len(node.get("description") or "")
+
+        async for edge_batch in graph.iter_edges(DEFAULT_BATCH_SIZE):
+            for edge in edge_batch:
+                if not _relation_has_vector(edge):
+                    continue
+                relationships += 1
+                chars += sum(
+                    len(str(edge.get(field) or "")) for field in ("keywords", "source", "target", "description")
+                )
+
+        async for row_batch in _iter_row_batches(rag.text_chunks, DEFAULT_BATCH_SIZE):
+            for row in row_batch:
+                content = row.get("content") or ""
+                if not content:
+                    continue
+                chunks += 1
+                chars += len(content)
+
+        return entities, relationships, chunks, chars
+
+    @staticmethod
+    def _sample_embed_chars_per_second(silo) -> float:
+        """Embed SAMPLE_SIZE short texts once and report chars/second."""
+        from tools.embeddingTools import get_embeddings_model
+
+        texts = [f"probe-{i} " + "x" * 200 for i in range(LightRagRebuildService.SAMPLE_SIZE)]
+        model = get_embeddings_model(silo.embedding_service)
+        start = time.perf_counter()
+        model.embed_documents(texts)
+        elapsed = max(time.perf_counter() - start, 1e-6)
+        return sum(len(t) for t in texts) / elapsed
+
+    @staticmethod
+    def _cost_for(db, silo, tokens: int) -> Optional[float]:
+        from services.pricing_service import PricingService
+
+        model_name = getattr(silo.embedding_service, "description", None)
+        price = PricingService.get_embedding_pricing(db, model_name) if model_name else None
+        if price is None:
+            return None
+        return tokens * price / 1_000_000
+
+    # ------------------------------------------------------------------
+    # Start
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def start_rebuild(db, silo_id: int) -> Dict[str, Any]:
+        """Claim the rebuild (race-safe UPDATE) and launch the worker thread."""
+        silo = db.query(Silo).filter(Silo.silo_id == silo_id).first()
+        if silo is None:
+            raise NotFoundError(f"Silo {silo_id} not found")
+        LightRagRebuildService._require_lightrag(silo)
+
+        rowcount = db.query(Silo).filter(
+            Silo.silo_id == silo_id, Silo.rebuild_state.is_(None)
+        ).update({"rebuild_state": _REBUILD_RUNNING, "rebuild_progress": None}, synchronize_session=False)
+        db.commit()
+        if rowcount == 0:
+            raise ConflictError(
+                "A vector rebuild is already running for this silo.", "SILO_REBUILD_RUNNING"
+            )
+
+        try:
+            # Fail before the worker starts: a dead service means the rebuild cannot run.
+            ensure_lightrag_services_reachable(silo)
+        except Exception:
+            LightRagRebuildService._update_silo(silo_id, {"rebuild_state": None, "rebuild_progress": None})
+            raise
+
+        thread = threading.Thread(target=LightRagRebuildService._run_rebuild, args=(silo_id,), daemon=True)
+        thread.start()
+        return {"already_running": False}
+
+    @staticmethod
+    def rebuild_status(db, silo) -> Dict[str, Any]:
+        running = silo.rebuild_state == _REBUILD_RUNNING
+        progress = None
+        if silo.rebuild_progress:
+            try:
+                progress = json.loads(silo.rebuild_progress)
+            except (TypeError, ValueError):
+                progress = None
+        return {"running": running, "progress": progress}
+
+    # ------------------------------------------------------------------
+    # Worker thread
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _run_rebuild(silo_id: int) -> None:
+        """Run the three rebuild functions on the silo's collection loop, then settle the silo.
+
+        Own short DB session: this runs detached from any request.
+        """
+        from models.embedding_service import EmbeddingService  # noqa: WPS433
+
+        db = SessionLocal()
+        try:
+            silo = db.query(Silo).filter(Silo.silo_id == silo_id).first()
+            if silo is None or silo.rebuild_state != _REBUILD_RUNNING:
+                return
+            store = LightRagRebuildService._open_store(silo)
+            collection = f"silo_{silo_id}"
+            rag = store._get_rag_instance(collection, rebuilding_vector_storage=True)
+
+            async def _run_all():
+                from lightrag.tools import rebuild_vdb as rvdb  # noqa: WPS433
+                from lightrag.tools.rebuild_vdb import DEFAULT_BATCH_SIZE  # noqa: WPS433
+
+                graph = rag.chunk_entity_relation_graph
+                await rvdb.rebuild_entities_vdb(
+                    graph, rag.entities_vdb, rag.global_config,
+                    progress_callback=LightRagRebuildService._progress_callback(silo_id, "entities"),
+                )
+                await rvdb.rebuild_relationships_vdb(
+                    graph, rag.relationships_vdb, rag.global_config,
+                    progress_callback=LightRagRebuildService._progress_callback(silo_id, "relationships"),
+                )
+                await rvdb.rebuild_chunks_vdb(
+                    rag.text_chunks, rag.chunks_vdb,
+                    batch_size=DEFAULT_BATCH_SIZE,
+                    progress_callback=LightRagRebuildService._progress_callback(silo_id, "chunks"),
+                )
+
+            store._run_on_collection_loop(collection, _run_all())
+
+            db.query(Silo).filter(Silo.silo_id == silo_id).update({
+                "rebuild_state": None,
+                "rebuild_progress": None,
+                "last_error": None,
+                "last_error_at": None,
+            }, synchronize_session=False)
+            db.commit()
+            ServiceHealthService.record_success(EmbeddingService, silo.embedding_service)
+            logger.info("LightRAG vector rebuild finished for silo %s", silo_id)
+        except Exception as exc:
+            db.rollback()
+            summary = LightRagRebuildService._failure_summary(exc)
+            LightRagRebuildService._update_silo(silo_id, {
+                "rebuild_state": None,
+                "rebuild_progress": None,
+                "last_error": summary,
+                "last_error_at": datetime.now(),
+            })
+            logger.exception("LightRAG vector rebuild failed for silo %s: %s", silo_id, summary)
+        finally:
+            db.close()
+
+    @staticmethod
+    def _failure_summary(exc: Exception) -> str:
+        """One line for Silo.last_error: the provider's message when it is a service fault."""
+        try:
+            from utils.provider_errors import classify_provider_error
+
+            err = classify_provider_error(exc, "Vector rebuild")
+            if err.concerns_service:
+                return f"Vector rebuild failed: {err.message}"
+        except Exception:
+            pass
+        return f"Vector rebuild failed: {type(exc).__name__}"
+
+    @staticmethod
+    def _progress_callback(silo_id: int, stage: str):
+        def report(done: int, total: int) -> None:
+            LightRagRebuildService._set_rebuild_progress(silo_id, stage, done, total)
+        return report
+
+    @staticmethod
+    def _set_rebuild_progress(silo_id: int, stage: str, done: int, total: int) -> None:
+        LightRagRebuildService._update_silo(silo_id, {
+            "rebuild_progress": json.dumps({"stage": stage, "done": done, "total": total}),
+        })
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _require_lightrag(silo) -> None:
+        from services.silo_service import _resolve_vector_db_type
+
+        if _resolve_vector_db_type(silo) != "LIGHTRAG":
+            raise ConflictError(
+                "Vector rebuild is only available for LightRAG silos.", "SILO_NOT_LIGHTRAG"
+            )
+
+    @staticmethod
+    def _open_store(silo):
+        from services.silo_service import _get_vector_store
+
+        return _get_vector_store(silo, "LIGHTRAG")
+
+    @staticmethod
+    def _update_silo(silo_id: int, values: Dict[str, Any]) -> None:
+        """Bulk-update one silo on its own short session (worker threads and callbacks)."""
+        db = SessionLocal()
+        try:
+            db.query(Silo).filter(Silo.silo_id == silo_id).update(values, synchronize_session=False)
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            logger.warning("Could not update rebuild state on silo %s: %s", silo_id, exc)
+        finally:
+            db.close()

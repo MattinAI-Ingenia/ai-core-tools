@@ -231,3 +231,45 @@ class TestSiloCrossAppAccess:
             headers=auth_headers,
         )
         assert response.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# Test: require_min_role enforced on the LightRAG vector rebuild endpoints
+# ---------------------------------------------------------------------------
+
+class TestRebuildAuthorization:
+    """GET/POST /internal/apps/{app_id}/silos/{silo_id}/lightrag/rebuild-* (administrator)."""
+
+    def test_rebuild_vectors_requires_role(self, client, fake_app, fake_silo, unrelated_user_headers, db):
+        db.flush()
+        response = client.post(
+            f"/internal/apps/{fake_app.app_id}/silos/{fake_silo.silo_id}/lightrag/rebuild-vectors",
+            headers=unrelated_user_headers,
+        )
+        assert response.status_code == 403
+
+    def test_rebuild_vectors_viewer_gets_403(self, client, fake_app, fake_silo, viewer_headers, db):
+        db.flush()
+        response = client.post(
+            f"/internal/apps/{fake_app.app_id}/silos/{fake_silo.silo_id}/lightrag/rebuild-vectors",
+            headers=viewer_headers,
+        )
+        assert response.status_code == 403
+
+    def test_rebuild_estimate_viewer_gets_403(self, client, fake_app, fake_silo, viewer_headers, db):
+        db.flush()
+        response = client.get(
+            f"/internal/apps/{fake_app.app_id}/silos/{fake_silo.silo_id}/lightrag/rebuild-estimate",
+            headers=viewer_headers,
+        )
+        assert response.status_code == 403
+
+    def test_rebuild_rejected_for_non_lightrag_silo(self, client, fake_app, fake_silo, app_admin_headers, db):
+        """A PGVector silo answers 409 SILO_NOT_LIGHTRAG (administrator passed the gate)."""
+        db.flush()
+        response = client.post(
+            f"/internal/apps/{fake_app.app_id}/silos/{fake_silo.silo_id}/lightrag/rebuild-vectors",
+            headers=app_admin_headers,
+        )
+        assert response.status_code == 409
+        assert response.json()["detail"]["error_code"] == "SILO_NOT_LIGHTRAG"

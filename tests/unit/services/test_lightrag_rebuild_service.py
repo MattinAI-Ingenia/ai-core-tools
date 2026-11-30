@@ -1,0 +1,240 @@
+"""Unit tests for LightRagRebuildService (vector rebuild with estimate and progress).
+
+All LightRAG / Neo4j / Qdrant / network dependencies are mocked.
+"""
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from services import lightrag_rebuild_service as module
+from services.lightrag_rebuild_service import LightRagRebuildService
+from utils.error_handlers import ConflictError
+
+pytestmark = pytest.mark.asyncio
+
+
+# ---------------------------------------------------------------------------
+# Fakes mirroring the LightRAG 1.5.8 rebuild_vdb source types
+# ---------------------------------------------------------------------------
+
+def _fake_rag(labels, nodes, edges, chunk_rows):
+    graph = MagicMock()
+    graph.iter_labels = MagicMock(return_value=_async_gen([labels]))
+
+    async def get_nodes_batch(names):
+        return {n: nodes[n] for n in names if n in nodes}
+    graph.get_nodes_batch = get_nodes_batch
+
+    graph.iter_edges = MagicMock(return_value=_async_gen([edges]))
+
+    kv = MagicMock()
+    kv.iter_rows = MagicMock(return_value=_async_gen(chunk_rows))
+
+    rag = MagicMock()
+    rag.chunk_entity_relation_graph = graph
+    rag.entities_vdb = MagicMock()
+    rag.relationships_vdb = MagicMock()
+    rag.chunks_vdb = MagicMock()
+    rag.text_chunks = kv
+    rag.global_config = {"fake": True}
+    return rag
+
+
+async def _async_gen(batches):
+    for b in batches:
+        yield b
+
+
+def _fake_silo(silo_id=66, vector_db_type="LIGHTRAG"):
+    silo = MagicMock()
+    silo.silo_id = silo_id
+    silo.vector_db_type = vector_db_type
+    silo.rebuild_state = None
+    silo.last_error = None
+    silo.last_error_at = None
+    silo.embedding_service = SimpleNamespace(service_id=2, name="bge-m3", description="bge-m3")
+    return silo
+
+
+def _patch_db_session(monkeypatch):
+    session = MagicMock()
+    monkeypatch.setattr(module, "SessionLocal", MagicMock(return_value=session))
+    return session
+
+
+# ---------------------------------------------------------------------------
+# (a) estimate math
+# ---------------------------------------------------------------------------
+
+class TestEstimateRebuild:
+    def _make_fake_rag(self):
+        # 2 valid labels ("A", "B") + 1 skipped blank; descriptions 300+100 chars.
+        labels = ["A", "B", "  "]
+        nodes = {"A": {"description": "d" * 300}, "B": {"description": "d" * 100}}
+        # 1 valid edge + 1 skipped (no source); 2+1+1+40 chars of content.
+        edges = [
+            {"source": "A", "target": "B", "keywords": "kw", "description": "d" * 40},
+            {"source": None, "target": "B", "keywords": "x", "description": "y"},
+        ]
+        # 1 valid chunk (400 chars) + 1 skipped (no content).
+        rows = [{"content": "c" * 400, "chunk_id": "x"}, {"content": "", "chunk_id": "y"}]
+        return _fake_rag(labels, nodes, edges, rows)
+
+    def _run_estimate(self, monkeypatch, silo, rag, rate=1000.0, price=0.02):
+        store = MagicMock()
+        store._get_rag_instance.return_value = rag
+        store._run_on_collection_loop.side_effect = lambda c, coro: asyncio.run(coro)
+        monkeypatch.setattr(LightRagRebuildService, "_open_store", staticmethod(lambda s: store))
+        monkeypatch.setattr(LightRagRebuildService, "_sample_embed_chars_per_second", staticmethod(lambda s: rate))
+        monkeypatch.setattr(
+            "services.pricing_service.PricingService.get_embedding_pricing",
+            staticmethod(lambda db, model: price),
+        )
+        db = MagicMock()
+        with patch("services.lightrag_rebuild_service.ensure_lightrag_services_reachable"):
+            return LightRagRebuildService.estimate_rebuild(db, silo)
+
+    def test_counts_tokens_seconds_and_cost(self, monkeypatch):
+        estimate = self._run_estimate(monkeypatch, _fake_silo(), self._make_fake_rag())
+
+        # chars: entities 1+300 + 1+100; relationship 2+1+1+40; chunk 400 → 846
+        assert estimate["entities"] == 2
+        assert estimate["relationships"] == 1
+        assert estimate["chunks"] == 1
+        assert estimate["estimated_tokens"] == 846 // 4
+        assert estimate["estimated_seconds"] == max(1, round(846 / 1000))
+        assert estimate["estimated_cost_usd"] == pytest.approx((846 // 4) * 0.02 / 1_000_000)
+
+    def test_no_cost_when_the_model_is_unknown(self, monkeypatch):
+        estimate = self._run_estimate(monkeypatch, _fake_silo(), self._make_fake_rag(), price=None)
+        assert estimate["estimated_cost_usd"] is None
+
+    def test_non_lightrag_silo_refuses(self, monkeypatch):
+        with pytest.raises(ConflictError) as exc_info:
+            self._run_estimate(monkeypatch, _fake_silo(vector_db_type="PGVECTOR"), self._make_fake_rag())
+        assert exc_info.value.error_code == "SILO_NOT_LIGHTRAG"
+
+
+# ---------------------------------------------------------------------------
+# (b) start_rebuild concurrency guard
+# ---------------------------------------------------------------------------
+
+class TestStartRebuild:
+    def test_refuses_when_a_rebuild_is_already_running(self, monkeypatch):
+        session = _patch_db_session(monkeypatch)
+        silo = _fake_silo()
+        silo.rebuild_state = "running"
+        session.query.return_value.filter.return_value.first.return_value = silo
+        session.query.return_value.filter.return_value.update.return_value = 0  # guarded UPDATE matched nothing
+
+        with pytest.raises(ConflictError) as exc_info:
+            LightRagRebuildService.start_rebuild(session, 66)
+        assert exc_info.value.error_code == "SILO_REBUILD_RUNNING"
+
+    def test_second_racing_start_loses_the_conditional_update(self, monkeypatch):
+        """Two workers: only the one whose UPDATE matches rebuild_state IS NULL wins."""
+        session = _patch_db_session(monkeypatch)
+        silo = _fake_silo()
+        session.query.return_value.filter.return_value.first.return_value = silo
+        session.query.return_value.filter.return_value.update.return_value = 0  # raced away
+
+        with pytest.raises(ConflictError):
+            LightRagRebuildService.start_rebuild(session, 66)
+
+    def test_winning_start_spawns_the_worker_thread(self, monkeypatch):
+        session = _patch_db_session(monkeypatch)
+        silo = _fake_silo()
+        session.query.return_value.filter.return_value.first.return_value = silo
+        session.query.return_value.filter.return_value.update.return_value = 1
+
+        thread = MagicMock()
+        monkeypatch.setattr(module.threading, "Thread", MagicMock(return_value=thread))
+
+        with patch("services.lightrag_rebuild_service.ensure_lightrag_services_reachable"):
+            result = LightRagRebuildService.start_rebuild(session, 66)
+
+        assert result == {"already_running": False}
+        assert thread.start.called
+
+    def test_preflight_failure_clears_the_running_state(self, monkeypatch):
+        session = _patch_db_session(monkeypatch)
+        silo = _fake_silo()
+        session.query.return_value.filter.return_value.first.return_value = silo
+        session.query.return_value.filter.return_value.update.return_value = 1
+
+        with patch("services.lightrag_rebuild_service.ensure_lightrag_services_reachable",
+                   side_effect=Exception("embedding dead")):
+            with pytest.raises(Exception, match="embedding dead"):
+                LightRagRebuildService.start_rebuild(session, 66)
+
+        # the clearing update must set rebuild_state back to NULL
+        update_values = session.query.return_value.filter.return_value.update.call_args_list[-1].args[0]
+        assert update_values["rebuild_state"] is None
+
+
+# ---------------------------------------------------------------------------
+# (c)/(d) the worker run
+# ---------------------------------------------------------------------------
+
+class TestRunRebuild:
+    def _run(self, monkeypatch, run_raises=None):
+        session = _patch_db_session(monkeypatch)
+        silo = _fake_silo()
+        silo.rebuild_state = "running"
+        session.query.return_value.filter.return_value.first.return_value = silo
+
+        rag = _fake_rag([], {}, [], [])
+        store = MagicMock()
+        store._get_rag_instance.return_value = rag
+        if run_raises:
+            store._run_on_collection_loop.side_effect = run_raises
+        else:
+            store._run_on_collection_loop.side_effect = lambda c, coro: asyncio.run(coro)
+        monkeypatch.setattr(LightRagRebuildService, "_open_store", staticmethod(lambda s: store))
+
+        import lightrag.tools.rebuild_vdb as rvdb
+        for name in ("rebuild_entities_vdb", "rebuild_relationships_vdb", "rebuild_chunks_vdb"):
+            setattr(rvdb, name, MagicMock(side_effect=AsyncCounter(name)))
+        progress = []
+        monkeypatch.setattr(
+            LightRagRebuildService, "_set_rebuild_progress",
+            staticmethod(lambda silo_id, stage, done, total: progress.append((stage, done, total))),
+        )
+        monkeypatch.setattr(module.ServiceHealthService, "record_success", staticmethod(lambda *a: None))
+
+        LightRagRebuildService._run_rebuild(66)
+        return session, progress
+
+    def test_success_clears_state_and_last_error(self, monkeypatch):
+        session, progress = self._run(monkeypatch)
+        updates = [c.args[0] for c in session.query.return_value.filter.return_value.update.call_args_list]
+        final = updates[-1]
+        assert final["rebuild_state"] is None
+        assert final["last_error"] is None
+
+    def test_progress_was_reported(self, monkeypatch):
+        session, progress = self._run(monkeypatch)
+        assert ("entities", 1, 1) in progress
+
+    def test_failure_records_last_error_and_clears_state(self, monkeypatch):
+        session, _ = self._run(monkeypatch, run_raises=RuntimeError("boom"))
+        updates = [c.args[0] for c in session.query.return_value.filter.return_value.update.call_args_list]
+        final = updates[-1]
+        assert final["rebuild_state"] is None
+        assert "Vector rebuild failed" in final["last_error"]
+        assert "last_error_at" in final
+
+
+class AsyncCounter:
+    """Async rebuild stand-in that records its name and yields fake stats."""
+    def __init__(self, name):
+        self.name = name
+
+    async def __call__(self, *args, **kwargs):
+        cb = kwargs.get("progress_callback")
+        if cb:
+            cb(1, 1)
+        return {"label": self.name, "count": 1}
