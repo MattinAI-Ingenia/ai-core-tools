@@ -95,6 +95,14 @@ export interface ServiceLifecycleWarning {
   readonly deprecation_notice?: string | null;
 }
 
+/** Mirrors `ServiceHealthSchema` (backend/schemas/service_lifecycle_schemas.py). */
+export interface ServiceHealth {
+  readonly status: 'ok' | 'warning';
+  readonly source?: string | null;
+  readonly message?: string | null;
+  readonly since?: string | null;
+}
+
 /** Shape persisted on create/update — same fields the legacy form sent. */
 export interface ServiceFormData {
   name: string;

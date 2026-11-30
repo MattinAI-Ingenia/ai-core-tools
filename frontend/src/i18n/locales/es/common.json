@@ -27,7 +27,8 @@
   },
   "serviceFailure": {
     "contactIt": "Contacta con tu administrador.",
-    "repairLink": "Revisar la configuración"
+    "repairLink": "Revisar la configuración",
+    "badge": "Fallo de servicio"
   },
   "readOnlyBanner": {
     "title": "Modo de solo lectura:",

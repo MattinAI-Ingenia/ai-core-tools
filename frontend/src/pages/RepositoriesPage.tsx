@@ -17,7 +17,9 @@ import ButtonApp from '../components/ui/ButtonApp';
 import BackgroundImage from '../components/ui/BackgroundImage';
 import { LoadingState } from '../components/ui/LoadingState';
 import type { ServiceLifecycleWarning } from '../types/services';
+import type { ServiceHealth } from '../types/services';
 import ServiceLifecycleAlert from '../components/services/ServiceLifecycleAlert';
+import ServiceHealthBadge from '../components/services/ServiceHealthBadge';
 
 interface Repository {
   repository_id: number;
@@ -25,6 +27,7 @@ interface Repository {
   created_at: string;
   resource_count: number;
   lifecycle_warnings?: ServiceLifecycleWarning[];
+  silo_health?: ServiceHealth;
 }
 
 const RepositoriesPage: React.FC = () => {
@@ -177,6 +180,7 @@ const RepositoriesPage: React.FC = () => {
                     {repository.name}
                   </div>
                   <ServiceLifecycleAlert warnings={repository.lifecycle_warnings} variant="compact" className="mt-0.5" />
+                  <ServiceHealthBadge health={repository.silo_health} className="mt-0.5" />
                 </div>
               </button>
             )

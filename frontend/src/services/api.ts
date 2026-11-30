@@ -30,6 +30,7 @@ import type {
   MoveSandboxServiceUsageResult,
   ServiceLifecycleFields,
   ServiceLifecycleWarning,
+  ServiceHealth,
   ServiceUsage,
 } from '../types/services';
 
@@ -162,6 +163,7 @@ export interface AgentRagFixedFilter {
 
 export interface Agent {
   lifecycle_warnings?: ServiceLifecycleWarning[];
+  service_health?: ServiceHealth;
   agent_id: number;
   name: string;
   description?: string;
@@ -427,6 +429,7 @@ export interface Silo {
   type?: string;
   created_at?: string;
   lifecycle_warnings?: ServiceLifecycleWarning[];
+  health?: ServiceHealth;
   docs_count: number;
   vector_db_type?: string;
   metadata_definition_id?: number;
@@ -466,6 +469,7 @@ export interface RepositoryListItem {
   created_at: string;
   resource_count: number;
   lifecycle_warnings?: ServiceLifecycleWarning[];
+  silo_health?: ServiceHealth;
 }
 
 export interface Media {

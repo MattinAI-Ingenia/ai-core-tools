@@ -1,4 +1,4 @@
-from schemas.service_lifecycle_schemas import ServiceLifecycleWarningSchema
+from schemas.service_lifecycle_schemas import ServiceHealthSchema, ServiceLifecycleWarningSchema
 from schemas.media_schemas import MediaResponse
 from pydantic import BaseModel, ConfigDict, model_validator
 from typing import Optional, List, Dict, Any, Literal
@@ -22,7 +22,9 @@ class RepositoryListItemSchema(BaseModel):
     resource_count: int
     vector_db_type: Optional[str] = None
     lifecycle_warnings: List[ServiceLifecycleWarningSchema] = []
-    
+    # Last recorded failure of the repository's silo's services / index (service-failure warnings).
+    silo_health: ServiceHealthSchema = ServiceHealthSchema()
+
     model_config = ConfigDict(from_attributes=True)
 
 

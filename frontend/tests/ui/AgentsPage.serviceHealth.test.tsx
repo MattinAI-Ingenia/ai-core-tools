@@ -1,0 +1,61 @@
+import { screen, waitFor } from '@testing-library/react';
+import { Route, Routes } from 'react-router-dom';
+import { describe, expect, it } from 'vitest';
+
+import AgentsPage from '../../src/pages/AgentsPage';
+import { apiMock } from './apiMock';
+import { renderWithProviders, tr } from './testUtils';
+
+function setup(agents: unknown[]) {
+  apiMock.getApp.mockResolvedValue({ app_id: 7, name: 'Demo', user_role: 'owner' } as never);
+  apiMock.getAgents.mockResolvedValue(agents as never);
+  apiMock.getScheduledTasks.mockResolvedValue({ tasks: [] } as never);
+  return renderWithProviders(
+    <Routes>
+      <Route path="/apps/:appId/agents" element={<AgentsPage />} />
+    </Routes>,
+    { path: '/apps/7/agents' },
+  );
+}
+
+const WARNING_AGENT = {
+  agent_id: 12,
+  name: 'Fixer',
+  type: 'simple',
+  system_prompt: 'p',
+  prompt_template: '',
+  is_tool: false,
+  has_memory: false,
+  enable_code_interpreter: false,
+  memory_max_messages: 0,
+  memory_max_tokens: 0,
+  temperature: 0,
+  skill_ids: [],
+  mcp_config_ids: [],
+  created_at: '2026-11-30T10:00:00',
+  last_used_date: null,
+  request_count: 0,
+  service_health: {
+    status: 'warning',
+    source: 'ai_service',
+    message: 'AI service "glm" failed: quota exhausted',
+    since: '2026-11-30T10:00:00',
+  },
+};
+
+const HEALTHY_AGENT = { agent_id: 13, name: 'Calm', type: 'simple', skill_ids: [], mcp_config_ids: [] };
+
+describe('Agents page: service-failure accent', () => {
+  it('the warning agent row gets the red accent and the failure as tooltip', async () => {
+    setup([WARNING_AGENT, HEALTHY_AGENT]);
+    expect(await screen.findByText('Fixer')).toBeInTheDocument();
+    const name = screen.getByTitle('AI service "glm" failed: quota exhausted');
+    expect(name).toBeInTheDocument();
+    const row = name.closest('tr');
+    expect(row).not.toBeNull();
+    expect(row!.className).toContain('border-l-red-600');
+    // The healthy agent keeps the plain row.
+    const calmRow = screen.getByText('Calm').closest('tr');
+    expect(calmRow!.className).not.toContain('border-l-red-600');
+  });
+});

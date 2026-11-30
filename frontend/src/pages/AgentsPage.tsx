@@ -334,6 +334,7 @@ function AgentsPage() {
         data={agents}
         stickyEdgeColumns
         keyExtractor={(agent) => agent.agent_id.toString()}
+        rowClassName={(agent) => `hover:bg-surface-tint dark:hover:bg-surface-tint-dark${agent.service_health?.status === 'warning' ? ' border-l-4 border-l-red-600 dark:border-l-red-400' : ''}`}
         columns={[
           {
             header: t('agentsPage.columns.agent'),
@@ -358,6 +359,14 @@ function AgentsPage() {
                     ) : (
                       <span className="text-sm font-medium text-fg dark:text-fg-dark">
                         {agent.name}
+                      </span>
+                    )}
+                    {agent.service_health?.status === 'warning' && agent.service_health.message && (
+                      <span
+                        className="inline-block w-2 h-2 rounded-full bg-red-600 dark:bg-red-400 shrink-0"
+                        title={agent.service_health.message}
+                      >
+                        <span className="sr-only">{agent.service_health.message}</span>
                       </span>
                     )}
                   </div>

@@ -27,7 +27,8 @@
   },
   "serviceFailure": {
     "contactIt": "Jarri harremanetan administratzailearekin.",
-    "repairLink": "Berrikusi konfigurazioa"
+    "repairLink": "Berrikusi konfigurazioa",
+    "badge": "Zerbitzu-errorea"
   },
   "readOnlyBanner": {
     "title": "Irakurtzeko soilik modua:",

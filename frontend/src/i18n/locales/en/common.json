@@ -27,7 +27,8 @@
   },
   "serviceFailure": {
     "contactIt": "Please contact your administrator.",
-    "repairLink": "Review the configuration"
+    "repairLink": "Review the configuration",
+    "badge": "Service failure"
   },
   "readOnlyBanner": {
     "title": "Read-only mode:",
