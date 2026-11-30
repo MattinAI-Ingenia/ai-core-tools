@@ -25,6 +25,10 @@
     "label": "Sistema",
     "tooltip": "Servicio de plataforma gestionado por los administradores del sistema"
   },
+  "serviceFailure": {
+    "contactIt": "Contacta con tu administrador.",
+    "repairLink": "Revisar la configuración"
+  },
   "readOnlyBanner": {
     "title": "Modo de solo lectura:",
     "description": "Solo los usuarios con el rol de {{minRole}} pueden modificar esta configuración. Tienes acceso de {{userRole}}."

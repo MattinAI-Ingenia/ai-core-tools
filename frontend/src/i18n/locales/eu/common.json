@@ -25,6 +25,10 @@
     "label": "Sistema",
     "tooltip": "Sistemako administratzaileek kudeatzen duten plataformako zerbitzua"
   },
+  "serviceFailure": {
+    "contactIt": "Jarri harremanetan administratzailearekin.",
+    "repairLink": "Berrikusi konfigurazioa"
+  },
   "readOnlyBanner": {
     "title": "Irakurtzeko soilik modua:",
     "description": "{{minRole}} rola duten erabiltzaileek bakarrik alda ditzakete ezarpen hauek. Zuk {{userRole}} sarbidea duzu."

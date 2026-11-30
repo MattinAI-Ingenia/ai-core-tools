@@ -25,6 +25,10 @@
     "label": "System",
     "tooltip": "Platform service managed by the system administrators"
   },
+  "serviceFailure": {
+    "contactIt": "Please contact your administrator.",
+    "repairLink": "Review the configuration"
+  },
   "readOnlyBanner": {
     "title": "Read-only mode:",
     "description": "Only users with the {{minRole}} role can modify these settings. You have {{userRole}} access."

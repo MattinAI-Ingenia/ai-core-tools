@@ -440,6 +440,37 @@ test('SSE error events with a known code become the same coded errors as their H
   }
 });
 
+test('structural service failures carry the payload the repair flow needs', async () => {
+  for (const [sseCode, expected] of [
+    ['AGENT_SERVICE_FAILED', 'agentServiceFailed'],
+    ['SILO_SERVICE_FAILED', 'siloServiceFailed'],
+    ['SILO_INDEX_INCONSISTENT', 'siloIndexInconsistent'],
+  ]) {
+    const { mod } = loadTransport({
+      streamAppChatMessage: async (_app, _req, opts) => {
+        opts.onEvent({ type: 'error', data: {
+          message: `Embedding service "bge-m3" failed: dead key`,
+          code: sseCode,
+          service_name: 'bge-m3',
+          app_id: 7,
+          target_id: 66,
+        } });
+      },
+    });
+    const t = mod.createAppChatTransport(3, () => selectionA);
+    await assert.rejects(
+      t.streamMessage('hi', { onEvent() {} }),
+      (error) => error.name === 'ChatTransportError'
+        && error.code === expected
+        && error.serviceFailure?.message === 'Embedding service "bge-m3" failed: dead key'
+        && error.serviceFailure?.service_name === 'bge-m3'
+        && error.serviceFailure?.app_id === 7
+        && error.serviceFailure?.target_id === 66,
+      sseCode,
+    );
+  }
+});
+
 test('an SSE error without a known code is left to the generic handling (no coded error)', async () => {
   const { mod } = loadTransport({
     streamAppChatMessage: async (_app, _req, opts) => {

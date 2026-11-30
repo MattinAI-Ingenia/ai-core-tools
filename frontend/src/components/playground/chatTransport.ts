@@ -182,7 +182,25 @@ export type ChatTransportErrorCode =
   /** 422 `STEP_LIMIT_REACHED` / SSE `step_limit_reached`: the agent ran out of steps; the conversation is kept. */
   | 'stepLimitReached'
   /** 422 `TOO_MANY_FILES`: one message carries more files than the per-message cap. */
-  | 'tooManyFiles';
+  | 'tooManyFiles'
+  /** SSE `AGENT_SERVICE_FAILED`: the agent's LLM is structurally broken (dead key, exhausted credits). */
+  | 'agentServiceFailed'
+  /** SSE `SILO_SERVICE_FAILED`: a service the silo's queries use is structurally broken. */
+  | 'siloServiceFailed'
+  /** SSE `SILO_INDEX_INCONSISTENT`: the silo's vectors are gone while its graph survives (rebuild repairs it). */
+  | 'siloIndexInconsistent';
+
+/** What the backend attaches to a structural service failure (SSE `error` event payload). */
+export interface ServiceFailurePayload {
+  /** The transport code of the failure (routes the repair link: silo settings vs agent settings). */
+  readonly code: ChatTransportErrorCode;
+  /** The backend's user-facing cause (already names the failing service). */
+  readonly message: string;
+  readonly service_name?: string | null;
+  readonly app_id?: number | null;
+  /** Silo id for the silo codes, agent id for `agentServiceFailed`. */
+  readonly target_id?: number | null;
+}
 
 /**
  * Failure raised by the App Chat transport itself (not by the backend). It carries a code, never display
@@ -190,11 +208,14 @@ export type ChatTransportErrorCode =
  */
 export class ChatTransportError extends Error {
   readonly code: ChatTransportErrorCode;
+  /** Present only for structural service failures: carries the backend cause and the repair target. */
+  readonly serviceFailure?: ServiceFailurePayload;
 
-  constructor(code: ChatTransportErrorCode) {
+  constructor(code: ChatTransportErrorCode, serviceFailure?: ServiceFailurePayload) {
     super(code);
     this.name = 'ChatTransportError';
     this.code = code;
+    this.serviceFailure = serviceFailure;
   }
 }
 
@@ -241,7 +262,21 @@ const STREAM_ERROR_CODES: Readonly<Record<string, ChatTransportErrorCode>> = {
   service_retired: 'serviceRetired',
   conversation_busy: 'conversationBusy',
   step_limit_reached: 'stepLimitReached',
+  AGENT_SERVICE_FAILED: 'agentServiceFailed',
+  SILO_SERVICE_FAILED: 'siloServiceFailed',
+  SILO_INDEX_INCONSISTENT: 'siloIndexInconsistent',
 };
+
+/** The backend's `error` event payload fields we mirror into `ServiceFailurePayload`. */
+function serviceFailureFromEventData(data: Record<string, unknown>, code: ChatTransportErrorCode): ServiceFailurePayload {
+  return {
+    code,
+    message: typeof data.message === 'string' ? data.message : '',
+    service_name: typeof data.service_name === 'string' ? data.service_name : null,
+    app_id: typeof data.app_id === 'number' ? data.app_id : null,
+    target_id: typeof data.target_id === 'number' ? data.target_id : null,
+  };
+}
 
 function observeTurnEvents(
   onEvent: (event: StreamEvent) => void,
@@ -309,12 +344,17 @@ export function createAppChatTransport(
           }
         : undefined;
       // The backend reports some failures as an SSE `error` event with a code, after the stream started.
-      let streamErrorCode: ChatTransportErrorCode | null = null;
+      let streamError: ChatTransportError | null = null;
       const observed = observeTurnEvents(streamOptions.onEvent, onTurnEvent);
       const onEvent = (event: StreamEvent): void => {
-        if (event.type === 'error') {
+        if (event.type === 'error' && event.data && typeof event.data === 'object') {
           const code = (event.data as { code?: unknown }).code;
-          if (typeof code === 'string' && code in STREAM_ERROR_CODES) streamErrorCode = STREAM_ERROR_CODES[code];
+          if (typeof code === 'string' && code in STREAM_ERROR_CODES) {
+            streamError = new ChatTransportError(
+              STREAM_ERROR_CODES[code],
+              serviceFailureFromEventData(event.data as Record<string, unknown>, STREAM_ERROR_CODES[code]),
+            );
+          }
         }
         observed(event);
       };
@@ -331,7 +371,7 @@ export function createAppChatTransport(
           { onEvent, signal: streamOptions.signal },
         );
         // A coded SSE error becomes the same coded error as its HTTP twin, so the UI translates it.
-        if (streamErrorCode) throw new ChatTransportError(streamErrorCode);
+        if (streamError) throw streamError;
       } catch (error) {
         const mapped = mapTurnError(error);
         if (mapped instanceof ChatTransportError && isCurrent()) options.onTransportError?.(mapped.code);
