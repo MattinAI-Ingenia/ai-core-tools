@@ -203,6 +203,7 @@ def ensure_entity_name_normalization_patch() -> None:
     if _PATCH_INSTALLED:
         return
     import sys  # noqa: WPS433 - local to keep module import cheap
+    import time  # noqa: WPS433
 
     with _INSTALL_LOCK:
         if _PATCH_INSTALLED:
@@ -231,7 +232,17 @@ def ensure_entity_name_normalization_patch() -> None:
 
         # 2) Rebind modules already imported that still hold the original.
         rebound = 0
-        for module_name, module in list(sys.modules.items()):
+        # list(sys.modules.items()) is not atomic against concurrent imports (RuntimeError:
+        # dictionary changed size during iteration) — snapshot with retries instead.
+        for _attempt in range(3):
+            try:
+                snapshot = list(sys.modules.items())
+                break
+            except RuntimeError:  # pragma: no cover - race with concurrent imports
+                time.sleep(0.01)
+        else:
+            snapshot = []
+        for module_name, module in snapshot:
             if not module_name or not module_name.startswith("lightrag"):
                 continue
             try:
