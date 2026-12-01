@@ -25,13 +25,13 @@ agent turn ──► recall_<name>(query) ──► similarity search ┘
 | `Memory` | App-scoped: `name` (unique per App, case-insensitive), `scope` (`user`/`open`), `vector_db_type`, `embedding_service_id`, optional `ai_service_id` (extraction LLM; empty = the agent's own), `extraction_prompt`, `write_every_n_turns` (1-100, default 5), `recall_k` (1-20, default 5) |
 | `AgentMemory` (`agent_memories`) | Agent-Memory association (N:M) with an optional `description` (0-1000 chars) that overrides the memory's own (see [Effective description](#effective-description)) and optional per-agent overrides `recall_k` (1-20) and `write_every_n_turns` (1-100); `NULL` inherits the memory's value |
 | Memory silo | Hidden `Silo` with `Silo.memory_id` set, named `memory_{id}_{u\|e\|o}_{suffix}`, one vector collection `silo_{id}` each (created on first write) |
-| `memory_pending_turn` | Buffer: one row per (turn, active memory) with the user text, the final answer and the silo key at record time. Deleted once extracted |
+| `memory_pending_turn` | Buffer: one row per (turn, active memory) with the user text, the final answer and the silo key at record time. After a successful extraction the 2 newest rows of each (conversation, memory, silo key) are kept as **context rows** (`processed_at` set, migration `agmem003`); the other rows are deleted |
 | `Agent.memory_enabled` | Per-agent switch (default `true`); off keeps the associations but disables read and write |
 | `Conversation.memory_excluded` | Conversation excluded from memory writes |
 
-`scope`, `vector_db_type` and `embedding_service_id` are **immutable** after creation (sending the same value is accepted). The extraction prompt is mandatory; the create form preloads the default from `backend/system_defaults.yaml` (`memory.default_extraction_prompt`, also `GET /internal/apps/{id}/memories/default-prompt`). The JSON output format and the safety rules are appended by the code and cannot be edited.
+`scope`, `vector_db_type` and `embedding_service_id` are **immutable** after creation (sending the same value is accepted). The extraction prompt is mandatory; the create form preloads the default from `backend/system_defaults.yaml` (`memory.default_extraction_prompt`, also `GET /internal/apps/{id}/memories/default-prompt`). The input description, the fact format, the JSON output format and the safety rules are appended by the code (a fixed suffix) and cannot be edited. The current default prompt applies only to **new** memories: existing ones keep their prompt.
 
-Memory silos are hidden: they never appear in silo lists, quotas, tier counters, freeze, exports or "used by", cannot be assigned to an agent and answer 404 by id, like [App Chat](../ai/app-chat.md) temp silos. Migration: `agmem001`.
+Memory silos are hidden: they never appear in silo lists, quotas, tier counters, freeze, exports or "used by", cannot be assigned to an agent and answer 404 by id, like [App Chat](../ai/app-chat.md) temp silos. Migrations: `agmem001`, `agmem003` (`memory_pending_turn.processed_at`).
 
 ## Scopes and silo keys
 
@@ -71,12 +71,60 @@ Sub-agents (agent-as-tool) get their own memory tools with the identity of the t
 - Each completed turn (user text + final answer, no tool traces) adds one buffer row per active memory. Failed, cancelled, step-limited and unanswered approval turns record nothing.
 - When a memory has at least `write_every_n_turns` completed turns for a conversation, an in-process job extracts facts from the oldest `max(N, 20)` turns. Each memory counts independently.
 - The extraction is serialised per (conversation, memory) with a session-level advisory lease: rows are read and the transaction is committed, the **LLM is called with no open transaction**, embeddings are computed before taking the shared silo lock, and each key group is written in a short transaction that re-checks the memory and the buffer rows. If the call fails, the rows stay and the next trigger includes them. No row locks are held during extraction.
-- Facts are deduplicated by deterministic id (`uuid5` of silo and normalised fact), so a repeated fact is not stored twice.
-- Output is validated strictly (`{"facts": [...]}`), trimmed to the global caps and passed through a deterministic filter that drops secrets, URLs and injection-looking facts. An invalid answer or a provider rejection (400/413/422) drops that batch.
+- Each `User:` line reaches the LLM with the turn's date, `[YYYY-MM-DD]` (the database date, no time or zone). The fixed suffix tells the model to turn relative dates ("tomorrow", "last week") into absolute ones computed from that date.
+- **Context.** After a successful extraction, the 2 newest rows of the batch for each (conversation, memory, silo key) stay in `memory_pending_turn` as context rows (1 if the batch had 1 turn, as with N=1). The next extraction for that key receives them in a `<context>` block, only to understand the conversation: no facts are extracted from them. Context rows do not count toward the N-turn cadence.
+- The fixed suffix (added by the code, not editable) describes the input (conversation and context), the fact format (self-contained, explicit subject, absolute dates, only the current value when the user corrects something), the rule that facts stated only in `<context>` are never output, and the output format and safety rules.
+- Facts are deduplicated by deterministic id (`uuid5` of silo and normalised fact), so a repeated fact is not stored twice. [Consolidation](#consolidation) also compares candidates with similar existing facts.
+- Output is validated strictly (`{"facts": [...]}`), trimmed to the global caps and passed through a deterministic filter that drops secrets, URLs and injection-looking facts. An invalid answer or a provider rejection (400/413/422) drops that batch. Failed paths (`invalid_output`, `provider_rejected`, `memory_gone`, `access_revoked`) delete their batch and keep no new context rows (context rows from an earlier successful extraction stay).
 - The extraction never delays the answer; if `AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS` jobs run, new triggers are skipped (`saturated`) and the turns wait for the next one.
 - A system AI service used for extraction is billed to the user of the turn.
 
 Limits: `AICT_MEMORY_MAX_FACTS_PER_EXTRACTION` (20), `AICT_MEMORY_MAX_CHARS_PER_FACT` (500), turn text 8000 chars, at most 200 buffered turns per conversation (oldest dropped). Buffered rows of conversations that never reach N stay until the conversation is deleted (there is no age-based sweep).
+
+Quality is measured with a benchmark in `tests/evals/memory/` (see its README): overall pass rate 0.44 with the old code (on the 18 cases that existed then) and 0.90 now (on the current 20-case set), with a small local model.
+
+## Consolidation
+
+Before writing, the extraction compares each new fact with what the silo already knows, so the memory does not fill with duplicates or stale values.
+
+**How it works** (per key group, after the embeddings):
+
+1. The 5 nearest existing facts of each candidate are read from the key's silo, using the already computed vector, with no similarity threshold, deduplicated. PGVector: one statement per group ordered by distance (the `collection_id` index is postponed). Qdrant: one query per candidate. No lock is taken.
+2. One LLM call per group, with the extraction LLM (same limits and billing, tracing off), decides for each candidate:
+
+| Decision | Effect |
+|---|---|
+| `add` | Stored |
+| `duplicate` | Not stored (an existing fact already says it, or only adds a passing detail) |
+| `replace` | Stored, and the listed existing facts are **physically deleted** (no history). Needs lasting new information |
+
+3. The consolidation prompt is fixed, and the LLM can only delete ids it was shown. In PGVector, deletes run in sorted id order.
+
+No call is made when there are no candidates, the silo does not exist yet or there are no neighbours: everything is added.
+
+**Cost.** At most 2 LLM calls per group and extraction. No new embedding calls.
+
+**Failures.** None of them affects the user's turn.
+
+- Invalid output or a 400/413/422 rejection: all candidates are added (`consolidation_invalid`) and the rows are retired.
+- Timeout, 5xx or network error: the rows stay for the next trigger.
+- Neighbour search fails (e.g. PGVector statement timeout on a large shared table, a Qdrant error): consolidation is skipped for that group, all candidates are added, a WARNING with the exception class name only is logged and the `written` line counts `consolidation_skipped`. A store that is really down still fails the write and the rows stay.
+
+**Order.** Insert first, then delete. If the delete fails a duplicate remains, but nothing is lost. A fact with the same normalised text as a neighbour has the same id and is never deleted.
+
+**Accepted races.** Neighbours are read without a lock, so two concurrent extractions on the same silo can leave a duplicate or a contradiction. A manual edit of the same fact in the UI during those seconds can be deleted, with its new text.
+
+**Observability.** The `reason=written` log line carries counts, never texts:
+
+| Field | Meaning |
+|---|---|
+| `facts` | Facts inserted |
+| `facts_dropped` | Facts dropped by caps and filter |
+| `duplicates` | Candidates not stored as duplicates |
+| `replaced` | Existing facts really deleted |
+| `consolidations` | Consolidation LLM calls made |
+| `consolidation_invalid` | Groups where the output was invalid or rejected |
+| `consolidation_skipped` | Groups where the neighbour search failed |
 
 ## Effective description
 
@@ -131,7 +179,7 @@ Endpoints: [Internal API](../api/internal-api.md#memories).
 
 Both require ADMINISTRATOR, remove the memories of **every** user and key, and run under one purge deadline per request (20 s).
 
-- `POST .../memories/{id}/reset` erases all silos; the memory and its agent links stay.
+- `POST .../memories/{id}/reset` erases all silos; the memory and its agent links stay. It does **not** touch the turn buffer (neither pending nor context rows): context rows are never extracted, so after a reset the next extraction may receive them in `<context>` without any earlier fact coming back. Their text already exists in the checkpointer.
 - `DELETE .../memories/{id}` detaches the agent links first, then purges and deletes.
 - If the deadline is hit the request answers **503 + `Retry-After: 5`**. Retry until it succeeds. A failed delete leaves the memory in a "partially deleted, retry" state (agent links already detached) which the UI says explicitly.
 - Many keys make a purge slow. A planning spike measured about 124 s for 5000 PGVector collections (test hardware, varies), so App or user deletes with many keys may need several retries.
@@ -160,7 +208,8 @@ A turn paused for human approval stores its buffer rows with no answer; on resum
 | Event | Result |
 |---|---|
 | Delete agent | Associations removed, silos kept |
-| Delete conversation | Its buffer rows removed |
+| Delete conversation | Its buffer rows removed (context rows included) |
+| Exclude a conversation / unlink an agent | Its buffer rows removed, context rows included |
 | Delete App | All its memories and silos purged first (503 retry if incomplete) |
 | Delete user | Their `user` silos in all Apps purged, their buffered turns removed; contributions to `open` and `external_id` silos are kept |
 | Member removed / leaves an App | Their `user` silos in that App purged |
@@ -173,6 +222,8 @@ Agent export/import does not include memories.
 - The public `external_id` is stored only as a plain `sha256`; the buffer holds the user text and answer until extraction. Logs and metrics carry ids and counts, never texts, facts or hashes.
 - **Public API keys.** Scope does not apply: the `external_id` is the key. Any API key of the App can read any `external_id` it knows, and guessable ids are brute-forceable from a database dump. Use opaque, non-guessable ids. A call without `external_id` on an `open` memory mixes data into the common silo.
 - **Poisoning and injection.** An `open` memory is shared across users, so one user can plant text another user's agent recalls. Combined with side-effecting tools this is a cross-user prompt-injection path: add [human approval](human-approval.md) rules to sensitive tools. The write filter reduces but does not remove the risk.
+- **Replacement in `open` memories.** [Consolidation](#consolidation) can delete existing facts, so a user can cause the replacement (deletion) of facts shared with everyone, not only add new ones.
+- **Context rows.** After an extraction, the 2 newest turns per key stay in the buffer until the conversation is deleted, the conversation is excluded or the agent is unlinked. They are only context, never extracted, and their text already exists in the checkpointer: no new exposure.
 - **LangSmith.** Extraction calls are not traced; agent traces of an App's LangSmith project do include recalled memory content.
 - **A client can change `external_id` between turns of one conversation**: the history of the earlier id is visible to the extractor writing for the new one.
 - **Quota.** Extraction with a system LLM is not quota-checked beforehand; it is counted afterwards.
