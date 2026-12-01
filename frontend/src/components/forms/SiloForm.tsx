@@ -387,7 +387,7 @@ function SiloForm({ silo, onSubmit, onCancel}: Readonly<SiloFormProps>) {
                 ariaDescribedBy={serviceStatusId(embeddingServices, formData.embedding_service_id, 'embedding_service_id')}
               />
               <ServiceOptionStatus selectId="embedding_service_id" options={embeddingServices} selectedId={formData.embedding_service_id} />
-              {isEditing && isLightRAG && formData.embedding_service_id !== silo?.embedding_service_id && (
+              {isEditing && isLightRAG && !!formData.embedding_service_id && formData.embedding_service_id !== silo?.embedding_service_id && (
                 <div className="mt-2 rounded-md border border-amber-400/60 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-200">
                   {t('siloFormPage.embeddingSwapWarning')}
                 </div>

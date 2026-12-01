@@ -22,7 +22,7 @@ const SILO = {
     { code: 'PGVECTOR', label: 'PGVector' },
   ],
   ai_services: [{ service_id: 26, name: 'QA LLM', provider: 'openai' }],
-} as never;
+} as Record<string, unknown>;
 
 function setup(vectorDbType = 'LIGHTRAG') {
   resetApiMock();
@@ -35,7 +35,7 @@ function setup(vectorDbType = 'LIGHTRAG') {
   const onSubmit = vi.fn().mockResolvedValue(undefined);
   const view = renderWithProviders(
     <Routes>
-      <Route path="/apps/:appId/silos/:siloId/edit" element={<SiloForm silo={{ ...SILO, vector_db_type: vectorDbType } as never} onSubmit={onSubmit} onCancel={vi.fn()} />} />
+      <Route path="/apps/:appId/silos/:siloId/edit" element={<SiloForm silo={{ ...(SILO as object), vector_db_type: vectorDbType } as never} onSubmit={onSubmit} onCancel={vi.fn()} />} />
     </Routes>,
     { path: '/apps/1/silos/77/edit' },
   );
@@ -79,7 +79,7 @@ describe('SiloForm embedding swap on LightRAG silos', () => {
       <Routes>
         <Route
           path="/apps/:appId/silos/:siloId/edit"
-          element={<SiloForm silo={{ ...SILO, vector_db_type: 'PGVECTOR' } as never} onSubmit={vi.fn()} onCancel={vi.fn()} />}
+          element={<SiloForm silo={{ ...(SILO as object), vector_db_type: "PGVECTOR" } as never} onSubmit={vi.fn()} onCancel={vi.fn()} />}
         />
       </Routes>,
       { path: '/apps/1/silos/77/edit' },
