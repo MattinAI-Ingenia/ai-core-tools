@@ -187,7 +187,9 @@ function SiloFormPage() {
         />
       )}
 
-      {isEditing && appId && silo?.vector_db_type === 'LIGHTRAG' && siloId && (
+      {/* The repair panel leads the page when the silo is broken; on a healthy silo it
+          moves to the bottom as an advanced action. */}
+      {isEditing && silo?.health?.status === 'warning' && appId && silo?.vector_db_type === 'LIGHTRAG' && siloId && (
         <SiloRebuildPanel
           appId={Number.parseInt(appId, 10)}
           siloId={Number.parseInt(siloId, 10)}
@@ -201,6 +203,14 @@ function SiloFormPage() {
         onSubmit={handleSubmit}
         onCancel={handleCancel}
       />
+
+      {isEditing && silo?.health?.status !== 'warning' && appId && silo?.vector_db_type === 'LIGHTRAG' && siloId && (
+        <SiloRebuildPanel
+          appId={Number.parseInt(appId, 10)}
+          siloId={Number.parseInt(siloId, 10)}
+          onComplete={() => void loadSilo(Number.parseInt(siloId, 10))}
+        />
+      )}
     </div>
   );
 }
