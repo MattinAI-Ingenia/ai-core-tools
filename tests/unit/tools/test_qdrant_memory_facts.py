@@ -108,3 +108,30 @@ def test_delete_fact_pgvector_silo_gone_and_error_rollback():
         with pytest.raises(RuntimeError):
             MemorySiloService.delete_fact(db, 7, "PGVECTOR", "fid")
     db.rollback.assert_called()
+
+
+# ---- search_by_vector (memory-quality AC-12, Qdrant) --------------------------------------------
+
+def test_search_by_vector_returns_nearest_in_order(store):
+    ids = [str(uuid.uuid4()) for _ in range(5)]
+    vecs = [[1.0, 0.0, 0.0], [0.9, 0.1, 0.0], [0.5, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    docs = [Document(id=i, page_content=f"fact {n}", metadata={"agent_id": 3}) for n, i in enumerate(ids)]
+    store.index_precomputed("silo_1", docs, vecs)
+    got = store.search_by_vector("silo_1", [1.0, 0.2, 0.0], 3)
+    assert [d.id for d in got] == [ids[1], ids[0], ids[2]]
+    assert [d.page_content for d in got] == ["fact 1", "fact 0", "fact 2"]
+    assert all(d.metadata == {"agent_id": 3} for d in got)
+
+
+def test_search_by_vector_missing_collection_is_empty(store):
+    assert store.search_by_vector("silo_404", [1.0, 0.0, 0.0], 5) == []
+
+
+def test_search_by_vector_timeout_and_error_propagation(store):
+    store.client = MagicMock()
+    store.client.query_points.return_value = MagicMock(points=[])
+    assert store.search_by_vector("silo_1", [1.0], 5) == []
+    assert store.client.query_points.call_args.kwargs["timeout"] == 10
+    store.client.query_points.side_effect = RuntimeError("boom")
+    with pytest.raises(RuntimeError):
+        store.search_by_vector("silo_1", [1.0], 5)

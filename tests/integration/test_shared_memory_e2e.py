@@ -35,6 +35,7 @@ from services.memory_service import MemoryService
 from services.memory_silo_service import hash_external_id
 from services.user_service import UserService
 from tests.factories import AgentFactory, AIServiceFactory, AppFactory, EmbeddingServiceFactory, UserFactory, configure_factories
+from tools.memory.consolidation import CONSOLIDATION_PROMPT
 from tools.memory_tools import NO_MEMORIES_MSG, apply_turn_exclusion, aresolve_active_memories, build_recall_tool
 
 pytestmark = pytest.mark.integration
@@ -59,9 +60,15 @@ class FakeLLM:
 
     def __init__(self):
         self.calls = []
+        self.consolidations = []  # consolidation calls (every new fact answered "add"); not counted in calls
 
     def invoke(self, msgs):
         human = msgs[1].content
+        if msgs[0].content == CONSOLIDATION_PROMPT:
+            self.consolidations.append(human)
+            n = len(re.findall(r"^N\d+: ", human, flags=re.M))
+            return SimpleNamespace(content=json.dumps(
+                {"decisions": [{"new": f"N{i}", "action": "add", "existing": []} for i in range(1, n + 1)]}))
         self.calls.append(human)
         block = human.split("<conversation>", 1)[-1]
         facts = re.findall(r"^(?:\[\d{4}-\d{2}-\d{2}\] )?User: (.+)$", block, flags=re.M)

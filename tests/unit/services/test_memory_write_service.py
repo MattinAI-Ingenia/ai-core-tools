@@ -279,3 +279,172 @@ def test_qdrant_precomputed_uses_short_timeouts_and_tolerates_existing_collectio
     store.client.create_collection.side_effect = RuntimeError("boom")
     with pytest.raises(RuntimeError):
         store.index_precomputed("c", [Document(id="i", page_content="t", metadata={})], [[1.0]])
+
+
+# ---- memory-quality phase 2: consolidation (AC-11 .. AC-20, AC-23) ------------------------------------------
+
+class _CountingLLM:
+    def __init__(self, answer=None, error=None):
+        self.calls, self.answer, self.error = [], answer, error
+
+    def invoke(self, msgs):
+        self.calls.append(msgs)
+        if self.error is not None:
+            raise self.error
+        return SimpleNamespace(content=self.answer)
+
+
+def _decide(*items):
+    import json
+    return json.dumps({"decisions": [{"new": n, "action": a, "existing": e} for n, a, e in items]})
+
+
+_KEY = mws.SiloKey("o", None, None)
+_GSFK = "services.memory_write_service.MemorySiloService.get_silo_for_key"
+
+
+def test_consolidate_without_candidates_or_neighbours_does_not_call_the_llm():  # AC-11
+    llm = _CountingLLM("x")
+    assert mws._consolidate(MagicMock(), llm, 1, [], [], [("i", "t", None)], None) == ([], [], [], 0, 0)
+    assert mws._consolidate(MagicMock(), llm, 1, ["a", "b"], [[1.0], [2.0]], [], None) == (
+        ["a", "b"], [[1.0], [2.0]], [], 0, 0)
+    assert llm.calls == []
+
+
+def test_find_neighbours_without_silo_skips_the_search():  # AC-11
+    with patch(_GSFK, return_value=None), patch.object(mws.MemoryRepository, "search_pgvector_facts") as search:
+        assert mws._find_neighbours(MagicMock(), 1, 2, _KEY, [[1.0]], "PGVECTOR") == (None, [], False)
+    search.assert_not_called()
+
+
+def test_find_neighbours_existing_silo_without_facts():  # AC-11
+    with patch(_GSFK, return_value=SimpleNamespace(silo_id=7)), \
+            patch.object(mws.MemoryRepository, "search_pgvector_facts", return_value=[]):
+        assert mws._find_neighbours(MagicMock(), 1, 2, _KEY, [], "PGVECTOR") == (7, [], False)
+
+
+def test_find_neighbours_pgvector_dedupes_in_first_appearance_order():  # AC-12
+    per_vector = [[("a", "A", {"created_at": "2026-01-01T00:00:00"}), ("b", "B", {})],
+                  [("b", "B", {"created_at": "later"}), ("c", "C", None)]]
+    db, vecs = MagicMock(), [[1.0], [2.0]]
+    with patch(_GSFK, return_value=SimpleNamespace(silo_id=7)), \
+            patch.object(mws.MemoryRepository, "search_pgvector_facts", return_value=per_vector) as search:
+        got = mws._find_neighbours(db, 1, 2, _KEY, vecs, "PGVECTOR")
+    assert got == (7, [("a", "A", "2026-01-01T00:00:00"), ("b", "B", None), ("c", "C", None)], False)
+    search.assert_called_once_with(db, 7, vecs, 5)
+
+
+def test_find_neighbours_qdrant_dedupes_in_first_appearance_order():  # AC-12
+    from langchain_core.documents import Document
+    store = MagicMock()
+    store.search_by_vector.side_effect = [
+        [Document(id="a", page_content="A", metadata={"created_at": "2026-01-01"}),
+         Document(id="b", page_content="B", metadata={})],
+        [Document(id="b", page_content="B", metadata={}), Document(id="c", page_content="C", metadata={})]]
+    with patch(_GSFK, return_value=SimpleNamespace(silo_id=7)), \
+            patch.object(mws, "_get_vector_store", return_value=store), \
+            patch.object(mws.MemoryRepository, "search_pgvector_facts") as pg:
+        got = mws._find_neighbours(MagicMock(), 1, 2, _KEY, [[1.0], [2.0]], "QDRANT")
+    assert got == (7, [("a", "A", "2026-01-01"), ("b", "B", None), ("c", "C", None)], False)
+    assert [c.args for c in store.search_by_vector.call_args_list] == [("silo_7", [1.0], 5), ("silo_7", [2.0], 5)]
+    pg.assert_not_called()
+
+
+_NEIGH = [("e1", "Old one", "2026-01-01"), ("e2", "Old two", None)]
+
+
+@pytest.mark.parametrize("llm", [
+    _CountingLLM("not json"),
+    _CountingLLM(error=type("Bad", (Exception,), {"status_code": 400})("nope")),
+], ids=["invalid_output", "rejected_400"])
+def test_consolidate_invalid_or_rejected_makes_everything_add(llm):  # AC-16
+    facts, vectors, delete_ids, dups, invalid = mws._consolidate(
+        MagicMock(), llm, 1, ["a", "b"], [[1.0], [2.0]], _NEIGH, None)
+    assert (facts, vectors, delete_ids, dups, invalid) == (["a", "b"], [[1.0], [2.0]], [], 0, 1)
+    assert len(llm.calls) == 1
+
+
+@pytest.mark.parametrize("error", [TimeoutError("slow"), type("Busy", (Exception,), {"status_code": 503})("down")])
+def test_consolidate_transient_failure_propagates(error):  # AC-17
+    with pytest.raises(type(error)):
+        mws._consolidate(MagicMock(), _CountingLLM(error=error), 1, ["a"], [[1.0]], _NEIGH, None)
+
+
+def test_consolidate_never_deletes_the_id_being_inserted():  # AC-18
+    same = mws._fact_id(3, "likes  TEA")
+    assert same == mws._fact_id(3, "Likes tea")
+    llm = _CountingLLM(_decide(("N1", "replace", ["E1", "E2"])))
+    facts, vectors, delete_ids, dups, invalid = mws._consolidate(
+        MagicMock(), llm, 3, ["Likes tea"], [[1.0]], [(same, "likes  TEA", None), ("other", "x", None)], None)
+    assert facts == ["Likes tea"] and vectors == [[1.0]] and delete_ids == ["other"] and (dups, invalid) == (0, 0)
+
+
+def test_consolidate_decisions_are_applied():  # AC-15 (unit side)
+    llm = _CountingLLM(_decide(("N1", "duplicate", []), ("N2", "replace", ["E2"])))
+    got = mws._consolidate(MagicMock(), llm, 3, ["a", "b", "c"], [[1.0], [2.0], [3.0]], _NEIGH, None)
+    assert got == (["b", "c"], [[2.0], [3.0]], ["e2"], 1, 0)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_consolidation_is_billed_once_even_when_it_fails(fails):  # AC-19
+    llm = _CountingLLM(error=TimeoutError("x")) if fails else _CountingLLM(_decide(("N1", "add", [])))
+    db = MagicMock()
+    with patch.object(mws, "_record_usage") as rec:
+        if fails:
+            with pytest.raises(TimeoutError):
+                mws._consolidate(db, llm, 1, ["a"], [[1.0]], _NEIGH, 5)
+        else:
+            mws._consolidate(db, llm, 1, ["a"], [[1.0]], _NEIGH, 5)
+        rec.assert_called_once_with(db, 5)
+        rec.reset_mock()
+        mws._consolidate(db, _CountingLLM(_decide(("N1", "add", []))), 1, ["a"], [[1.0]], _NEIGH, None)
+        rec.assert_not_called()
+
+
+def test_written_line_carries_the_consolidation_counters(caplog, monkeypatch):  # AC-20
+    monkeypatch.setattr(mws.logger, "propagate", True)
+    with caplog.at_level(logging.INFO):
+        mws._log("written", memory_id=1, silo_id=2, conversation_id=3, turns=3, facts=2, duplicates=1, replaced=1,
+                 consolidations=1, consolidation_invalid=0, consolidation_skipped=1)
+    for part in ("reason=written", "facts=2", "duplicates=1", "replaced=1", "consolidations=1",
+                 "consolidation_invalid=0", "consolidation_skipped=1"):
+        assert part in caplog.text
+    assert "consolidation_invalid=0 consolidation_skipped=1" in caplog.text
+
+
+def _timeout_error():
+    from sqlalchemy.exc import OperationalError
+    return OperationalError("stmt", {}, Exception("canceling statement due to statement timeout SECRET"))
+
+
+def test_pgvector_search_failure_skips_consolidation_without_leaking(caplog, monkeypatch):  # AC-23
+    monkeypatch.setattr(mws.logger, "propagate", True)
+    db = MagicMock()
+    with patch(_GSFK, return_value=SimpleNamespace(silo_id=4)), \
+            patch.object(mws.MemoryRepository, "search_pgvector_facts", side_effect=_timeout_error()), \
+            caplog.at_level(logging.INFO):
+        assert mws._find_neighbours(db, 1, 2, _KEY, [[1.0]], "PGVECTOR") == (4, [], True)
+    db.rollback.assert_called()
+    assert "OperationalError" in caplog.text and "consolidation skipped" in caplog.text
+    assert "SECRET" not in caplog.text and "statement timeout" not in caplog.text
+
+
+def test_qdrant_search_failure_skips_consolidation_without_leaking(caplog, monkeypatch):  # AC-23
+    monkeypatch.setattr(mws.logger, "propagate", True)
+    store = MagicMock()
+    store.search_by_vector.side_effect = RuntimeError("qdrant down SECRET")
+    db = MagicMock()
+    with patch(_GSFK, return_value=SimpleNamespace(silo_id=4)), \
+            patch.object(mws, "_get_vector_store", return_value=store), caplog.at_level(logging.INFO):
+        assert mws._find_neighbours(db, 1, 2, _KEY, [[1.0]], "QDRANT") == (4, [], True)
+    db.rollback.assert_called()
+    assert "RuntimeError" in caplog.text and "SECRET" not in caplog.text
+
+
+def test_silo_read_failure_is_skipped_too(caplog, monkeypatch):  # AC-23 / D-9 (silo not yet known)
+    monkeypatch.setattr(mws.logger, "propagate", True)
+    db = MagicMock()
+    with patch(_GSFK, side_effect=_timeout_error()), caplog.at_level(logging.INFO):
+        assert mws._find_neighbours(db, 1, 2, _KEY, [[1.0]], "PGVECTOR") == (None, [], True)
+    db.rollback.assert_called()
+    assert "SECRET" not in caplog.text

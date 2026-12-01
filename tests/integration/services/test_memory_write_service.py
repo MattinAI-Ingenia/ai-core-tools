@@ -3,6 +3,7 @@
 Committed rows through independent ``SessionLocal`` sessions (the extractor opens its own), removed in teardown.
 The LLM and the vector store are deterministic fakes.
 """
+import hashlib
 import json
 import logging
 import re
@@ -13,17 +14,20 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from langchain_core.embeddings import Embeddings
 from sqlalchemy import text
 
 from db.database import SessionLocal
 from models.agent import Agent
 from models.ai_service import AIService
 from models.conversation import Conversation
+from models.embedding_service import EmbeddingService
 from models.memory import AgentMemory, Memory, MemoryPendingTurn
 from models.silo import Silo
 from services import memory_write_service as mws
 from services.memory_silo_service import SiloKey
 from tests.factories import AgentFactory, AIServiceFactory, AppFactory, EmbeddingServiceFactory, UserFactory, configure_factories
+from tools.memory.consolidation import CONSOLIDATION_PROMPT
 from tools.memory_tools import ResolvedMemory
 
 pytestmark = pytest.mark.integration
@@ -795,3 +799,253 @@ def test_failed_batch_is_dropped_and_previous_context_is_untouched(world, fakes,
     _add(w, w.m3, 3, start=3)
     mws._extract_conversation(w.conv)
     assert [(r.id, r.processed_at, r.user_text) for r in _rows(w, w.m3)] == context_before
+
+
+# ---- memory-quality phase 2: consolidation on a real PGVector ----------------------------------------------------
+
+class DetEmbeddings(Embeddings):
+    """Deterministic 8-dimensional vectors (same text -> same vector), as in tests/integration/test_shared_memory_e2e.py."""
+
+    @staticmethod
+    def _v(t):
+        return [b / 255.0 + 0.01 for b in hashlib.sha256(t.encode()).digest()[:8]]
+
+    def embed_documents(self, texts):
+        return [self._v(t) for t in texts]
+
+    def embed_query(self, t):
+        return self._v(t)
+
+
+@pytest.fixture
+def pg_fakes(world, monkeypatch, test_engine):
+    """Real PGVector (``_get_vector_store`` is NOT patched). ``pg.facts`` is what the next extraction returns and
+    ``pg.consolidation`` (str, callable or Exception) what the next consolidation returns."""
+    pg = SimpleNamespace(facts=[], consolidation=None, extra=[])
+
+    def answer(msgs):
+        if msgs[0].content == CONSOLIDATION_PROMPT:
+            out = pg.consolidation(msgs) if callable(pg.consolidation) else pg.consolidation
+            assert out is not None, "unexpected consolidation call"
+            return out
+        return json.dumps({"facts": pg.facts})
+
+    pg.llm = FakeLLM(answer)
+    monkeypatch.setattr(mws, "create_llm_from_service", lambda service, temperature=0, **kw: pg.llm)
+    monkeypatch.setattr(mws, "get_embeddings_model", lambda es: DetEmbeddings())
+    monkeypatch.setattr("tools.vector_stores.pgvector_store.get_embeddings_model", lambda es: DetEmbeddings())
+    yield pg
+    with test_engine.begin() as c:  # before world's teardown (which deletes the Silo rows): drop the vectors
+        if c.execute(text("SELECT to_regclass('langchain_pg_collection')")).scalar():
+            names = [f"silo_{r[0]}" for r in c.execute(text('SELECT silo_id FROM "Silo" WHERE app_id = :a'),
+                                                       {"a": world.app})] + pg.extra
+            c.execute(text("DELETE FROM langchain_pg_embedding WHERE collection_id IN "
+                           "(SELECT uuid FROM langchain_pg_collection WHERE name = ANY(:n))"), {"n": names})
+            c.execute(text("DELETE FROM langchain_pg_collection WHERE name = ANY(:n)"), {"n": names})
+
+
+def _docs(w):
+    """Sorted texts of every vector of the app's silos."""
+    s = SessionLocal()
+    try:
+        if not s.execute(text("SELECT to_regclass('langchain_pg_embedding')")).scalar():
+            return []
+        rows = s.execute(text(
+            "SELECT e.document FROM langchain_pg_embedding e JOIN langchain_pg_collection c ON c.uuid = e.collection_id "
+            "WHERE c.name IN (SELECT 'silo_' || silo_id FROM \"Silo\" WHERE app_id = :a)"), {"a": w.app}).all()
+        return sorted(r[0] for r in rows)
+    finally:
+        s.close()
+
+
+def _extract(w, pg, facts, consolidation=None, start=0):
+    """Buffer 3 turns of the open N=3 memory and run one extraction returning ``facts``."""
+    _add(w, w.m3, 3, start=start)
+    pg.facts, pg.consolidation = facts, consolidation
+    mws._extract_conversation(w.conv)
+
+
+def _decisions(*items):
+    return json.dumps({"decisions": [{"new": n, "action": a, "existing": e} for n, a, e in items]})
+
+
+def _consolidation_calls(pg):
+    return [c for c in pg.llm.calls if c[0].content == CONSOLIDATION_PROMPT]
+
+
+def _written(caplog):
+    lines = [r.getMessage() for r in caplog.records if "reason=written" in r.getMessage()]
+    assert lines, caplog.text
+    return lines[-1]
+
+
+OLD, NEW = "Tiene una lavadora L-200.", "Tiene una lavadora L-300."
+
+
+def _cosine_order(vectors, target):
+    def dist(v):
+        dot = sum(a * b for a, b in zip(v, target))
+        return 1 - dot / (sum(a * a for a in v) ** 0.5 * sum(b * b for b in target) ** 0.5)
+    return sorted(range(len(vectors)), key=lambda i: dist(vectors[i]))
+
+
+def test_neighbour_search_on_pgvector(world, pg_fakes):  # AC-12 (PG)
+    from langchain_core.documents import Document
+    from models.memory import Memory as MemoryModel
+    from repositories.memory_repository import MemoryRepository
+    from services.memory_silo_service import MemorySiloService
+    from services.silo_service import _get_vector_store
+    w = world
+    facts = [f"Fact {i} about subject {i * 7} and thing {i % 3}" for i in range(7)]
+    _extract(w, pg_fakes, facts)
+    assert _docs(w) == sorted(facts) and _consolidation_calls(pg_fakes) == []  # no silo yet -> no neighbours
+    vecs = DetEmbeddings().embed_documents(facts)
+    picked = [1, 4]
+    orders = [_cosine_order(vecs, vecs[i])[:5] for i in picked]
+    assert [o[0] for o in orders] == picked and all(len(o) == 5 for o in orders)
+    s = SessionLocal()
+    try:
+        silo_id = s.query(Silo.silo_id).filter(Silo.app_id == w.app).scalar()
+        got_silo, neighbours, skipped = mws._find_neighbours(
+            s, w.m3, w.app, SiloKey("o", None, None), [vecs[i] for i in picked], "PGVECTOR")
+        assert got_silo == silo_id and skipped is False
+        expected = list(dict.fromkeys(i for o in orders for i in o))
+        assert [n[1] for n in neighbours] == [facts[i] for i in expected]
+        assert [n[0] for n in neighbours] == [mws._fact_id(silo_id, facts[i]) for i in expected]
+        assert len({n[0] for n in neighbours}) == len(neighbours) and all(n[2] for n in neighbours)  # created_at
+        # the repository: one list per vector, in vector order, each by cosine distance
+        per_vector = MemoryRepository.search_pgvector_facts(s, silo_id, [vecs[i] for i in picked], 5)
+        s.rollback()
+        assert [[d for _, d, _ in lst] for lst in per_vector] == [[facts[i] for i in o] for o in orders]
+        assert MemoryRepository.search_pgvector_facts(s, silo_id, [], 5) == []
+        assert MemoryRepository.search_pgvector_facts(s, 10 ** 9, [vecs[0], vecs[1]], 5) == [[], []]
+        s.rollback()
+        # another PGVector collection of the same DB with closer facts never shows up
+        other = f"other_{uuid.uuid4().hex[:8]}"
+        pg_fakes.extra.append(other)
+        _get_vector_store(vector_db_type="PGVECTOR").index_precomputed(
+            other, [Document(id=str(uuid.uuid4()), page_content="FOREIGN", metadata={})], [vecs[1]],
+            embedding_service=s.get(EmbeddingService, w.emb))
+        per_vector = MemoryRepository.search_pgvector_facts(s, silo_id, [vecs[1]], 5)
+        s.rollback()
+        assert all("FOREIGN" not in d for _, d, _ in per_vector[0]) and len(per_vector[0]) == 5
+        # a silo that exists but has no collection yet
+        memory = s.get(MemoryModel, w.m2)
+        silo2 = MemorySiloService.get_or_create_silo(s, memory, SiloKey("u", w.owner, None))
+        s.commit()
+        assert mws._find_neighbours(s, w.m2, w.app, SiloKey("u", w.owner, None), [vecs[0]], "PGVECTOR") == (
+            silo2.silo_id, [], False)
+    finally:
+        s.close()
+
+
+def test_replace_deletes_the_old_fact(world, pg_fakes, caplog):  # AC-15
+    w = world
+    _extract(w, pg_fakes, [OLD])
+    with caplog.at_level(logging.INFO):
+        _extract(w, pg_fakes, [NEW], _decisions(("N1", "replace", ["E1"])), start=3)
+    assert _docs(w) == [NEW] and len(_consolidation_calls(pg_fakes)) == 1
+    line = _written(caplog)
+    assert "replaced=1" in line and "consolidations=1" in line and "facts=1" in line
+    assert _unprocessed(w, w.m3) == [] and len(_context(w, w.m3)) == 2
+
+
+def test_duplicate_inserts_nothing_and_retires_the_rows(world, pg_fakes, caplog):  # AC-15
+    w = world
+    _extract(w, pg_fakes, [OLD])
+    with caplog.at_level(logging.INFO):
+        _extract(w, pg_fakes, ["Tiene una lavadora L-200 (otra vez)."], _decisions(("N1", "duplicate", [])), start=3)
+    assert _docs(w) == [OLD]
+    line = _written(caplog)
+    assert "duplicates=1" in line and "facts=0" in line and "replaced=0" in line
+    assert _unprocessed(w, w.m3) == [] and len(_context(w, w.m3)) == 2
+
+
+def test_add_keeps_the_old_fact(world, pg_fakes):  # AC-15
+    w = world
+    _extract(w, pg_fakes, [OLD])
+    _extract(w, pg_fakes, ["Vive en Bilbao."], _decisions(("N1", "add", [])), start=3)
+    assert _docs(w) == sorted([OLD, "Vive en Bilbao."])
+
+
+def test_no_candidates_means_no_consolidation_call(world, pg_fakes):  # AC-15 / AC-11a end to end
+    w = world
+    _extract(w, pg_fakes, [OLD])
+    assert len(pg_fakes.llm.calls) == 1
+    _extract(w, pg_fakes, [], start=3)
+    assert len(pg_fakes.llm.calls) == 2 and _consolidation_calls(pg_fakes) == []
+    assert _docs(w) == [OLD] and _unprocessed(w, w.m3) == [] and len(_context(w, w.m3)) == 2
+
+
+class _Bad(Exception):
+    status_code = 400
+
+
+@pytest.mark.parametrize("bad", ["not json", _Bad("rejected")], ids=["invalid_output", "rejected_400"])
+def test_invalid_consolidation_adds_everything(world, pg_fakes, caplog, bad):  # AC-16
+    w = world
+    _extract(w, pg_fakes, [OLD])
+    with caplog.at_level(logging.INFO):
+        _extract(w, pg_fakes, [NEW, "Vive en Bilbao."], bad, start=3)
+    assert _docs(w) == sorted([OLD, NEW, "Vive en Bilbao."]) and len(_consolidation_calls(pg_fakes)) == 1
+    assert "consolidation_invalid=1" in _written(caplog)
+    assert _unprocessed(w, w.m3) == [] and len(_context(w, w.m3)) == 2
+
+
+class _Unavailable(Exception):
+    status_code = 503
+
+
+@pytest.mark.parametrize("error", [TimeoutError("slow"), _Unavailable("down")], ids=["timeout", "503"])
+def test_transient_consolidation_failure_leaves_the_rows(world, pg_fakes, error):  # AC-17
+    w = world
+    _extract(w, pg_fakes, [OLD])
+    context_before = [(r.id, r.processed_at) for r in _context(w, w.m3)]
+    _extract(w, pg_fakes, [NEW], error, start=3)
+    assert _docs(w) == [OLD] and len(_unprocessed(w, w.m3)) == 3
+    assert [(r.id, r.processed_at) for r in _context(w, w.m3)] == context_before and len(context_before) == 2
+
+
+def test_extraction_and_consolidation_are_both_billed(world, pg_fakes, monkeypatch):  # AC-19
+    w = world
+    _extract(w, pg_fakes, [OLD])
+    calls = []
+    monkeypatch.setattr("services.usage_tracking_service.UsageTrackingService.record_system_llm_call",
+                        staticmethod(lambda db, uid: calls.append(uid)))
+    _update(AIService, AIService.service_id, w.ai, app_id=None)  # a system service
+    try:
+        _add(w, w.m3, 3, start=3, billing=w.owner)
+        pg_fakes.facts, pg_fakes.consolidation = [NEW], _decisions(("N1", "add", []))
+        mws._extract_conversation(w.conv)
+    finally:
+        _update(AIService, AIService.service_id, w.ai, app_id=w.app)
+    assert calls == [w.owner, w.owner] and len(_consolidation_calls(pg_fakes)) == 1
+
+
+def test_consolidation_logs_counters_and_never_content(world, pg_fakes, caplog):  # AC-20
+    w = world
+    _extract(w, pg_fakes, [f"old fact {SENTINEL}"])
+    with caplog.at_level(logging.DEBUG):
+        _extract(w, pg_fakes, [f"new fact {SENTINEL}"], _decisions(("N1", "add", [])), start=3)
+    line = _written(caplog)
+    for part in ("duplicates=", "replaced=", "consolidations=1", "consolidation_invalid="):
+        assert part in line
+    assert SENTINEL not in caplog.text and len(_docs(w)) == 2
+
+
+def test_neighbour_search_failure_skips_consolidation(world, pg_fakes, monkeypatch, caplog):  # AC-23
+    from sqlalchemy.exc import OperationalError
+    w = world
+    _extract(w, pg_fakes, [OLD])
+
+    def boom(*a, **k):
+        raise OperationalError("stmt", {}, Exception("canceling statement due to statement timeout SECRET"))
+
+    monkeypatch.setattr(mws.MemoryRepository, "search_pgvector_facts", staticmethod(boom))
+    with caplog.at_level(logging.INFO):
+        _extract(w, pg_fakes, [NEW], None, start=3)  # a consolidation call would fail the fake
+    assert len(pg_fakes.llm.calls) == 2 and _consolidation_calls(pg_fakes) == []  # only the two extractions
+    assert _docs(w) == sorted([OLD, NEW])
+    assert _unprocessed(w, w.m3) == [] and len(_context(w, w.m3)) == 2
+    assert "consolidation_skipped=1" in _written(caplog)
+    assert "OperationalError" in caplog.text and "SECRET" not in caplog.text and "statement timeout" not in caplog.text
