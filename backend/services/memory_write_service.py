@@ -21,6 +21,20 @@ rows (``processed_at`` set), passed to the next extraction inside ``<context>`` 
 A failure before the write leaves the rows for the next trigger; a deterministic ``invalid_output`` drops that
 batch (poison pill). Facts have deterministic ids (an identical fact is upserted, never duplicated).
 
+Consolidation (per group, between the embeddings and the write): the top-5 existing facts of each candidate (no
+similarity floor), de-duplicated by id, are read WITHOUT any lock (PGVector: ONE k-NN statement per group; Qdrant: one
+query per vector). Only if there are candidates AND neighbours, ONE more call to the same LLM (same timeout/retries,
+tracing disabled, billed the same way) decides per candidate ``add`` / ``duplicate`` / ``replace(ids)``; ``replace``
+physically deletes the listed existing facts. No candidates or no neighbours -> no call, everything is ``add``.
+Failures: a deterministic rejection (400/413/422) or an invalid output makes everything ``add``
+(``consolidation_invalid``); a transient LLM failure leaves the rows for the next trigger (DT-8); a failed neighbour
+search (D-9) never fails the extraction: it is a WARNING with the class name only, no neighbours, everything is
+``add`` (``consolidation_skipped``); a store that is really down still fails later in the write and the rows stay.
+Order: insert first, then delete; an id that is being inserted is never deleted. Accepted races: neighbours are read
+without a lock, and a concurrent manual edit of a fact may be deleted or kept by the decision.
+The ``written`` line adds ``facts`` = inserted, ``duplicates``, ``replaced`` = really deleted, ``consolidations`` =
+calls made, ``consolidation_invalid`` and ``consolidation_skipped``.
+
 Open memories are shared by every user, so a stored fact is a cross-user prompt-injection vector: the conversation is
 passed as untrusted data, a fixed non-editable suffix forbids secrets and instructions, and a deterministic filter
 drops secret-, URL- and injection-looking facts. The read path neutralises again.
@@ -54,10 +68,11 @@ from repositories.internal_chat_repository import set_local_timeouts
 from repositories.memory_repository import MEMORY_CONTEXT_TURNS, MemoryRepository
 from repositories.user_repository import UserRepository
 from services.agent_execution_context import _quota_user_id
-from services.memory_silo_service import MemorySiloService, SiloKey
+from services.memory_silo_service import MemorySiloService, SiloKey, _is_qdrant
 from services.silo_service import COLLECTION_PREFIX, _get_vector_store
 from tools.aiServiceTools import create_llm_from_service
 from tools.embeddingTools import get_embeddings_model
+from tools.memory.consolidation import build_consolidation_messages, parse_decisions, plan_consolidation
 from tools.memory.settings import (
     MAX_PENDING_TURNS_PER_CONVERSATION, MAX_TURN_TEXT_CHARS, max_chars_per_fact, max_concurrent_extractions,
     max_facts_per_extraction, memory_feature_enabled,
@@ -76,6 +91,7 @@ _BATCH_CHAR_BUDGET = 48_000  # total text of one conversation block (each turn i
 _SHORT_LOCK_TIMEOUT_MS = 2_000  # every transaction of this module is short and bounded
 _SHORT_STATEMENT_TIMEOUT_MS = 20_000
 _SILO_LOCK_TIMEOUT_MS = 2_000
+_NEIGHBOURS_PER_FACT = 5  # top-k per candidate, no similarity floor (D-4)
 
 # Fixed in code (not editable): the stored prompt cannot break the output format or the safety rules.
 FORMAT_SUFFIX = (
@@ -124,13 +140,16 @@ class ExtractedFacts(BaseModel):
 
 
 def _log(reason: str, *, memory_id: Any = None, silo_id: Any = None, conversation_id: Any = None,
-         turns: int = 0, facts: int = 0, dropped: int = 0, start: Optional[float] = None,
-         level: str = "info") -> None:
+         turns: int = 0, facts: int = 0, dropped: int = 0, duplicates: int = 0, replaced: int = 0,
+         consolidations: int = 0, consolidation_invalid: int = 0, consolidation_skipped: int = 0,
+         start: Optional[float] = None, level: str = "info") -> None:
     duration_ms = int((time.monotonic() - start) * 1000) if start is not None else 0
     getattr(logger, level)(
         "memory extraction: reason=%s memory_id=%s silo_id=%s conversation_id=%s turns=%d facts=%d "
-        "facts_dropped=%d duration_ms=%d",
-        reason, memory_id, silo_id, conversation_id, turns, facts, dropped, duration_ms)
+        "facts_dropped=%d duplicates=%d replaced=%d consolidations=%d consolidation_invalid=%d "
+        "consolidation_skipped=%d duration_ms=%d",
+        reason, memory_id, silo_id, conversation_id, turns, facts, dropped, duplicates, replaced, consolidations,
+        consolidation_invalid, consolidation_skipped, duration_ms)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -353,11 +372,15 @@ def parse_facts(content: Any) -> Tuple[List[str], int]:
     return out[:max_facts_per_extraction()], dropped
 
 
+def _fact_id(silo_id: int, fact: str) -> str:
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"memory:{silo_id}:{_normalise_fact(fact)}"))
+
+
 def _fact_documents(silo_id: int, facts: List[str], memory_id: int, agent_id: int,
                     conversation_id: int) -> List[Document]:
     created = datetime.utcnow().isoformat()
     return [Document(
-        id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"memory:{silo_id}:{_normalise_fact(f)}")),
+        id=_fact_id(silo_id, f),
         page_content=f,
         metadata={"memory_id": memory_id, "agent_id": agent_id, "conversation_id": conversation_id,
                   "created_at": created},
@@ -489,6 +512,7 @@ def _extract_memory(db: Any, conversation_id: int, agent_id: int, agent_service_
             groups.setdefault((r.silo_user_id, r.external_id), []).append(r)
 
         written_turns = written_facts = dropped_total = 0
+        duplicates = replaced = consolidations = consolidation_invalid = consolidation_skipped = 0
         last_silo = None
         for group_key, group in groups.items():
             ids = [r.id for r in group]
@@ -522,17 +546,30 @@ def _extract_memory(db: Any, conversation_id: int, agent_id: int, agent_service_
                 continue
             vectors = embeddings.embed_documents(facts) if facts else []  # network call, before any lock
 
+            # ---- consolidation: neighbours (no lock) + at most one more LLM call (no transaction open)
+            silo_id, neighbours, skipped = (_find_neighbours(db, memory_id, app_id, key, vectors, vector_db_type)
+                                            if facts else (None, [], False))
+            consolidation_skipped += int(skipped)
+            consolidations += int(bool(neighbours))
+            facts, vectors, delete_ids, dups, invalid = _consolidate(
+                db, llm, silo_id, facts, vectors, neighbours, billing if system_service else None)
+            duplicates += dups
+            consolidation_invalid += invalid
+
             # ---- short write transaction
-            outcome = _write_group(db, memory, key, ids, facts, vectors, vector_db_type, embedding_service,
-                                   agent_id, app_id, conversation_id)
+            outcome = _write_group(db, memory, key, ids, facts, vectors, delete_ids, vector_db_type,
+                                   embedding_service, agent_id, app_id, conversation_id)
             if outcome[0] == "written":
                 written_turns += len(ids)
                 written_facts += len(facts)
+                replaced += outcome[2]
                 last_silo = outcome[1] or last_silo
             else:
                 _log(outcome[0], silo_id=outcome[1], start=start, **ctxlog)
         if written_turns:
             _log("written", silo_id=last_silo, turns=written_turns, facts=written_facts, dropped=dropped_total,
+                 duplicates=duplicates, replaced=replaced, consolidations=consolidations,
+                 consolidation_invalid=consolidation_invalid, consolidation_skipped=consolidation_skipped,
                  start=start, **ctxlog)
     except Exception as exc:
         _rollback(db)
@@ -543,39 +580,110 @@ def _extract_memory(db: Any, conversation_id: int, agent_id: int, agent_service_
             MemoryRepository.release_lease(lease, conversation_id, memory_id)
 
 
+def _find_neighbours(db: Any, memory_id: int, app_id: int, key: SiloKey, vectors: List[List[float]],
+                     vector_db_type: str) -> Tuple[Optional[int], List[Tuple[str, str, Optional[str]]], bool]:
+    """Existing facts nearest to each candidate vector (top ``_NEIGHBOURS_PER_FACT`` each, de-duplicated by id, first
+    appearance kept), read without locks. Returns ``(silo_id, [(id, text, created_at)], skipped)``; no silo yet ->
+    ``(None, [], False)``. ``skipped`` is True only when the search failed (D-9): the error is not propagated."""
+    silo_id: Optional[int] = None
+    try:
+        _short_tx(db)
+        silo = MemorySiloService.get_silo_for_key(db, memory_id, app_id, key)
+        silo_id = silo.silo_id if silo is not None else None
+        db.commit()
+        if silo_id is None:
+            return None, [], False
+        found: List[Tuple[str, str, Optional[str]]] = []
+        if _is_qdrant(vector_db_type):
+            store = _get_vector_store(vector_db_type=vector_db_type)
+            for v in vectors:
+                found.extend((d.id, d.page_content, (d.metadata or {}).get("created_at"))
+                             for d in store.search_by_vector(f"{COLLECTION_PREFIX}{silo_id}", v, _NEIGHBOURS_PER_FACT))
+        else:
+            per_vector = MemoryRepository.search_pgvector_facts(db, silo_id, vectors, _NEIGHBOURS_PER_FACT)
+            db.commit()
+            for rows in per_vector:
+                found.extend((i, doc, (meta or {}).get("created_at")) for i, doc, meta in rows)
+        seen: set = set()
+        out = []
+        for n in found:
+            if n[0] not in seen:
+                seen.add(n[0])
+                out.append(n)
+        return silo_id, out, False
+    except Exception as exc:  # D-9: consolidation is an optimisation, never a reason to fail the extraction
+        _rollback(db)
+        logger.warning("memory extraction: neighbour search failed (%s); consolidation skipped", type(exc).__name__)
+        return silo_id, [], True
+
+
+def _consolidate(db: Any, llm: Any, silo_id: Optional[int], facts: List[str], vectors: List[List[float]],
+                 neighbours: List[Tuple[str, str, Optional[str]]], billing_user_id: Optional[int]
+                 ) -> Tuple[List[str], List[List[float]], List[str], int, int]:
+    """One LLM call deciding add / duplicate / replace per candidate. Returns ``(facts_to_insert, vectors_to_insert,
+    delete_ids, duplicates, consolidation_invalid)``. No call without candidates or neighbours. A deterministic
+    rejection or an invalid output makes everything ``add``; any other LLM error propagates (DT-8)."""
+    if not facts or not neighbours:
+        return facts, vectors, [], 0, 0
+    invalid, result = 0, None
+    try:
+        with tracing_context(enabled=False):
+            result = llm.invoke(build_consolidation_messages(facts, neighbours))
+    except Exception as exc:
+        if not _is_deterministic_rejection(exc):
+            raise
+        invalid = 1
+    finally:
+        if billing_user_id:
+            _record_usage(db, billing_user_id)
+    decisions: Dict[int, Tuple[str, List[int]]] = {}
+    if result is not None:
+        try:
+            decisions = parse_decisions(getattr(result, "content", result), len(facts), len(neighbours))
+        except ValueError:
+            invalid, decisions = 1, {}
+    plan = plan_consolidation(len(facts), [n[0] for n in neighbours], decisions)
+    new_facts = [facts[i] for i in plan.insert]
+    new_vectors = [vectors[i] for i in plan.insert]
+    inserting = {_fact_id(silo_id, f) for f in new_facts}
+    return new_facts, new_vectors, [x for x in plan.delete_ids if x not in inserting], plan.duplicates, invalid
+
+
 def _write_group(db: Any, memory: Any, key: SiloKey, ids: List[int], facts: List[str], vectors: List[List[float]],
-                 vector_db_type: str, embedding_service: Any, agent_id: int, app_id: int,
-                 conversation_id: int) -> Tuple[str, Optional[int]]:
-    """One group's write in a short bounded transaction. Returns ``(outcome, silo_id)``; outcome ``written`` or a
-    closed skip reason. Rows deleted meanwhile (reset, unlink, purge) are skipped; the remaining ones are retired
+                 delete_ids: List[str], vector_db_type: str, embedding_service: Any, agent_id: int, app_id: int,
+                 conversation_id: int) -> Tuple[str, Optional[int], int]:
+    """One group's write in a short bounded transaction: insert ``facts`` first, then delete ``delete_ids``
+    (``facts``/``vectors`` are what is to be inserted). Returns ``(outcome, silo_id, n_deleted)``; outcome ``written``
+    or a closed skip reason (``n_deleted`` is 0 unless written). Rows deleted meanwhile (reset, unlink, purge) are
+    skipped; the remaining ones are retired
     (context rows kept, the rest deleted) with the write, in the same commit."""
     try:
         _short_tx(db)
         alive = MemoryRepository.lock_existing_pending(db, ids)
         if not alive:
             db.rollback()
-            return "memory_gone", None
+            return "memory_gone", None, 0
         excluded = MemoryRepository.get_conversation_exclusion(db, conversation_id)
         if excluded is None or excluded:  # excluded meanwhile: rows are not processed (and were just dropped)
             db.rollback()
-            return ("excluded" if excluded else "memory_gone"), None
-        silo_id = None
+            return ("excluded" if excluded else "memory_gone"), None, 0
+        silo_id, n_deleted = None, 0
         if facts:
             if not MemoryRepository.association_exists(db, agent_id, memory.memory_id):
                 MemoryRepository.delete_pending_by_ids(db, alive)
                 db.commit()
-                return "memory_gone", None
+                return "memory_gone", None, 0
             # ponytail: a member removed between this check and the write can still get one write into their
             # old silo (removal purges in its own transaction); closing it needs a lock shared with removal.
             if key.kind == "u" and not _writer_has_access(db, key.user_id, app_id):
                 MemoryRepository.delete_pending_by_ids(db, alive)
                 db.commit()
-                return "access_revoked", None
+                return "access_revoked", None, 0
             silo = MemorySiloService.get_or_create_silo(db, memory, key)
             if silo is None:  # purged concurrently: drop this group (a purge must not be resurrected)
                 MemoryRepository.delete_pending_by_ids(db, alive)
                 db.commit()
-                return "memory_gone", None
+                return "memory_gone", None, 0
             silo_id = silo.silo_id
             # The shared silo lock is held only for the vector write of PRECOMPUTED vectors (no embedding call, no
             # idle-in-transaction timeout; the vector store write has a short client timeout), so a purge waits
@@ -584,15 +692,22 @@ def _write_group(db: Any, memory: Any, key: SiloKey, ids: List[int], facts: List
             if not MemoryRepository.silo_exists(db, silo_id):
                 MemoryRepository.delete_pending_by_ids(db, alive)
                 db.commit()
-                return "memory_gone", silo_id
-            _get_vector_store(vector_db_type=vector_db_type).index_precomputed(
-                f"{COLLECTION_PREFIX}{silo_id}",
-                _fact_documents(silo_id, facts, memory.memory_id, agent_id, conversation_id), vectors,
+                return "memory_gone", silo_id, 0
+            store = _get_vector_store(vector_db_type=vector_db_type)
+            collection = f"{COLLECTION_PREFIX}{silo_id}"
+            store.index_precomputed(
+                collection, _fact_documents(silo_id, facts, memory.memory_id, agent_id, conversation_id), vectors,
                 embedding_service=embedding_service)
+            if delete_ids:  # insert first, then delete; a missing id is a no-op
+                if _is_qdrant(vector_db_type):
+                    n_deleted = store.delete_ids(collection, delete_ids)
+                else:  # same transaction and commit as retire_processed
+                    # sorted: one lock order for concurrent writers of the same silo (no deadlock)
+                    n_deleted = sum(MemoryRepository.delete_pgvector_fact(db, silo_id, x) for x in sorted(delete_ids))
         MemoryRepository.retire_processed(
             db, conversation_id, memory.memory_id, key.user_id, key.external_id, alive)
         db.commit()
-        return "written", silo_id
+        return "written", silo_id, n_deleted
     except Exception:
         _rollback(db)  # rows stay for the next trigger
         raise
