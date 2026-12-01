@@ -3393,7 +3393,8 @@
       "metadataDefinition": "Iragazteko eta antolatzeko aukerako datu egituratuak."
     },
     "embeddingOriginal": "jatorrizkoa",
-    "embeddingSwapWarning": "Embedding zerbitzua aldatu duzu. Gorde siloa eta gero erabili «Bektoreak birkokatu»: bitartean kontsultek embedding zaharrak erabiltzen dituzte."
+    "embeddingSwapWarning": "Embedding zerbitzua aldatu duzu. Gorde siloa eta gero erabili «Bektoreak birkokatu»: bitartean kontsultek embedding zaharrak erabiltzen dituzte.",
+    "embeddingOriginalLabel": "Jatorrizkoa:"
   },
   "silosPage": {
     "title": "Silo-ak",

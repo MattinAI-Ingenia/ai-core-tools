@@ -111,6 +111,10 @@ class UpdateSiloSchema(BaseModel):
     description: Optional[str] = None
     type: Optional[str] = None
     output_parser_id: Optional[int] = None
+    # Editable on a LightRAG silo (the vector rebuild re-embeds everything from the
+    # graph); enforced in SiloService.create_or_update_silo. Other vector_db_types
+    # keep the immutability rule.
+    embedding_service_id: Optional[int] = None
     keywords_service_id: Optional[int] = None
     # LightRAG EXTRACT role LLM (legacy alias indexing_service_id): editable at any
     # time — it only shapes extraction of documents indexed from now on. Omitted

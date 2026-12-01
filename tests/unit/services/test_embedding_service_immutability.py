@@ -274,3 +274,11 @@ class TestDomainServiceEmbeddingServiceGuard:
         """Legacy domain with no embedding_service_id stored — guard must not fire."""
         result = self._call_update(None, 42)
         assert result is not None
+
+
+def test_update_schema_accepts_the_embedding_service_field():
+    """The update schema must carry embedding_service_id, or the LightRAG swap is
+    silently dropped by Pydantic before it reaches the service."""
+    from schemas.silo_schemas import UpdateSiloSchema
+
+    assert UpdateSiloSchema(name="s", embedding_service_id=99).embedding_service_id == 99

@@ -395,13 +395,26 @@ def lightrag_silo_lock(silo_id: int, action: str):
 LIGHTRAG_PREFLIGHT_TIMEOUT_SECONDS = 30
 
 
-def ensure_lightrag_services_reachable(silo: Optional[Silo]) -> None:
+def silo_allows_embedding_swap(silo: Optional[Silo]) -> bool:
+    """True when the silo's embedding service may be swapped after creation.
+
+    Only LightRAG: the vector rebuild (its repair path) re-embeds everything from the
+    knowledge graph. Every other vector_db_type keeps the strict immutability rule,
+    because the embedding model fixes the dimensions of all indexed vectors.
+    """
+    return _resolve_vector_db_type(silo) == 'LIGHTRAG'
+
+
+def ensure_lightrag_services_reachable(silo: Optional[Silo], embedding_only: bool = False) -> None:
     """Before a LightRAG ingest or delete, make one test call to the silo's extract LLM and one
     to its embedding service, so a revoked key, an exhausted quota or a vanished model is
     reported up front (503 naming the service) instead of freezing the run halfway.
 
     A failure whose fix is on the service (key, quota) is also stored on it (``last_error``),
     which the repository page shows. A retired service raises ``ServiceRetiredError`` (409).
+
+    ``embedding_only`` (the vector rebuild) skips the extract LLM: the rebuild re-embeds
+    chunks already extracted, so it never calls that LLM.
     """
     if silo is None or _resolve_vector_db_type(silo) != 'LIGHTRAG':
         return
@@ -409,13 +422,17 @@ def ensure_lightrag_services_reachable(silo: Optional[Silo]) -> None:
     from models.ai_service import AIService  # noqa: PLC0415
     from tools.aiServiceTools import create_llm_from_service, get_embedding  # noqa: PLC0415
 
-    checks = (
-        (AIService, silo.extract_service or silo.indexing_service, "Extract AI service",
-         lambda s: create_llm_from_service(s, temperature=0).invoke("Hello"),
-         " Select another Extract AI service in the repository settings or fix this one."),
-        (EmbeddingService, silo.embedding_service, "Embedding service",
-         lambda s: get_embedding("ping", s), ""),
-    )
+    checks = []
+    if not embedding_only:
+        checks.append((
+            AIService, silo.extract_service or silo.indexing_service, "Extract AI service",
+            lambda s: create_llm_from_service(s, temperature=0).invoke("Hello"),
+            " Select another Extract AI service in the repository settings or fix this one.",
+        ))
+    checks.append((
+        EmbeddingService, silo.embedding_service, "Embedding service",
+        lambda s: get_embedding("ping", s), "",
+    ))
     for model, service, role, call, hint in checks:
         if service is None:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1309,7 +1326,7 @@ class SiloService:
                 # A LightRAG silo may swap its embedding service: the vector rebuild
                 # (its repair path) re-embeds everything from the graph. Every other
                 # vector_db_type keeps the pre-existing immutability rule.
-                if _resolve_vector_db_type(silo) != 'LIGHTRAG':
+                if not silo_allows_embedding_swap(silo):
                     assert_embedding_service_immutable(
                         silo.embedding_service_id, silo_data.get('embedding_service_id'), "silo"
                     )

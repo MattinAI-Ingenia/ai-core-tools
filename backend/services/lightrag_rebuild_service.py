@@ -61,7 +61,7 @@ class LightRagRebuildService:
     def estimate_rebuild(db, silo) -> Dict[str, Any]:
         """Counts, tokens (≈ chars/4), seconds and cost of a full vector rebuild."""
         LightRagRebuildService._require_lightrag(silo)
-        ensure_lightrag_services_reachable(silo)
+        ensure_lightrag_services_reachable(silo, embedding_only=True)
         store = LightRagRebuildService._open_store(silo)
         collection = f"silo_{silo.silo_id}"
         # rebuilding_vector_storage=True: an inconsistent silo must still be openable.
@@ -180,7 +180,7 @@ class LightRagRebuildService:
 
         try:
             # Fail before the worker starts: a dead service means the rebuild cannot run.
-            ensure_lightrag_services_reachable(silo)
+            ensure_lightrag_services_reachable(silo, embedding_only=True)
         except Exception:
             LightRagRebuildService._update_silo(silo_id, {"rebuild_state": None, "rebuild_progress": None})
             raise

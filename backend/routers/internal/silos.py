@@ -13,7 +13,7 @@ import asyncio
 
 from services.silo_service import (
     SiloService, ResourceIndexingError, ensure_not_lightrag, LIGHTRAG_UNSUPPORTED_REINDEX_DETAIL,
-    _end_read_transaction_before_lightrag,
+    _end_read_transaction_before_lightrag, silo_allows_embedding_swap,
 )
 from services.silo_export_service import SiloExportService
 from services.silo_import_service import SiloImportService
@@ -259,7 +259,8 @@ async def update_silo(
         existing_silo = SiloService.get_silo(silo_id, db)
         if existing_silo:
             assert_vector_db_type_immutable(existing_silo.vector_db_type, raw_body.get('vector_db_type'), "silo")
-            assert_embedding_service_immutable(existing_silo.embedding_service_id, raw_body.get('embedding_service_id'), "silo")
+            if not silo_allows_embedding_swap(existing_silo):
+                assert_embedding_service_immutable(existing_silo.embedding_service_id, raw_body.get('embedding_service_id'), "silo")
 
         silo = SiloService.create_or_update_silo_router(app_id, silo_id, silo_data, db)
         logger.info(f"Silo updated successfully: {silo.silo_id}")

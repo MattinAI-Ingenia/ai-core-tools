@@ -3393,7 +3393,8 @@
       "metadataDefinition": "Optional structured data for filtering and organization."
     },
     "embeddingOriginal": "original",
-    "embeddingSwapWarning": "You changed the embedding service. Save the silo and then use \"Regenerate vectors\" — until then, queries keep using the old embeddings."
+    "embeddingSwapWarning": "You changed the embedding service. Save the silo and then use \"Regenerate vectors\" — until then, queries keep using the old embeddings.",
+    "embeddingOriginalLabel": "Original:"
   },
   "silosPage": {
     "title": "Silos",

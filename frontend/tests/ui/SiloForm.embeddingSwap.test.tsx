@@ -53,6 +53,9 @@ describe('SiloForm embedding swap on LightRAG silos', () => {
     expect(select).toBeEnabled();
     await screen.findByText(tr('siloFormPage.help.embeddingServiceSwappable'));
     expect(screen.getByText((_, el) => el?.textContent === 'Old embed (openai) · original')).toBeInTheDocument();
+    // The original service is also shown below the select, with its name emphasized.
+    const hint = screen.getByText((_, el) => el?.textContent === `${tr('siloFormPage.embeddingOriginalLabel')} Old embed`);
+    expect(hint.querySelector('.font-semibold')?.textContent).toBe('Old embed');
   });
 
   it('shows the regeneration warning and sends the new embedding on save', async () => {
