@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { apiService } from '../services/api';
 import { useApiMutation } from '../hooks/useApiMutation';
@@ -9,6 +9,7 @@ import Title from '../components/ui/Title';
 import { LoadingState } from '../components/ui/LoadingState';
 import Alert from '../components/ui/Alert';
 import type { ServiceLifecycleWarning } from '../types/services';
+import type { ServiceHealth } from '../types/services';
 import ServiceLifecycleAlert from '../components/services/ServiceLifecycleAlert';
 import SiloRebuildPanel from '../components/silo/SiloRebuildPanel';
 
@@ -33,6 +34,7 @@ interface Silo {
   vector_db_options?: VectorDbOption[];
   transcription_service_id?: number | null;
   video_ai_service_id?: number | null;
+  health?: ServiceHealth;
   ai_services?: { service_id: number; name: string; supports_video?: boolean }[];
   lifecycle_warnings?: ServiceLifecycleWarning[];
 }
@@ -161,6 +163,29 @@ function SiloFormPage() {
 
 
       {silo && <ServiceLifecycleAlert warnings={silo.lifecycle_warnings} variant="full" />}
+
+      {/* Service-failure warning: the detail page must show what the list badge shows,
+          plus where to fix it (the embedding service cannot be swapped after creation). */}
+      {silo?.health?.status === 'warning' && (
+        <Alert
+          type="warning"
+          title={t('serviceFailure.badge')}
+          message={
+            <>
+              {silo.health.message}
+              {silo.health.source === 'embedding_service' && (
+                <>
+                  {' '}
+                  <Link to={`/apps/${appId}/settings/embedding-services`} className="underline">
+                    {t('serviceFailure.embeddingFixLink')}
+                  </Link>
+                </>
+              )}
+            </>
+          }
+          className="mt-4"
+        />
+      )}
 
       {isEditing && appId && silo?.vector_db_type === 'LIGHTRAG' && siloId && (
         <SiloRebuildPanel

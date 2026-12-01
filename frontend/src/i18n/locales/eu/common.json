@@ -28,7 +28,8 @@
   "serviceFailure": {
     "contactIt": "Jarri harremanetan administratzailearekin.",
     "repairLink": "Berrikusi konfigurazioa",
-    "badge": "Zerbitzu-errorea"
+    "badge": "Zerbitzu-errorea",
+    "embeddingFixLink": "Konpondu embedding zerbitzua"
   },
   "siloRebuild": {
     "title": "Bektoreak birsortu",

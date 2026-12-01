@@ -28,7 +28,8 @@
   "serviceFailure": {
     "contactIt": "Please contact your administrator.",
     "repairLink": "Review the configuration",
-    "badge": "Service failure"
+    "badge": "Service failure",
+    "embeddingFixLink": "Fix the embedding service"
   },
   "siloRebuild": {
     "title": "Regenerate vectors",
@@ -712,10 +713,22 @@
       },
       "whenFound": "When found",
       "strategies": {
-        "redact": { "label": "Redact", "hint": "Replace with [REDACTED_EMAIL]" },
-        "mask": { "label": "Mask", "hint": "Keep the last characters, e.g. ****-1234" },
-        "hash": { "label": "Hash", "hint": "Replace with a stable hash" },
-        "block": { "label": "Block", "hint": "Stop the run when personal data is found" }
+        "redact": {
+          "label": "Redact",
+          "hint": "Replace with [REDACTED_EMAIL]"
+        },
+        "mask": {
+          "label": "Mask",
+          "hint": "Keep the last characters, e.g. ****-1234"
+        },
+        "hash": {
+          "label": "Hash",
+          "hint": "Replace with a stable hash"
+        },
+        "block": {
+          "label": "Block",
+          "hint": "Stop the run when personal data is found"
+        }
       },
       "applyTo": "Apply to",
       "userMessages": "User messages",
@@ -1673,8 +1686,12 @@
         "title": "Delete file",
         "message": "Are you sure you want to delete \"{{name}}\"? This action cannot be undone."
       },
-      "createFolder": { "title": "Create folder" },
-      "renameFolder": { "title": "Rename folder" },
+      "createFolder": {
+        "title": "Create folder"
+      },
+      "renameFolder": {
+        "title": "Rename folder"
+      },
       "deleteFolder": {
         "title": "Delete folder",
         "message": "Are you sure you want to delete the folder \"{{name}}\"? This will also delete all files and subfolders inside it."
@@ -1683,13 +1700,21 @@
         "title": "Delete media",
         "message": "Are you sure you want to delete \"{{name}}\"? This action cannot be undone."
       },
-      "moveFolder": { "title": "Move folder" },
-      "moveMedia": { "title": "Move media" },
-      "moveFile": { "title": "Move file" },
+      "moveFolder": {
+        "title": "Move folder"
+      },
+      "moveMedia": {
+        "title": "Move media"
+      },
+      "moveFile": {
+        "title": "Move file"
+      },
       "moveTo": "Move \"{{name}}\" to:",
       "folderName": "Folder name",
       "folderNamePlaceholder": "Enter folder name",
-      "uploadMedia": { "title": "Upload media" }
+      "uploadMedia": {
+        "title": "Upload media"
+      }
     },
     "upload": {
       "file": "File upload",
@@ -4672,7 +4697,12 @@
     "waitingForResult": "waiting for result…",
     "waitingForApproval": "waiting for your approval…",
     "completed": "Completed",
-    "labels": { "code": "Code", "input": "Input", "output": "Output", "reason": "Reason" }
+    "labels": {
+      "code": "Code",
+      "input": "Input",
+      "output": "Output",
+      "reason": "Reason"
+    }
   },
   "playgroundMedia": {
     "title": "Upload Media",

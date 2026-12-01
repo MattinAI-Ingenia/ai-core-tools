@@ -28,7 +28,8 @@
   "serviceFailure": {
     "contactIt": "Contacta con tu administrador.",
     "repairLink": "Revisar la configuración",
-    "badge": "Fallo de servicio"
+    "badge": "Fallo de servicio",
+    "embeddingFixLink": "Arreglar el servicio de embeddings"
   },
   "siloRebuild": {
     "title": "Regenerar vectores",
@@ -712,10 +713,22 @@
       },
       "whenFound": "Al encontrar datos",
       "strategies": {
-        "redact": { "label": "Redactar", "hint": "Sustituir por [REDACTED_EMAIL]" },
-        "mask": { "label": "Enmascarar", "hint": "Conservar los últimos caracteres, p. ej., ****-1234" },
-        "hash": { "label": "Aplicar hash", "hint": "Sustituir por un hash estable" },
-        "block": { "label": "Bloquear", "hint": "Detener la ejecución al encontrar datos personales" }
+        "redact": {
+          "label": "Redactar",
+          "hint": "Sustituir por [REDACTED_EMAIL]"
+        },
+        "mask": {
+          "label": "Enmascarar",
+          "hint": "Conservar los últimos caracteres, p. ej., ****-1234"
+        },
+        "hash": {
+          "label": "Aplicar hash",
+          "hint": "Sustituir por un hash estable"
+        },
+        "block": {
+          "label": "Bloquear",
+          "hint": "Detener la ejecución al encontrar datos personales"
+        }
       },
       "applyTo": "Aplicar a",
       "userMessages": "Mensajes de usuario",
@@ -1673,8 +1686,12 @@
         "title": "Eliminar archivo",
         "message": "¿Seguro que quieres eliminar \"{{name}}\"? Esta acción no se puede deshacer."
       },
-      "createFolder": { "title": "Crear carpeta" },
-      "renameFolder": { "title": "Cambiar nombre de carpeta" },
+      "createFolder": {
+        "title": "Crear carpeta"
+      },
+      "renameFolder": {
+        "title": "Cambiar nombre de carpeta"
+      },
       "deleteFolder": {
         "title": "Eliminar carpeta",
         "message": "¿Seguro que quieres eliminar la carpeta \"{{name}}\"? También se eliminarán todos los archivos y subcarpetas que contiene."
@@ -1683,13 +1700,21 @@
         "title": "Eliminar contenido multimedia",
         "message": "¿Seguro que quieres eliminar \"{{name}}\"? Esta acción no se puede deshacer."
       },
-      "moveFolder": { "title": "Mover carpeta" },
-      "moveMedia": { "title": "Mover contenido multimedia" },
-      "moveFile": { "title": "Mover archivo" },
+      "moveFolder": {
+        "title": "Mover carpeta"
+      },
+      "moveMedia": {
+        "title": "Mover contenido multimedia"
+      },
+      "moveFile": {
+        "title": "Mover archivo"
+      },
       "moveTo": "Mover \"{{name}}\" a:",
       "folderName": "Nombre de la carpeta",
       "folderNamePlaceholder": "Introduce el nombre de la carpeta",
-      "uploadMedia": { "title": "Subir contenido multimedia" }
+      "uploadMedia": {
+        "title": "Subir contenido multimedia"
+      }
     },
     "upload": {
       "file": "Subir archivo",
@@ -4672,7 +4697,12 @@
     "waitingForResult": "esperando el resultado…",
     "waitingForApproval": "esperando tu aprobación…",
     "completed": "Completada",
-    "labels": { "code": "Código", "input": "Entrada", "output": "Salida", "reason": "Motivo" }
+    "labels": {
+      "code": "Código",
+      "input": "Entrada",
+      "output": "Salida",
+      "reason": "Motivo"
+    }
   },
   "playgroundMedia": {
     "title": "Subir contenido multimedia",
