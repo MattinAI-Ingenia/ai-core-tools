@@ -18,6 +18,7 @@ import { errorMessage } from '../constants/messages';
 import type { AgentMCPUsage } from '../core/types';
 import type { ServiceLifecycleWarning } from '../types/services';
 import type { ServiceHealth } from '../types/services';
+import ServiceHealthBadge from '../components/services/ServiceHealthBadge';
 import ServiceLifecycleAlert from '../components/services/ServiceLifecycleAlert';
 import Title from '../components/ui/Title';
 import LoadingState from '../components/ui/LoadingState';
@@ -365,7 +366,7 @@ function AgentsPage() {
                     )}
                     {agent.service_health?.status === 'warning' && agent.service_health.message && (
                       <span
-                        className="inline-block w-2 h-2 rounded-full bg-red-600 dark:bg-red-400 shrink-0"
+                        className="inline-block w-2 h-2 rounded-full bg-red-600 dark:bg-red-400 shrink-0 ml-2"
                         title={agent.service_health.message}
                       >
                         <span className="sr-only">{agent.service_health.message}</span>
@@ -446,6 +447,11 @@ function AgentsPage() {
           {
             header: t('agentsPage.columns.status'),
             render: (agent) => {
+              // A proven service failure is the row's status: it overrides the
+              // green Active pill, same as the silos/repositories lists.
+              if (agent.service_health?.status === 'warning' && agent.service_health.message) {
+                return <ServiceHealthBadge health={agent.service_health} />;
+              }
               const status = agentRowStatus(agent);
               const inoperative = status.kind === 'inoperative';
               return (

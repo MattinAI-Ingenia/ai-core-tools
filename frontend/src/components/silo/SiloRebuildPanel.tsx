@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { toast } from 'sonner';
 
 import { apiService, type LightragRebuildEstimate, type LightragRebuildStatus } from '../../services/api';
 import { useAppRole } from '../../hooks/useAppRole';
@@ -93,6 +94,7 @@ function SiloRebuildPanel({ appId, siloId, onComplete }: SiloRebuildPanelProps) 
             setRunning(false);
             setFinished(true);
             if (status.error) setFinishedError(status.error);
+            else toast.success(t('siloRebuild.done'), { position: 'top-right' });
             onCompleteRef.current();
           }
         } catch {
@@ -128,6 +130,7 @@ function SiloRebuildPanel({ appId, siloId, onComplete }: SiloRebuildPanelProps) 
         setRunning(false);
         setFinished(true);
         if (status.error) setFinishedError(status.error);
+        else toast.success(t('siloRebuild.done'), { position: 'top-right' });
         onCompleteRef.current();
       }
     } catch (err) {

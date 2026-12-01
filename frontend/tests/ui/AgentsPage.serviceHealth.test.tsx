@@ -49,7 +49,8 @@ describe('Agents page: service-failure accent', () => {
   it('the warning agent row gets the red accent and the failure as tooltip', async () => {
     setup([WARNING_AGENT, HEALTHY_AGENT]);
     expect(await screen.findByText('Fixer')).toBeInTheDocument();
-    const name = screen.getByTitle('AI service "glm" failed: quota exhausted');
+    const name = screen.getAllByTitle('AI service "glm" failed: quota exhausted')
+      .find((el) => el.className.includes('bg-red-600'))!;
     expect(name).toBeInTheDocument();
     const row = name.closest('tr');
     expect(row).not.toBeNull();
@@ -57,5 +58,22 @@ describe('Agents page: service-failure accent', () => {
     // The healthy agent keeps the plain row.
     const calmRow = screen.getByText('Calm').closest('tr');
     expect(calmRow!.className).not.toContain('border-l-red-600');
+  });
+
+  it('shows the service-failure badge instead of Active for a broken agent', async () => {
+    setup([WARNING_AGENT, HEALTHY_AGENT]);
+    expect(await screen.findByText(tr('serviceFailure.badge'))).toBeInTheDocument();
+    // No green "Active" pill on the broken row (the badge column of that row).
+    const row = screen.getAllByTitle('AI service "glm" failed: quota exhausted')[0].closest('tr')!;
+    expect(row.textContent).not.toContain(tr('agentsPage.active'));
+    // The healthy agent still shows Active.
+    expect(screen.getByText('Calm').closest('tr')!.textContent).toContain(tr('agentsPage.active'));
+  });
+
+  it('separates the failure dot from the agent name', async () => {
+    setup([WARNING_AGENT]);
+    const dot = (await screen.findAllByTitle('AI service "glm" failed: quota exhausted'))
+      .find((el) => el.className.includes('bg-red-600'))!;
+    expect(dot.className).toMatch(/\bml-2\b/);
   });
 });

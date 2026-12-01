@@ -2,9 +2,15 @@ import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+
+import { toast } from 'sonner';
+
 import SiloRebuildPanel from '../../src/components/silo/SiloRebuildPanel';
 import { apiMock } from './apiMock';
 import { renderWithProviders, tr } from './testUtils';
+
+const toastSuccessSpy = vi.mocked(toast.success);
 
 const ESTIMATE = {
   entities: 12,
@@ -92,6 +98,8 @@ describe('Silo vector rebuild panel', () => {
     // The settling poll ticks every 2 s.
     await waitFor(() => expect(onComplete).toHaveBeenCalled(), { timeout: 4000 });
     expect(await screen.findByText(tr('siloRebuild.done'))).toBeInTheDocument();
+    // A success toast confirms the completion, top-right like the user asked.
+    expect(toastSuccessSpy).toHaveBeenCalledWith(tr('siloRebuild.done'), { position: 'top-right' });
   });
 });
 
