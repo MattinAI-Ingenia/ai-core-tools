@@ -423,7 +423,8 @@ class MemoryService:
     def reset_memory(app_id: int, memory_id: int) -> bool:
         """Empty every silo of a memory (all users/keys); the memory and its agent links stay.
 
-        Pending turns are untouched (processed turns no longer exist). Blocking: run off the event loop.
+        Buffered turns are untouched: neither pending turns nor context rows (already processed, never extracted
+        again). Blocking: run off the event loop.
 
         Returns:
             False if the memory does not exist in the app.

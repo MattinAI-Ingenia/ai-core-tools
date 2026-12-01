@@ -14,6 +14,10 @@ from repositories.internal_chat_repository import set_local_timeouts
 # Namespace (first int4 key) of the per-silo advisory lock shared by purge/reset and the memory writer.
 MEMORY_SILO_LOCK_NS = 0x4D454D53
 
+# Processed turns kept per (conversation, memory, silo key) as extraction context (rows with ``processed_at`` set).
+# Fixed value, not configurable.
+MEMORY_CONTEXT_TURNS = 2
+
 
 def _pg_collection_name(silo_id: int) -> str:
     """PGVector collection of a silo (keep in sync with ``COLLECTION_PREFIX`` in services/silo_service.py)."""
@@ -510,31 +514,72 @@ class MemoryRepository:
 
     @staticmethod
     def count_complete_pending(db: Session, conversation_id: int, memory_id: int) -> int:
-        """Completed buffered turns of (conversation, memory)."""
+        """Completed buffered turns of (conversation, memory); context rows excluded."""
         return db.query(func.count(MemoryPendingTurn.id)).filter(
             MemoryPendingTurn.conversation_id == conversation_id,
             MemoryPendingTurn.memory_id == memory_id,
             MemoryPendingTurn.assistant_text.isnot(None),
+            MemoryPendingTurn.processed_at.is_(None),
         ).scalar() or 0
 
     @staticmethod
     def pending_counts(db: Session, conversation_id: int, memory_ids: List[int]) -> Dict[int, Tuple[int, int]]:
-        """``{memory_id: (buffered, completed)}`` for a conversation (one grouped indexed query)."""
+        """``{memory_id: (buffered, completed)}`` for a conversation, context rows excluded (one grouped query)."""
         rows = db.query(
             MemoryPendingTurn.memory_id, func.count(MemoryPendingTurn.id),
             func.count(MemoryPendingTurn.assistant_text),
         ).filter(MemoryPendingTurn.conversation_id == conversation_id,
-                 MemoryPendingTurn.memory_id.in_(memory_ids)).group_by(MemoryPendingTurn.memory_id).all()
+                 MemoryPendingTurn.memory_id.in_(memory_ids),
+                 MemoryPendingTurn.processed_at.is_(None)).group_by(MemoryPendingTurn.memory_id).all()
         return {memory_id: (total, complete) for memory_id, total, complete in rows}
 
     @staticmethod
     def read_complete_batch(db: Session, conversation_id: int, memory_id: int, limit: int) -> List[MemoryPendingTurn]:
-        """The oldest ``limit`` completed buffered turns of (conversation, memory). Plain read: no row locks."""
+        """The oldest ``limit`` completed buffered turns of (conversation, memory), context rows excluded.
+        Plain read: no row locks."""
         return db.query(MemoryPendingTurn).filter(
             MemoryPendingTurn.conversation_id == conversation_id,
             MemoryPendingTurn.memory_id == memory_id,
             MemoryPendingTurn.assistant_text.isnot(None),
+            MemoryPendingTurn.processed_at.is_(None),
         ).order_by(MemoryPendingTurn.id).limit(limit).all()
+
+    @staticmethod
+    def read_context_turns(db: Session, conversation_id: int, memory_id: int) -> List[MemoryPendingTurn]:
+        """Context rows (already processed) of (conversation, memory), ascending id. Plain read: no row locks."""
+        return db.query(MemoryPendingTurn).filter(
+            MemoryPendingTurn.conversation_id == conversation_id,
+            MemoryPendingTurn.memory_id == memory_id,
+            MemoryPendingTurn.processed_at.isnot(None),
+        ).order_by(MemoryPendingTurn.id).all()
+
+    @staticmethod
+    def retire_processed(
+        db: Session, conversation_id: int, memory_id: int, silo_user_id: Optional[int],
+        external_id: Optional[str], ids: List[int],
+    ) -> None:
+        """Success path of an extraction (no commit): drop the silo key's old context rows, keep the newest
+        ``MEMORY_CONTEXT_TURNS`` of ``ids`` as context (``processed_at`` set) and delete the rest.
+
+        The old context rows were not locked by the caller: SKIP LOCKED avoids a lock-order inversion (deadlock)
+        with purges/cascades that lock them first; a skipped row is being deleted by that purge anyway."""
+        old_context = select(MemoryPendingTurn.id).where(
+            MemoryPendingTurn.conversation_id == conversation_id,
+            MemoryPendingTurn.memory_id == memory_id,
+            MemoryPendingTurn.silo_user_id.is_not_distinct_from(silo_user_id),
+            MemoryPendingTurn.external_id.is_not_distinct_from(external_id),
+            MemoryPendingTurn.processed_at.isnot(None),
+        ).with_for_update(skip_locked=True)
+        db.execute(delete(MemoryPendingTurn).where(MemoryPendingTurn.id.in_(old_context))
+                   .execution_options(synchronize_session=False))
+        keep = sorted(ids, reverse=True)[:MEMORY_CONTEXT_TURNS]
+        if keep:
+            db.execute(update(MemoryPendingTurn).where(MemoryPendingTurn.id.in_(keep))
+                       .values(processed_at=func.now()).execution_options(synchronize_session=False))
+        rest = [i for i in ids if i not in keep]
+        if rest:
+            db.execute(delete(MemoryPendingTurn).where(MemoryPendingTurn.id.in_(rest))
+                       .execution_options(synchronize_session=False))
 
     @staticmethod
     def lock_existing_pending(db: Session, ids: List[int]) -> List[int]:
