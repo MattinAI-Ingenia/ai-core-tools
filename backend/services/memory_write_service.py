@@ -319,7 +319,9 @@ def _normalise_fact(fact: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", fact).lower().split())
 
 
-_FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
+# No \s* around the group: that form backtracks cubically on long whitespace runs (ReDoS with the GIL held);
+# json.loads already ignores the surrounding whitespace.
+_FENCE = re.compile(r"^```(?:json)?(.*)```$", re.DOTALL | re.IGNORECASE)
 
 
 def parse_facts(content: Any) -> Tuple[List[str], int]:
