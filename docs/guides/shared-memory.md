@@ -81,8 +81,6 @@ Sub-agents (agent-as-tool) get their own memory tools with the identity of the t
 
 Limits: `AICT_MEMORY_MAX_FACTS_PER_EXTRACTION` (20), `AICT_MEMORY_MAX_CHARS_PER_FACT` (500), turn text 8000 chars, at most 200 buffered turns per conversation (oldest dropped). Buffered rows of conversations that never reach N stay until the conversation is deleted (there is no age-based sweep).
 
-Quality is measured with a benchmark in `tests/evals/memory/` (see its README): overall pass rate 0.44 with the old code (on the 18 cases that existed then) and 0.90 now (on the current 20-case set), with a small local model.
-
 ## Consolidation
 
 Before writing, the extraction compares each new fact with what the silo already knows, so the memory does not fill with duplicates or stale values.

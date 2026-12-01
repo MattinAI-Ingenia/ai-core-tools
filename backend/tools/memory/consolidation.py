@@ -1,4 +1,4 @@
-"""Pure consolidation logic shared by the memory write worker and tests/evals/memory/run_eval.py.
+"""Pure consolidation logic of the memory write worker (no DB, no network; also reusable by offline evaluations).
 
 Before new facts are stored, an LLM compares them with their stored neighbours
 and picks add / duplicate / replace for each. The prompt is fixed. All texts are
