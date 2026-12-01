@@ -237,16 +237,18 @@ class LightRagRebuildService:
                 from lightrag.tools.rebuild_vdb import DEFAULT_BATCH_SIZE  # noqa: WPS433
 
                 graph = rag.chunk_entity_relation_graph
+                # 1.5.8 removed the global_config attribute; build it once for both vdb rebuilds
+                global_config = rag._build_global_config()
                 started_at = _rebuild_started_at(
                     db.query(Silo.rebuild_progress).filter(Silo.silo_id == silo_id).scalar()
                 )
                 started_iso = started_at.isoformat() if started_at else datetime.now().isoformat()
                 await rvdb.rebuild_entities_vdb(
-                    graph, rag.entities_vdb, rag.global_config,
+                    graph, rag.entities_vdb, global_config,
                     progress_callback=LightRagRebuildService._progress_callback(silo_id, "entities", started_iso),
                 )
                 await rvdb.rebuild_relationships_vdb(
-                    graph, rag.relationships_vdb, rag.global_config,
+                    graph, rag.relationships_vdb, global_config,
                     progress_callback=LightRagRebuildService._progress_callback(silo_id, "relationships", started_iso),
                 )
                 await rvdb.rebuild_chunks_vdb(

@@ -39,7 +39,7 @@ def _fake_rag(labels, nodes, edges, chunk_rows):
     rag.relationships_vdb = MagicMock()
     rag.chunks_vdb = MagicMock()
     rag.text_chunks = kv
-    rag.global_config = {"fake": True}
+    rag._build_global_config.return_value = {"fake": True}
     return rag
 
 
@@ -196,8 +196,10 @@ class TestRunRebuild:
         monkeypatch.setattr(LightRagRebuildService, "_open_store", staticmethod(lambda s: store))
 
         import lightrag.tools.rebuild_vdb as rvdb
+        rvdb_mocks = {}
         for name in ("rebuild_entities_vdb", "rebuild_relationships_vdb", "rebuild_chunks_vdb"):
-            setattr(rvdb, name, MagicMock(side_effect=AsyncCounter(name)))
+            rvdb_mocks[name] = MagicMock(side_effect=AsyncCounter(name))
+            setattr(rvdb, name, rvdb_mocks[name])
         progress = []
         monkeypatch.setattr(
             LightRagRebuildService, "_set_rebuild_progress",
@@ -206,6 +208,8 @@ class TestRunRebuild:
         monkeypatch.setattr(module.ServiceHealthService, "record_success", staticmethod(lambda *a: None))
 
         LightRagRebuildService._run_rebuild(66)
+        self._last_rag = rag
+        self._rvdb_mocks = rvdb_mocks
         return session, progress
 
     def test_success_clears_state_and_last_error(self, monkeypatch):
@@ -214,6 +218,12 @@ class TestRunRebuild:
         final = updates[-1]
         assert final["rebuild_state"] is None
         assert final["last_error"] is None
+
+    def test_uses_the_158_config_builder(self, monkeypatch):
+        # 1.5.8 removed rag.global_config; the config must come from the builder
+        self._run(monkeypatch)
+        self._last_rag._build_global_config.called is True
+        assert self._rvdb_mocks["rebuild_entities_vdb"].call_args.args[2] == {"fake": True}
 
     def test_progress_was_reported(self, monkeypatch):
         session, progress = self._run(monkeypatch)
