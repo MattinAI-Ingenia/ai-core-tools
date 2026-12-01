@@ -5,6 +5,7 @@ The LLM and the vector store are deterministic fakes.
 """
 import json
 import logging
+import re
 import threading
 import time
 import uuid
@@ -156,6 +157,14 @@ def _rows(w, memory_id=None):
         s.close()
 
 
+def _unprocessed(w, memory_id):
+    return [r for r in _rows(w, memory_id) if r.processed_at is None]
+
+
+def _context(w, memory_id):
+    return [r for r in _rows(w, memory_id) if r.processed_at is not None]
+
+
 def _silos(w):
     s = SessionLocal()
     try:
@@ -186,16 +195,20 @@ def test_cadence_and_window(world, fakes):
     assert fakes.llm.calls == [] and len(_rows(w, w.m3)) == 2
     _add(w, w.m3, 1, start=2)
     mws._extract_conversation(w.conv)
-    assert len(fakes.llm.calls) == 1 and _rows(w, w.m3) == []
+    assert len(fakes.llm.calls) == 1 and _unprocessed(w, w.m3) == [] and len(_context(w, w.m3)) == 2
     human = _human(fakes.llm.calls[0])
     assert human.startswith("<conversation>") and human.count("User: ") == 3
-    assert "User: u0" in human and "Assistant: a2" in human
+    assert re.search(r"^\[\d{4}-\d{2}-\d{2}\] User: u0$", human, flags=re.M) and "Assistant: a2" in human
     assert mws.FORMAT_SUFFIX in fakes.llm.calls[0][0].content and fakes.llm.calls[0][0].content.startswith("prompt")
     _add(w, w.m3, 3, start=3)
     mws._extract_conversation(w.conv)
     assert len(fakes.llm.calls) == 2
     second = _human(fakes.llm.calls[1])
-    assert "User: u3" in second and "User: u5" in second and "u0" not in second  # only turns 4-6
+    ctx, conv = second.split("<conversation>", 1)
+    assert second.startswith("<context>") and "User: u1" in ctx and "User: u2" in ctx  # the 2 newest of batch 1
+    assert "User: u3" in conv and "User: u5" in conv and "u0" not in second  # only turns 4-6 are extracted
+    assert "u1" not in conv and "u2" not in conv
+    assert all(re.match(r"\[\d{4}-\d{2}-\d{2}\] User: ", ln) for ln in second.split("\n") if "User: " in ln)
 
 
 def test_independent_cadence_per_memory(world, fakes):
@@ -204,7 +217,7 @@ def test_independent_cadence_per_memory(world, fakes):
     _add(w, w.m3, 2)
     mws._extract_conversation(w.conv)
     assert len(fakes.llm.calls) == 1  # only the N=2 memory fired
-    assert _rows(w, w.m2) == [] and len(_rows(w, w.m3)) == 2
+    assert _unprocessed(w, w.m2) == [] and len(_context(w, w.m2)) == 2 and len(_rows(w, w.m3)) == 2
 
 
 # ---- AC-22 -----------------------------------------------------------------------------------
@@ -219,7 +232,7 @@ def test_concurrent_triggers_process_each_turn_once(world, monkeypatch):
     ts = [threading.Thread(target=mws._extract_conversation, args=(w.conv,)) for _ in range(2)]
     [t.start() for t in ts]
     [t.join(30) for t in ts]
-    assert len(llm.calls) == 1 and _rows(w, w.m3) == []
+    assert len(llm.calls) == 1 and _unprocessed(w, w.m3) == [] and len(_context(w, w.m3)) == 2
 
 
 # ---- AC-23 / AC-26 ---------------------------------------------------------------------------
@@ -234,11 +247,12 @@ def test_failure_keeps_rows_and_next_trigger_includes_them(world, fakes, caplog)
     _add(w, w.m3, 1, start=3)
     mws._extract_conversation(w.conv)
     assert "User: u0" in _human(fakes.llm.calls[-1]) and "User: u3" in _human(fakes.llm.calls[-1])
-    assert _rows(w, w.m3) == [] and fakes.store.all_facts() == ["ok"]
+    assert _unprocessed(w, w.m3) == [] and len(_context(w, w.m3)) == 2 and fakes.store.all_facts() == ["ok"]
 
 
 @pytest.mark.parametrize("bad", ["not json", '{"facts": "x"}', '{"facts": [1]}', '{"facts": [], "extra": 1}', "[]", ""])
-def test_invalid_output_writes_nothing_and_drops_the_batch(world, fakes, caplog, bad):
+def test_invalid_output_writes_nothing_and_drops_the_batch(  # AC-9
+        world, fakes, caplog, bad):
     w = world
     _add(w, w.m3, 3)
     fakes.llm.answer = lambda msgs: bad
@@ -257,7 +271,7 @@ def test_caps_fences_and_dedupe(world, fakes, monkeypatch):
     _add(w, w.m3, 3)
     mws._extract_conversation(w.conv)
     assert sorted(fakes.store.all_facts()) == ["Likes Tea", "xxxxxxxxxx"]
-    assert _rows(w, w.m3) == []
+    assert _unprocessed(w, w.m3) == [] and len(_context(w, w.m3)) == 2
     # an identical fact in a later extraction upserts the same id
     fakes.llm.answer = lambda msgs: json.dumps({"facts": ["LIKES TEA"]})
     _add(w, w.m3, 3, start=3)
@@ -360,7 +374,8 @@ def test_retired_extraction_llm_or_embedding_skipped(world, fakes, caplog):
 
 # ---- writer guards ----------------------------------------------------------------------------
 
-def test_revoked_writer_group_dropped_without_silo(world, fakes, caplog):
+def test_revoked_writer_group_dropped_without_silo(  # AC-9
+        world, fakes, caplog):
     w = world
     _add(w, w.m2, 2, user=w.stranger)  # not a member of the app
     with caplog.at_level(logging.INFO):
@@ -376,7 +391,8 @@ def test_member_writes_user_silo(world, fakes):
     assert _silos(w) == 1 and fakes.store.all_facts() == ["likes tea"]
 
 
-def test_silo_purged_concurrently_skips_group(world, fakes, monkeypatch, caplog):
+def test_silo_purged_concurrently_skips_group(  # AC-9
+        world, fakes, monkeypatch, caplog):
     w = world
     monkeypatch.setattr(mws.MemorySiloService, "get_or_create_silo", staticmethod(lambda db, m, k: None))
     _add(w, w.m3, 3)
@@ -617,7 +633,8 @@ def test_slow_extraction_does_not_delay_the_turn(world, fakes, monkeypatch):
     mws.shutdown_extraction_executor()
 
 
-def test_provider_rejection_drops_the_batch(world, fakes, caplog):
+def test_provider_rejection_drops_the_batch(  # AC-9
+        world, fakes, caplog):
     w = world
 
     class Rejected(Exception):
@@ -658,3 +675,123 @@ def test_deleted_memory_does_not_abort_the_others(world, fakes, monkeypatch):
     monkeypatch.setattr(mws.MemoryRepository, "list_active_associations", staticmethod(listing))
     mws._extract_conversation(w.conv)
     assert len(fakes.llm.calls) == 1  # the surviving memory was still extracted
+
+
+# ---- memory-quality: context rows ---------------------------------------------------------------
+
+def test_context_rows_are_the_two_newest_and_replaced_each_cycle(world, fakes):  # AC-4
+    w = world
+    _add(w, w.m3, 3)
+    mws._extract_conversation(w.conv)
+    first_ids = [r.id for r in _rows(w, w.m3)]
+    assert len(first_ids) == 2 and all(r.processed_at is not None for r in _rows(w, w.m3))
+    assert [r.user_text for r in _rows(w, w.m3)] == ["u1", "u2"]
+    _add(w, w.m3, 3, start=3)
+    mws._extract_conversation(w.conv)
+    rows = _rows(w, w.m3)
+    assert [r.user_text for r in rows] == ["u4", "u5"] and all(r.processed_at is not None for r in rows)
+    assert not set(first_ids) & {r.id for r in rows}
+
+
+def test_context_rows_are_invisible_to_the_cadence(world, fakes, monkeypatch):  # AC-5
+    from repositories.memory_repository import MemoryRepository
+    w = world
+    _add(w, w.m2, 2, user=w.owner)
+    mws._extract_conversation(w.conv)
+    assert len(_context(w, w.m2)) == 2 and len(fakes.llm.calls) == 1
+    s = SessionLocal()
+    try:
+        assert MemoryRepository.count_complete_pending(s, w.conv, w.m2) == 0
+        assert MemoryRepository.pending_counts(s, w.conv, [w.m2]).get(w.m2, (0, 0)) == (0, 0)
+        assert MemoryRepository.read_complete_batch(s, w.conv, w.m2, 20) == []
+    finally:
+        s.close()
+    calls = []
+    monkeypatch.setattr(mws, "schedule_extraction", lambda cid: calls.append(cid))
+    r = [ResolvedMemory(memory_id=w.m2, name="n", description="d", recall_k=5, key=SiloKey("u", w.owner, None),
+                        app_id=w.app, write_every_n_turns=2)]
+    s = SessionLocal()
+    try:
+        mws.record_turn(s, _ctx(w, memories=r, user_message="first new"), "x")
+        assert calls == []
+        mws.record_turn(s, _ctx(w, memories=r, user_message="second new"), "x")
+        assert calls == [w.conv]
+    finally:
+        s.close()
+    mws._extract_conversation(w.conv)
+    assert len(fakes.llm.calls) == 2
+    ctx, conv = _human(fakes.llm.calls[1]).split("<conversation>", 1)
+    assert "User: u0" in ctx and "User: u1" in ctx and "first new" in conv and "second new" in conv
+
+
+def test_context_is_per_key(world, fakes):  # AC-6
+    w = world
+    A, B = "a" * 64, "b" * 64
+    _add(w, w.m3, 3, ext=A, user_text="ua")
+    mws._extract_conversation(w.conv)
+    _add(w, w.m3, 3, ext=B, user_text="ub")
+    mws._extract_conversation(w.conv)
+    call_b = _human(fakes.llm.calls[-1])
+    assert "<context>" not in call_b and "ua" not in call_b
+    _add(w, w.m3, 3, ext=A, user_text="ua", start=3)
+    mws._extract_conversation(w.conv)
+    call_a = _human(fakes.llm.calls[-1])
+    ctx = call_a.split("<conversation>", 1)[0]
+    assert "ua1" in ctx and "ua2" in ctx and "ub" not in call_a
+
+
+def test_exclusion_unlink_and_reset_on_context_rows(world, fakes):  # AC-7
+    from schemas.agent_schemas import AgentMemoryRef
+    from services.agent_service import AgentService
+    from services.memory_service import MemoryService
+    from tools.memory_tools import apply_turn_exclusion
+    w = world
+
+    def with_context():
+        _add(w, w.m3, 3)
+        mws._extract_conversation(w.conv)
+        assert len(_context(w, w.m3)) == 2
+
+    # reset leaves context and unprocessed rows alone
+    with_context()
+    _add(w, w.m3, 1, start=3)
+    before = [(r.id, r.processed_at) for r in _rows(w, w.m3)]
+    assert MemoryService.reset_memory(w.app, w.m3) is True
+    assert [(r.id, r.processed_at) for r in _rows(w, w.m3)] == before and len(before) == 3
+
+    # unlink drops m3's rows (context included), m2 stays linked
+    s = SessionLocal()
+    try:
+        AgentService().update_agent_memories(s, w.agent, {w.m2: AgentMemoryRef(memory_id=w.m2, description="d")})
+    finally:
+        s.close()
+    assert _rows(w, w.m3) == []
+
+    # exclusion drops everything of the conversation
+    _add(w, w.m2, 2, user=w.owner)
+    mws._extract_conversation(w.conv)
+    assert len(_context(w, w.m2)) == 2
+    s = SessionLocal()
+    try:
+        conv = s.get(Conversation, w.conv)
+        assert apply_turn_exclusion(s, conv, {"memory_identity": {"exclude": True}}, None) is True
+    finally:
+        s.close()
+    assert _rows(w) == []
+
+
+class _Rejected(Exception):
+    status_code = 413
+
+
+@pytest.mark.parametrize("bad", ["not json", _Rejected("too long")], ids=["invalid_output", "provider_rejected"])
+def test_failed_batch_is_dropped_and_previous_context_is_untouched(world, fakes, bad):  # AC-9
+    w = world
+    _add(w, w.m3, 3)
+    mws._extract_conversation(w.conv)
+    context_before = [(r.id, r.processed_at, r.user_text) for r in _rows(w, w.m3)]
+    assert len(context_before) == 2
+    fakes.llm.answer = lambda msgs: bad
+    _add(w, w.m3, 3, start=3)
+    mws._extract_conversation(w.conv)
+    assert [(r.id, r.processed_at, r.user_text) for r in _rows(w, w.m3)] == context_before

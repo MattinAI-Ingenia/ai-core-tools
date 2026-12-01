@@ -55,7 +55,7 @@ class DetEmbeddings(Embeddings):
 
 
 class FakeLLM:
-    """Extracts one fact per ``User:`` line: the user's own text."""
+    """Extracts one fact per ``User:`` line of the conversation block (optionally date-prefixed): the user's own text."""
 
     def __init__(self):
         self.calls = []
@@ -63,7 +63,8 @@ class FakeLLM:
     def invoke(self, msgs):
         human = msgs[1].content
         self.calls.append(human)
-        facts = re.findall(r"^User: (.+)$", human, flags=re.M)
+        block = human.split("<conversation>", 1)[-1]
+        facts = re.findall(r"^(?:\[\d{4}-\d{2}-\d{2}\] )?User: (.+)$", block, flags=re.M)
         return SimpleNamespace(content=json.dumps({"facts": facts}))
 
 
@@ -259,10 +260,12 @@ def collections(silo_ids):
         s.close()
 
 
-def pending(conv_id=None, memory_id=None, app_w=None):
+def pending(conv_id=None, memory_id=None, app_w=None, unprocessed=False):
     s = SessionLocal()
     try:
         q = s.query(MemoryPendingTurn)
+        if unprocessed:
+            q = q.filter(MemoryPendingTurn.processed_at.is_(None))
         if app_w is not None:
             q = q.filter(MemoryPendingTurn.memory_id.in_([app_w.mu, app_w.mo]))
         if conv_id:
@@ -371,11 +374,14 @@ def test_reset_empties_every_silo_keeps_the_memory_and_does_not_reextract(world,
     finally:
         s.close()
     assert [x.silo_id for x in silos(app)] == silo_ids
-    assert pending(app_w=app) == 0  # nothing buffered
+    assert pending(app_w=app, unprocessed=True) == 0  # nothing buffered
+    assert pending(app_w=app) > 0  # the context rows survive the reset
 
     turn(run, app, ca, play(w.A), "Alice now likes juice", user_id=w.A)
     assert len(llm.calls) > calls_before
-    assert all("tea" not in call and "Bob" not in call for call in llm.calls[calls_before:])  # only the new turn
+    tail = [c.split("<conversation>", 1)[-1] for c in llm.calls[calls_before:]]
+    assert all("tea" not in c and "Bob" not in c for c in tail)  # only the new turn is extracted
+    assert any("tea" in c.split("<conversation>", 1)[0] for c in llm.calls[calls_before:])  # as context only
     out = recall(run, app, play(w.A), user_id=w.A)[app.mu]
     assert "Alice now likes juice" in out and "likes tea" not in out
 
