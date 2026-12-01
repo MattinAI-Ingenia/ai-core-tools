@@ -1124,6 +1124,14 @@ async def create_agent(
             else:
                 tools.append(retriever_tool)
 
+    # Whole files from the repository behind the agent's own silo (agents only, never the App Chat).
+    if working_dir and not surface.is_chat:
+        from tools.repository_file_tools import build_repository_file_tool
+
+        repository_file_tool = await build_repository_file_tool(agent, working_dir, sandbox_handle)
+        if repository_file_tool is not None:
+            tools.append(repository_file_tool)
+
     # Add temp silo retrievers (e.g. playground media/file uploads)
     has_temp_retrievers = False
     has_media_content = False
@@ -1754,6 +1762,42 @@ def build_human_message(
     return HumanMessage(content=content)
 
 
+# Usage bookkeeping must never hold back a tool result: bounded waits, and run off the result path.
+_TOOL_USAGE_LOCK_TIMEOUT_MS = 2000
+_TOOL_USAGE_STATEMENT_TIMEOUT_MS = 5000
+# Strong references to in-flight usage writes, so they are not garbage-collected mid-run.
+_pending_tool_usage_writes: set = set()
+
+
+def _record_tool_agent_usage(agent_id: Optional[int]) -> None:
+    """Count one use of an agent run as a tool (request_count / last_used_date, issue #309).
+
+    The main agent is counted by AgentExecutionService; sub-agents run through IACTTool never
+    reach it. Uses its own short session (the tool has none) with lock/statement timeouts, and
+    never raises.
+    """
+    if agent_id is None:
+        return
+    from repositories.agent_execution_repository import AgentExecutionRepository
+    from repositories.internal_chat_repository import set_local_timeouts
+
+    try:
+        with SessionLocal() as db:
+            set_local_timeouts(db, _TOOL_USAGE_LOCK_TIMEOUT_MS, _TOOL_USAGE_STATEMENT_TIMEOUT_MS)
+            AgentExecutionRepository.update_agent_request_count(db, agent_id)
+    except Exception as e:
+        logger.warning(f"Failed to record usage of tool agent {agent_id}: {type(e).__name__}")
+
+
+def _schedule_tool_agent_usage(agent_id: Optional[int]) -> None:
+    """Fire-and-forget _record_tool_agent_usage on the default executor (not awaited)."""
+    if agent_id is None:
+        return
+    future = asyncio.get_running_loop().run_in_executor(None, _record_tool_agent_usage, agent_id)
+    _pending_tool_usage_writes.add(future)
+    future.add_done_callback(_pending_tool_usage_writes.discard)
+
+
 class AgentToolInput(BaseModel):
     """Input schema for an agent-as-tool.
 
@@ -2171,6 +2215,8 @@ class IACTTool(BaseTool):
             return f"Error executing agent tool: {str(e)}"
         finally:
             self._record_metrics(query, started_at, result, error)
+            if error is None:
+                _record_tool_agent_usage(self.agent.agent_id)
 
     @staticmethod
     def _config_with_collector(collector: "AgentMetricsCollector") -> dict:
@@ -2438,10 +2484,15 @@ class IACTTool(BaseTool):
                 raise self.deferred_error
             if self.citation_offset is None:
                 text, _ = await self._run_subagent_retrying(query)
+            else:
+                async with self.citation_lock:
+                    text, graph = await self._run_subagent_retrying(query)
+                    text, graph = self.claim_citations(text, graph)
+            # Only completed runs count as usage (#309): errors return below and
+            # cancellations propagate before reaching this line.
+            _schedule_tool_agent_usage(self.agent.agent_id)
+            if self.citation_offset is None:
                 return text
-            async with self.citation_lock:
-                text, graph = await self._run_subagent_retrying(query)
-                text, graph = self.claim_citations(text, graph)
             return text, graph_artifact(graph)
         except ServiceRetiredError:
             raise
@@ -2481,6 +2532,7 @@ async def _execute_tool_agent_ocr(
                 self._file = self.file  # keep reference alive
 
         upload = _PathUploadFile(pdf_path)
+        # execute_agent_ocr counts this run (request_count / last_used_date) itself, unlike IACTTool.
         exec_svc = AgentExecutionService()
         return await exec_svc.execute_agent_ocr(
             agent_id=agent_id,
