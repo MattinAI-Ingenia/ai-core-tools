@@ -1306,9 +1306,13 @@ class SiloService:
                 assert_vector_db_type_immutable(
                     silo.vector_db_type, requested_vector_db_type, "silo"
                 )
-                assert_embedding_service_immutable(
-                    silo.embedding_service_id, silo_data.get('embedding_service_id'), "silo"
-                )
+                # A LightRAG silo may swap its embedding service: the vector rebuild
+                # (its repair path) re-embeds everything from the graph. Every other
+                # vector_db_type keeps the pre-existing immutability rule.
+                if _resolve_vector_db_type(silo) != 'LIGHTRAG':
+                    assert_embedding_service_immutable(
+                        silo.embedding_service_id, silo_data.get('embedding_service_id'), "silo"
+                    )
             else:
                 # Enforce per-app silo limit before creation (SaaS mode only)
                 app_id = silo_data.get('app_id')
@@ -1429,11 +1433,16 @@ class SiloService:
                 if silo_type == SiloType.REPO:
                     silo.metadata_definition_id = 0
 
-            # Assign the embedding service on creation, or when an existing silo
-            # still has none (None → value is allowed). Changing an already-set
-            # service is blocked by assert_embedding_service_immutable above.
-            if silo_data.get('embedding_service_id') and silo.embedding_service_id is None:
-                new_embedding = SiloRepository.get_embedding_service_by_id(silo_data['embedding_service_id'], session)
+            # Assign the embedding service on creation, when an existing silo still has none
+            # (None → value is allowed), or on a LightRAG silo when the caller swaps it — that
+            # change is only safe because the vector rebuild re-embeds everything from the
+            # graph, so the silo is flagged for regeneration until the rebuild succeeds.
+            requested_embedding_id = silo_data.get('embedding_service_id')
+            if requested_embedding_id and (
+                silo.embedding_service_id is None
+                or requested_embedding_id != silo.embedding_service_id
+            ):
+                new_embedding = SiloRepository.get_embedding_service_by_id(requested_embedding_id, session)
                 SiloService.ensure_embedding_service_owned(new_embedding, int(silo_data['app_id']))
                 try:
                     ensure_assignable(
@@ -1441,7 +1450,18 @@ class SiloService:
                     )
                 except RetiredServiceAssignmentError as exc:
                     raise ValidationError(str(exc)) from exc
-                silo.embedding_service_id = silo_data['embedding_service_id']
+                if silo.embedding_service_id is not None:
+                    # Only reachable for LightRAG (immutability is enforced above otherwise).
+                    if silo.rebuild_state == 'running':
+                        raise ValidationError(
+                            "Cannot change the embedding service while a vector rebuild is running."
+                        )
+                    silo.last_error = (
+                        "Embedding service changed: regenerate the vectors to use the new one."
+                    )
+                    from datetime import datetime  # noqa: WPS433
+                    silo.last_error_at = datetime.now()
+                silo.embedding_service_id = requested_embedding_id
             
             # Handle metadata definition (output parser) - explicitly handle None to clear it
             parser_key = (

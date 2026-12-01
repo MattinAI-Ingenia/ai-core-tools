@@ -3373,7 +3373,8 @@
       "embeddingServiceRequired": "Obligatorio: selecciona el servicio de embeddings para generar vectores.",
       "vectorDatabaseImmutable": "La base de datos vectorial no se puede cambiar después de crear el silo.",
       "configureVectorDatabase": "No hay bases de datos vectoriales disponibles. Configura un backend para silos antes de continuar.",
-      "vectorDatabaseRequired": "Obligatorio: selecciona el motor de almacenamiento que guardará los vectores de este silo."
+      "vectorDatabaseRequired": "Obligatorio: selecciona el motor de almacenamiento que guardará los vectores de este silo.",
+      "embeddingServiceSwappable": "En un silo LightRAG puedes cambiar el servicio de embeddings: guarda y después regenera los vectores para reindexar todo con el nuevo modelo."
     },
     "media": {
       "title": "Vídeo y audio",
@@ -3390,7 +3391,9 @@
       "description": "Los silos personalizados son contenedores de almacenamiento vectorial que permiten buscar y recuperar información semánticamente. Guardan embeddings de documentos para que los agentes de IA encuentren información relevante con rapidez.",
       "embeddingService": "Obligatorio para convertir texto en vectores.",
       "metadataDefinition": "Datos estructurados opcionales para filtrar y organizar."
-    }
+    },
+    "embeddingOriginal": "original",
+    "embeddingSwapWarning": "Has cambiado el servicio de embeddings. Guarda el silo y después usa «Regenerar vectores»: hasta entonces las consultas siguen usando los embeddings antiguos."
   },
   "silosPage": {
     "title": "Silos",

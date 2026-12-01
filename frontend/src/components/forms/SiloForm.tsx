@@ -297,12 +297,17 @@ function SiloForm({ silo, onSubmit, onCancel}: Readonly<SiloFormProps>) {
         lightrag_entity_types: sanitizeEntityTypesList(formData.lightrag_entity_types),
       };
       const payload = isEditing
-        ? (({ vector_db_type: _vdb, embedding_service_id: _esi, lightrag_language: _lang,
+        ? (({ vector_db_type: _vdb, lightrag_language: _lang,
               lightrag_entity_extract_max_gleaning: _gleaning,
               lightrag_max_source_ids_per_entity: _maxEnt,
               lightrag_max_source_ids_per_relation: _maxRel,
               lightrag_entity_types: _entityTypes,
-              vlm_service_id: _vsi, ...rest }) => rest)(normalized)
+              vlm_service_id: _vsi, ...rest }) => {
+          // A LightRAG silo may swap its embedding service (the vector rebuild re-embeds
+          // everything); every other type keeps the field immutable, so it is not sent.
+          if (!isLightRAG) delete (rest as Record<string, unknown>).embedding_service_id;
+          return rest;
+        })(normalized)
         : { ...normalized, vector_db_type: normalized.vector_db_type!.toUpperCase() };
       await onSubmit(payload);
     } catch (err) {
@@ -373,16 +378,23 @@ function SiloForm({ silo, onSubmit, onCancel}: Readonly<SiloFormProps>) {
                       service.is_system ? `[${t('siloFormPage.system')}]` : '',
                       service.name,
                       service.provider ? `(${service.provider})` : '',
+                      // Mark the service the silo was created with so the user can go back to it.
+                      (isEditing && service.service_id === silo?.embedding_service_id) ? `· ${t('siloFormPage.embeddingOriginal')}` : '',
                     ].filter(Boolean).join(' ')),
                   })),
                 ]}
-                disabled={isSubmitting || isEditing}
+                disabled={isSubmitting || (isEditing && !isLightRAG)}
                 ariaDescribedBy={serviceStatusId(embeddingServices, formData.embedding_service_id, 'embedding_service_id')}
               />
               <ServiceOptionStatus selectId="embedding_service_id" options={embeddingServices} selectedId={formData.embedding_service_id} />
+              {isEditing && isLightRAG && formData.embedding_service_id !== silo?.embedding_service_id && (
+                <div className="mt-2 rounded-md border border-amber-400/60 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-200">
+                  {t('siloFormPage.embeddingSwapWarning')}
+                </div>
+              )}
               {isEditing ? (
                 <p className="mt-1 text-xs text-accent dark:text-accent-dark">
-                  {t('siloFormPage.help.embeddingServiceImmutable')}
+                  {isLightRAG ? t('siloFormPage.help.embeddingServiceSwappable') : t('siloFormPage.help.embeddingServiceImmutable')}
                 </p>
               ) : (
                 <p className="mt-1 text-xs text-fg-tertiary dark:text-fg-tertiary-dark">

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { apiService } from '../services/api';
@@ -47,6 +47,8 @@ function SiloFormPage() {
   const [silo, setSilo] = useState<Silo | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [rebuildHighlight, setRebuildHighlight] = useState(false);
+  const rebuildPanelRef = useRef<HTMLDivElement>(null);
 
   const isEditing = siloId !== undefined && siloId !== 'new';
 
@@ -83,6 +85,12 @@ function SiloFormPage() {
   async function handleSubmit(formData: any) {
     if (!appId) return;
 
+    const embeddingSwapped =
+      isEditing && !!siloId &&
+      silo?.vector_db_type === 'LIGHTRAG' &&
+      !!formData.embedding_service_id &&
+      formData.embedding_service_id !== silo?.embedding_service_id;
+
     const result = await mutate(
       () =>
         isEditing && siloId
@@ -98,6 +106,14 @@ function SiloFormPage() {
     );
 
     if (result !== undefined) {
+      if (embeddingSwapped) {
+        // The silo is now flagged for regeneration: reload it (the rebuild panel
+        // moves to the top) and point the user at it, highlighted.
+        setRebuildHighlight(true);
+        await loadSilo(Number.parseInt(siloId, 10));
+        rebuildPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
       navigate(`/apps/${appId}/silos`);
     }
   }
@@ -190,11 +206,13 @@ function SiloFormPage() {
       {/* The repair panel leads the page when the silo is broken; on a healthy silo it
           moves to the bottom as an advanced action. */}
       {isEditing && silo?.health?.status === 'warning' && appId && silo?.vector_db_type === 'LIGHTRAG' && siloId && (
-        <SiloRebuildPanel
-          appId={Number.parseInt(appId, 10)}
-          siloId={Number.parseInt(siloId, 10)}
-          onComplete={() => void loadSilo(Number.parseInt(siloId, 10))}
-        />
+        <div ref={rebuildPanelRef} className={rebuildHighlight ? 'rounded-xl ring-2 ring-red-500 ring-offset-2' : undefined}>
+          <SiloRebuildPanel
+            appId={Number.parseInt(appId, 10)}
+            siloId={Number.parseInt(siloId, 10)}
+            onComplete={() => void loadSilo(Number.parseInt(siloId, 10))}
+          />
+        </div>
       )}
 
       {/* Silo Form */}

@@ -72,6 +72,9 @@ def _make_silo(silo_id: int = 1, embedding_service_id: int | None = 5) -> MagicM
     silo.description = ""
     silo.status = None
     silo.fixed_metadata = False
+    silo.rebuild_state = None
+    silo.last_error = None
+    silo.last_error_at = None
     return silo
 
 
@@ -150,6 +153,51 @@ class TestSiloServiceEmbeddingServiceGuard:
         ):
             result = self._call(silo, data)
         assert result is not None
+
+    def test_lightrag_silo_allows_the_swap_and_flags_regeneration(self):
+        """A LightRAG silo may swap its embedding service: the vector rebuild re-embeds
+        everything from the graph, so the silo is flagged for regeneration instead of refused."""
+        silo = _make_silo(embedding_service_id=5)
+        silo.vector_db_type = "LIGHTRAG"
+        data = _make_silo_data(embedding_service_id=99)
+        new_service = MagicMock()
+        new_service.end_of_service_at = None
+        new_service.app_id = None
+
+        with patch(
+            "services.silo_service.SiloRepository.get_embedding_service_by_id", return_value=new_service
+        ):
+            self._call(silo, data)
+
+        assert silo.embedding_service_id == 99
+        assert "regenerate the vectors" in silo.last_error
+        assert silo.last_error_at is not None
+
+    def test_lightrag_silo_refuses_the_swap_while_a_rebuild_runs(self):
+        silo = _make_silo(embedding_service_id=5)
+        silo.vector_db_type = "LIGHTRAG"
+        silo.rebuild_state = "running"
+        data = _make_silo_data(embedding_service_id=99)
+        new_service = MagicMock()
+        new_service.end_of_service_at = None
+        new_service.app_id = None
+
+        with patch(
+            "services.silo_service.SiloRepository.get_embedding_service_by_id", return_value=new_service
+        ):
+            with pytest.raises(ValidationError) as exc:
+                self._call(silo, data)
+        assert "while a vector rebuild is running" in str(exc.value)
+        assert silo.embedding_service_id == 5
+
+    def test_lightrag_silo_same_service_keeps_the_silo_clean(self):
+        """An idempotent update must not stamp the regeneration flag."""
+        silo = _make_silo(embedding_service_id=5)
+        silo.vector_db_type = "LIGHTRAG"
+        data = _make_silo_data(embedding_service_id=5)
+
+        self._call(silo, data)
+        assert silo.last_error is None
 
 
 # ---------------------------------------------------------------------------

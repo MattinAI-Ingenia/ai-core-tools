@@ -3373,7 +3373,8 @@
       "embeddingServiceRequired": "Derrigorrezkoa: aukeratu bektoreak sortzeko embedding zerbitzua.",
       "vectorDatabaseImmutable": "Bektore-datu-basea ezin da aldatu silo-a sortu ondoren.",
       "configureVectorDatabase": "Ez dago bektore-datu-baserik erabilgarri. Konfiguratu silo-en backend bat jarraitu aurretik.",
-      "vectorDatabaseRequired": "Derrigorrezkoa: hautatu silo honen bektoreak iraunkor egingo dituen biltegiratze-motorra."
+      "vectorDatabaseRequired": "Derrigorrezkoa: hautatu silo honen bektoreak iraunkor egingo dituen biltegiratze-motorra.",
+      "embeddingServiceSwappable": "LightRAG silo batean embedding zerbitzua alda dezakezu: gorde eta gero bektoreak birkokatu modelo berriarekin guztia berriro indexatzeko."
     },
     "media": {
       "title": "Bideoa eta audioa",
@@ -3390,7 +3391,9 @@
       "description": "Silo pertsonalizatuak bektore-biltegiratzeko edukiontziak dira, bilaketa semantikoa eta berreskurapena ahalbidetzen dutenak. Dokumentuen embedding-ak gordetzen dituzte eta AA agenteei informazio garrantzitsua azkar aurkitzeko aukera ematen diete.",
       "embeddingService": "Testua bektore bihurtzeko beharrezkoa.",
       "metadataDefinition": "Iragazteko eta antolatzeko aukerako datu egituratuak."
-    }
+    },
+    "embeddingOriginal": "jatorrizkoa",
+    "embeddingSwapWarning": "Embedding zerbitzua aldatu duzu. Gorde siloa eta gero erabili «Bektoreak birkokatu»: bitartean kontsultek embedding zaharrak erabiltzen dituzte."
   },
   "silosPage": {
     "title": "Silo-ak",
