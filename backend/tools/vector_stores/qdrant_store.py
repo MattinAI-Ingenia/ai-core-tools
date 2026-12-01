@@ -218,6 +218,22 @@ class QdrantStore(VectorStoreInterface):
                                  metadata=payload.get("metadata") or {}))
         return docs, (str(nxt) if nxt is not None else None)
 
+    def search_by_vector(self, collection_name: str, vector: List[float], k: int) -> List[Document]:
+        """The ``k`` nearest points to a precomputed vector, closest first (raw client, no embeddings).
+
+        A missing collection returns ``[]``; any other error propagates.
+        """
+        try:
+            res = self.client.query_points(collection_name=collection_name, query=vector, limit=k,
+                                           with_payload=True, with_vectors=False,
+                                           timeout=self._PRECOMPUTED_TIMEOUT_S)
+        except Exception as exc:
+            if is_qdrant_not_found(exc):
+                return []
+            raise
+        return [Document(id=str(p.id), page_content=(p.payload or {}).get("page_content", ""),
+                         metadata=(p.payload or {}).get("metadata") or {}) for p in res.points]
+
     def delete_ids(self, collection_name: str, ids: List[str]) -> int:
         """Delete points by id; returns how many existed (retrieve, then delete). Missing collection -> 0."""
         from qdrant_client.models import PointIdsList

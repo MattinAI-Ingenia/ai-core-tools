@@ -18,6 +18,25 @@ MEMORY_SILO_LOCK_NS = 0x4D454D53
 # Fixed value, not configurable.
 MEMORY_CONTEXT_TURNS = 2
 
+# k nearest facts of a PGVector collection for several precomputed vectors, in ONE statement. MATERIALIZED makes the
+# collection's rows (langchain_pg_embedding has no collection_id index) be scanned once even though the LATERAL runs
+# per vector. Tables and columns must stay in sync with tools/vector_stores/pgvector_store.py (as _pgvector_tables).
+# The outer sort is on (i, d): ties on i alone have no guaranteed order. ponytail: the whole collection is
+# materialised and sorted per vector (no index through the CTE) - fine for memory silos; add a collection_id
+# index (postponed) if silos grow to hundreds of thousands of facts.
+_PG_KNN_SQL = text("""
+WITH f AS MATERIALIZED (
+  SELECT e.id, e.document, e.cmetadata, e.embedding
+  FROM langchain_pg_embedding e
+  WHERE e.collection_id = (SELECT c.uuid FROM langchain_pg_collection c WHERE c.name = :name))
+SELECT q.i, n.id, n.document, n.cmetadata
+FROM unnest(CAST(:vecs AS text[])) WITH ORDINALITY AS q(v, i)
+CROSS JOIN LATERAL (
+  SELECT f.id, f.document, f.cmetadata, f.embedding <=> CAST(q.v AS vector) AS d
+  FROM f ORDER BY d LIMIT :k) n
+ORDER BY q.i, n.d
+""")
+
 
 def _pg_collection_name(silo_id: int) -> str:
     """PGVector collection of a silo (keep in sync with ``COLLECTION_PREFIX`` in services/silo_service.py)."""
@@ -347,6 +366,25 @@ class MemoryRepository:
             stmt = stmt.where(emb.c.id >= cursor)
         rows = db.execute(stmt.order_by(emb.c.id).limit(limit + 1)).all()
         return [(row[0], row[1] or "", row[2] if isinstance(row[2], dict) else {}) for row in rows]
+
+    @staticmethod
+    def search_pgvector_facts(db: Session, silo_id: int, vectors: List[List[float]],
+                              k: int) -> List[List[Tuple[str, str, dict]]]:
+        """Per vector (same order), its ``k`` nearest ``(id, document, cmetadata)`` of ``silo_<id>``, closest first.
+
+        Read only, no embeddings client (vectors are precomputed): one statement per group, meant for the memory
+        worker. Vectors travel as a bound parameter. No commit: the caller owns the short transaction.
+        """
+        tables = MemoryRepository._pgvector_tables(db) if vectors else None
+        if tables is None:
+            return [[] for _ in vectors]
+        set_local_timeouts(db, 2000, 5000)  # 55P03 / 57014 -> OperationalError
+        vecs = ["[" + ",".join(str(float(x)) for x in v) + "]" for v in vectors]
+        rows = db.execute(_PG_KNN_SQL, {"name": _pg_collection_name(silo_id), "vecs": vecs, "k": int(k)}).all()
+        out: List[List[Tuple[str, str, dict]]] = [[] for _ in vectors]
+        for r in rows:
+            out[int(r[0]) - 1].append((r[1], r[2] or "", r[3] if isinstance(r[3], dict) else {}))
+        return out
 
     @staticmethod
     def delete_pgvector_fact(db: Session, silo_id: int, fact_id: str) -> int:
