@@ -26,6 +26,8 @@ from routers.controls import enforce_file_size_limit
 from routers.controls.role_authorization import require_min_role, AppRole
 from utils.error_handlers import ValidationError
 from schemas.silo_schemas import CostEstimationResponseSchema
+from models.import_job import ImportJob
+from models.import_job_row import ImportJobRow
 from services.import_job_service import ImportJobService, ConflictError
 from services.import_job_download import download_one_row
 from services.import_job_confirm import confirm_rows, estimate_rows
@@ -639,6 +641,7 @@ async def get_csv_import(
     role: Annotated[AppRole, Depends(require_min_role("viewer"))],
 ):
     _validate_repository_app_ownership(repository_id, app_id, db)
+    _require_job_in_repository(import_job_id, repository_id, db)
     result = _import_job_response(import_job_id, db)
     if not result:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Import job not found")
@@ -660,6 +663,10 @@ async def retry_csv_import_row(
     role: Annotated[AppRole, Depends(require_min_role("editor"))],
 ):
     _validate_repository_app_ownership(repository_id, app_id, db)
+    _require_job_in_repository(import_job_id, repository_id, db)
+    row = db.query(ImportJobRow).filter(ImportJobRow.id == row_id).first()
+    if not row or row.import_job_id != import_job_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Import row not found")
     await download_one_row(row_id)
     result = _import_job_response(import_job_id, db)
     if not result:
@@ -682,6 +689,7 @@ async def estimate_csv_import_rows(
     role: Annotated[AppRole, Depends(require_min_role("editor"))],
 ):
     _validate_repository_app_ownership(repository_id, app_id, db)
+    _require_job_in_repository(import_job_id, repository_id, db)
     try:
         result = estimate_rows(import_job_id, body.row_ids, db)
     except ValueError as e:
@@ -704,6 +712,7 @@ async def confirm_csv_import_rows(
     role: Annotated[AppRole, Depends(require_min_role("editor"))],
 ):
     _validate_repository_app_ownership(repository_id, app_id, db)
+    _require_job_in_repository(import_job_id, repository_id, db)
     # Sync; create_multiple_resources starts with the LightRAG pre-flight. Off the event loop.
     result = await asyncio.to_thread(confirm_rows, import_job_id, body.row_ids, db)
     return ConfirmRowsResponseSchema(**result)
@@ -723,8 +732,16 @@ async def discard_csv_import_rows(
     role: Annotated[AppRole, Depends(require_min_role("editor"))],
 ):
     _validate_repository_app_ownership(repository_id, app_id, db)
+    _require_job_in_repository(import_job_id, repository_id, db)
     discard_rows(import_job_id, body.row_ids, db)
     return {"success": True}
+
+
+def _require_job_in_repository(import_job_id: int, repository_id: int, db: Session) -> None:
+    """404 unless the job belongs to this repository (IDOR guard)."""
+    job = db.query(ImportJob).filter(ImportJob.id == import_job_id).first()
+    if not job or job.repository_id != repository_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Import job not found")
 
 
 def _import_job_response(import_job_id: int, db: Session) -> Optional[ImportJobResponseSchema]:
