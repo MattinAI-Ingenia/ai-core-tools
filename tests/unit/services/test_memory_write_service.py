@@ -200,6 +200,8 @@ def test_finalize_turn_hooks(resume):
         result = asyncio.run(svc._finalize_turn(ctx, "answer", MagicMock(), memory_resume=resume))
     assert result["response"] == "answer"
     assert rec.called is (not resume) and comp.called is resume
+    assert result["memory_update"] is (comp if resume else rec).return_value  # only the streaming done uses it
+    assert "memory_update" not in result["metadata"]  # metadata is the public API's ``usage``
     if resume:
         assert comp.call_args.args[1] is ctx and comp.call_args.args[2] == "answer"
 

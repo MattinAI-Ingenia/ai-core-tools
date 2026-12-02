@@ -341,13 +341,13 @@ async def _empty_stream(*args, **kwargs):
         yield None
 
 
-async def _run_hitl(chain, *, approvals_overrides=None, **kwargs):
+async def _run_hitl(chain, *, approvals_overrides=None, finalize_extra=None, **kwargs):
     from services.agent_streaming_service import AgentStreamingService
 
     execution_service = MagicMock()
     execution_service._prepare_turn = AsyncMock(return_value=_hitl_ctx())
     execution_service._finalize_turn = AsyncMock(return_value={
-        "parsed_response": "ok", "effective_conv_id": 7, "files_data": []})
+        "parsed_response": "ok", "effective_conv_id": 7, "files_data": [], **(finalize_extra or {})})
     execution_service._reject_in_place = AsyncMock()
     service = AgentStreamingService()
     service.execution_service = execution_service
@@ -458,6 +458,21 @@ async def test_resume_sends_command_and_records_outcome():
     fakes["release"].assert_not_called()
     execution_service._finalize_turn.assert_awaited_once()
     assert any('"done"' in e and '"completed"' in e for e in events)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("marker", [None, {"pending": True, "updated_at": None}])
+async def test_done_carries_the_memory_update_marker_only_when_an_extraction_was_scheduled(marker):
+    chain = MagicMock()
+    chain.astream.side_effect = _empty_stream
+    chain.aget_state = AsyncMock(return_value=SimpleNamespace(tasks=[], values={}))
+
+    events, _, _ = await _run_hitl(chain, finalize_extra={"memory_update": marker})
+
+    (done,) = [e for e in events if '"type": "done"' in e]
+    assert ('"memory_update"' in done) is (marker is not None)
+    if marker:
+        assert '"pending": true' in done
 
 
 @pytest.mark.asyncio

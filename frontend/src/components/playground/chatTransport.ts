@@ -67,6 +67,8 @@ export interface ChatMessageModel {
   turn?: ChatTurnInfo | null;
   /** Summary sent by the `metadata` event of the turn that produced this message. */
   turnConfig?: ChatTurnConfig | null;
+  /** Playground only: the memory extraction this turn triggered changed a memory. */
+  memoryUpdated?: boolean;
 }
 
 /**
@@ -97,6 +99,10 @@ export interface ChatTransport {
   readonly filters?: {
     list(): Promise<{ filters?: ChatFilterField[] }>;
     searchValues(fieldName: string, query: string, limit: number): Promise<{ values: string[] }>;
+  };
+  /** Playground only (agent memories): when an extraction of the conversation last changed a memory. */
+  readonly memory?: {
+    updatedAt(conversationId: number): Promise<string | null>;
   };
 }
 
@@ -163,6 +169,10 @@ export function createAgentPlaygroundTransport(appId: number, agentId: number): 
       list: () => apiService.getAgentChatFilters(appId, agentId),
       searchValues: (fieldName, query, limit) =>
         apiService.searchAgentChatFilterValues(appId, agentId, fieldName, query, limit),
+    },
+
+    memory: {
+      updatedAt: async (conversationId) => (await apiService.getConversation(conversationId)).memory_updated_at ?? null,
     },
   };
 }

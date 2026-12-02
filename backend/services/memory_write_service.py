@@ -35,6 +35,10 @@ without a lock, and a concurrent manual edit of a fact may be deleted or kept by
 The ``written`` line adds ``facts`` = inserted, ``duplicates``, ``replaced`` = really deleted, ``consolidations`` =
 calls made, ``consolidation_invalid`` and ``consolidation_skipped``.
 
+An extraction that inserted facts stamps ``Conversation.memory_updated_at`` (own short transaction, fail-soft). A turn
+that schedules an extraction returns a marker with the stamp read BEFORE scheduling; the playground polls the
+conversation until the stamp moves to show its "memory updated" badge.
+
 Open memories are shared by every user, so a stored fact is a cross-user prompt-injection vector: the conversation is
 passed as untrusted data, a fixed non-editable suffix forbids secrets and instructions, and a deterministic filter
 drops secret-, URL- and injection-looking facts. The read path neutralises again.
@@ -176,9 +180,16 @@ def _should_record(ctx: Any) -> bool:
     return bool(_agent_keeps_memory(ctx) and not ctx.memory_excluded and ctx.memories)
 
 
-def _insert_turn(db: Any, ctx: Any, assistant_text: Optional[str]) -> Tuple[int, bool]:
-    """Buffer the turn (one row per active memory). Returns ``(conversation_id, due)``: ``due`` when some memory
-    now has at least ``write_every_n_turns`` completed turns."""
+def _update_marker(db: Any, conversation_id: int) -> Dict[str, Any]:
+    """What the turn's ``done`` event carries when it schedules an extraction: the conversation's current
+    ``memory_updated_at``, read BEFORE scheduling, so the playground shows its badge once the value moves."""
+    at = MemoryRepository.get_memory_updated_at(db, conversation_id)
+    return {"pending": True, "updated_at": at.isoformat() if at else None}
+
+
+def _insert_turn(db: Any, ctx: Any, assistant_text: Optional[str]) -> Tuple[int, Optional[Dict[str, Any]]]:
+    """Buffer the turn (one row per active memory). Returns ``(conversation_id, marker)``: ``marker`` (see
+    ``_update_marker``) when some memory now has at least ``write_every_n_turns`` completed turns, else None."""
     conversation_id = ctx.conversation.conversation_id
     billing = _quota_user_id(ctx.user_context)
     billing = billing if isinstance(billing, int) and not isinstance(billing, bool) else None
@@ -205,21 +216,25 @@ def _insert_turn(db: Any, ctx: Any, assistant_text: Optional[str]) -> Tuple[int,
                 _log("buffer_overflow", memory_id=r.memory_id, conversation_id=conversation_id, turns=dropped,
                      level="warning")
         due = due or (assistant_text is not None and complete >= r.write_every_n_turns)
+    marker = _update_marker(db, conversation_id) if due else None
     db.commit()
-    return conversation_id, due
+    return conversation_id, marker
 
 
-def record_turn(db: Any, ctx: Any, assistant_response: Any) -> None:
-    """Buffer the finished turn and trigger an extraction when due. Never raises."""
+def record_turn(db: Any, ctx: Any, assistant_response: Any) -> Optional[Dict[str, Any]]:
+    """Buffer the finished turn and trigger an extraction when due. Never raises. Returns the update marker
+    when an extraction was scheduled, else None."""
     try:
         if not _should_record(ctx):
-            return
-        conversation_id, due = _insert_turn(db, ctx, _as_text(assistant_response)[:MAX_TURN_TEXT_CHARS])
-        if due:
+            return None
+        conversation_id, marker = _insert_turn(db, ctx, _as_text(assistant_response)[:MAX_TURN_TEXT_CHARS])
+        if marker:
             schedule_extraction(conversation_id)
+        return marker
     except Exception as exc:
         _rollback(db)
         logger.warning("memory turn not recorded: %s", type(exc).__name__)
+        return None
 
 
 def record_paused_turn(db: Any, ctx: Any, resume: bool = False) -> None:
@@ -235,26 +250,29 @@ def record_paused_turn(db: Any, ctx: Any, resume: bool = False) -> None:
         logger.warning("memory paused turn not recorded: %s", type(exc).__name__)
 
 
-def complete_paused_turn(db: Any, ctx: Any, assistant_response: Any) -> None:
+def complete_paused_turn(db: Any, ctx: Any, assistant_response: Any) -> Optional[Dict[str, Any]]:
     """Fill the paused turns of the conversation with the final answer and trigger an extraction (they are dropped
-    instead when the conversation is excluded). Never raises."""
+    instead when the conversation is excluded). Never raises. Returns the update marker when scheduled."""
     try:
         if not _agent_keeps_memory(ctx):
-            return
+            return None
         conversation_id = ctx.conversation.conversation_id
         set_local_timeouts(db, _SHORT_LOCK_TIMEOUT_MS, _SHORT_STATEMENT_TIMEOUT_MS)
         if ctx.memory_excluded:
             MemoryRepository.delete_incomplete_pending(db, conversation_id)
             db.commit()
-            return
+            return None
         updated = MemoryRepository.complete_paused_turns(
             db, conversation_id, _as_text(assistant_response)[:MAX_TURN_TEXT_CHARS])
+        marker = _update_marker(db, conversation_id) if updated else None
         db.commit()
-        if updated:
+        if marker:
             schedule_extraction(conversation_id)  # the worker checks the cadence authoritatively
+        return marker
     except Exception as exc:
         _rollback(db)
         logger.warning("memory paused turn not completed: %s", type(exc).__name__)
+        return None
 
 
 def _rollback(db: Any) -> None:
@@ -571,6 +589,8 @@ def _extract_memory(db: Any, conversation_id: int, agent_id: int, agent_service_
                  duplicates=duplicates, replaced=replaced, consolidations=consolidations,
                  consolidation_invalid=consolidation_invalid, consolidation_skipped=consolidation_skipped,
                  start=start, **ctxlog)
+        if written_facts:  # a replace always inserts too: no inserted fact = the memory did not change
+            _mark_updated(db, conversation_id)
     except Exception as exc:
         _rollback(db)
         _log("error", start=start, level="warning", **ctxlog)
@@ -578,6 +598,18 @@ def _extract_memory(db: Any, conversation_id: int, agent_id: int, agent_service_
     finally:
         if lease is not None:
             MemoryRepository.release_lease(lease, conversation_id, memory_id)
+
+
+def _mark_updated(db: Any, conversation_id: int) -> None:
+    """Stamp ``Conversation.memory_updated_at`` in its own short transaction. Fail-soft: the facts are already
+    committed, a missed stamp only hides the playground badge."""
+    try:
+        _short_tx(db)
+        MemoryRepository.mark_memory_updated(db, conversation_id)
+        db.commit()
+    except Exception as exc:
+        _rollback(db)
+        logger.warning("memory extraction: update time not recorded: %s", type(exc).__name__)
 
 
 def _find_neighbours(db: Any, memory_id: int, app_id: int, key: SiloKey, vectors: List[List[float]],

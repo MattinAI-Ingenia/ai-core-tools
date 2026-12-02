@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Eraser, Trash2 } from 'lucide-react';
 import MemoryForm from '../../components/forms/MemoryForm';
@@ -43,7 +43,10 @@ function MemoryFormPage() {
   const [notFound, setNotFound] = useState(isEditing && invalidId);
   const [error, setError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
-  const [activeTab, setActiveTab] = useState<MemoryTab>('config');
+  // The tab lives in the URL (`?tab=facts`): a reload keeps it and the playground badge can link straight to it.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab: MemoryTab = isEditing && searchParams.get('tab') === 'facts' ? 'facts' : 'config';
+  const setActiveTab = (tab: MemoryTab) => setSearchParams(tab === 'facts' ? { tab } : {}, { replace: true });
   // Bumped after a reset so the facts tab refetches.
   const [factsVersion, setFactsVersion] = useState(0);
   // Page-level polite announcements (the facts tab is remounted after a reset, so it cannot announce it).

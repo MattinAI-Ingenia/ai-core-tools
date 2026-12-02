@@ -597,6 +597,8 @@ export interface Conversation {
   last_message?: string;
   message_count: number;
   memory_excluded?: boolean;
+  /** Last time a memory extraction of this conversation changed a memory (ISO), null if never. */
+  memory_updated_at?: string | null;
 }
 
 export interface AttachedFile {

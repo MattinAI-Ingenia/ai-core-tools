@@ -65,6 +65,11 @@ export function hasBlankMemoryDescription(
 }
 
 /** The playground "enable memory" toggle only makes sense when the agent can recall memories. */
+/** Where the playground's "memory updated" badge leads: the facts tab of the agent's only memory, else the list. */
+export function memoriesPath(appId: number, memories: readonly { memory_id: number }[] | undefined): string {
+  return memories?.length === 1 ? `/apps/${appId}/memories/${memories[0].memory_id}?tab=facts` : `/apps/${appId}/memories`;
+}
+
 export function shouldShowMemoryToggle(agent: {
   has_memory?: boolean;
   memory_enabled?: boolean;

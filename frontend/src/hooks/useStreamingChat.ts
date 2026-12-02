@@ -53,6 +53,13 @@ interface StreamResult {
   /** App Chat only: effective configuration of the turn (`done.turn`) and the `metadata` summary. */
   turn?: ChatTurnInfo | null;
   turnConfig?: ChatTurnConfig | null;
+  /** Playground only: the turn scheduled a memory extraction; `updatedAt` is the conversation's stamp before it. */
+  memoryUpdate?: MemoryUpdateMarker | null;
+}
+
+export interface MemoryUpdateMarker {
+  readonly pending: boolean;
+  readonly updated_at: string | null;
 }
 
 export class StreamingChatError extends Error {
@@ -312,6 +319,7 @@ export function useStreamingChat(streamFn: StreamFn): UseStreamingChatReturn {
       let receivedDone = false;
       let turn: ChatTurnInfo | null = null;
       let turnConfig: ChatTurnConfig | null = null;
+      let memoryUpdate: MemoryUpdateMarker | null = null;
 
       const getElapsedMs = (): number => {
         const startedAt = streamStartedAtRef.current;
@@ -482,9 +490,11 @@ export function useStreamingChat(streamFn: StreamFn): UseStreamingChatReturn {
                   files?: Array<{ file_id: string; filename: string; file_type: string }>;
                   conversation_id?: number;
                   turn?: ChatTurnInfo | null;
+                  memory_update?: MemoryUpdateMarker | null;
                 };
                 receivedDone = true;
                 turn = doneData.turn ?? null;
+                memoryUpdate = doneData.memory_update ?? null;
                 finalResponse = doneData.response ?? contentRef.current;
                 finalFiles = doneData.files ?? [];
                 if (doneData.conversation_id) {
@@ -559,6 +569,7 @@ export function useStreamingChat(streamFn: StreamFn): UseStreamingChatReturn {
         pendingApproval: approval,
         turn,
         turnConfig,
+        memoryUpdate,
       };
     },
     [],

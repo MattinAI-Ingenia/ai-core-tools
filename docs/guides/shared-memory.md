@@ -28,6 +28,7 @@ agent turn ──► recall_<name>(query) ──► similarity search ┘
 | `memory_pending_turn` | Buffer: one row per (turn, active memory) with the user text, the final answer and the silo key at record time. After a successful extraction the 2 newest rows of each (conversation, memory, silo key) are kept as **context rows** (`processed_at` set, migration `agmem003`); the other rows are deleted |
 | `Agent.memory_enabled` | Per-agent switch (default `true`); off keeps the associations but disables read and write |
 | `Conversation.memory_excluded` | Conversation excluded from memory writes |
+| `Conversation.memory_updated_at` | Last time an extraction of the conversation inserted facts (migration `agmem004`). Exposed on `GET /internal/conversations/{id}` |
 
 `scope`, `vector_db_type` and `embedding_service_id` are **immutable** after creation (sending the same value is accepted). The extraction prompt is mandatory; the create form preloads the default from `backend/system_defaults.yaml` (`memory.default_extraction_prompt`, also `GET /internal/apps/{id}/memories/default-prompt`). The input description, the fact format, the JSON output format and the safety rules are appended by the code (a fixed suffix) and cannot be edited. The current default prompt applies only to **new** memories: existing ones keep their prompt.
 
@@ -234,6 +235,10 @@ Listing never creates a silo (no silo yet = empty list). It needs no embedding c
 - A vector store failure or a lock timeout answers **503 + `Retry-After: 5`**; retry. Logs carry ids and counts, never fact text.
 
 Endpoints: [Internal API](../api/internal-api.md#memories).
+
+### "Memory updated" badge (playground)
+
+When a playground turn schedules an extraction, its SSE `done` event carries `memory_update: {pending: true, updated_at}` (the conversation's `memory_updated_at` before scheduling). The playground then reads `GET /internal/conversations/{id}` right away and every 3 s for up to 2 minutes; once `memory_updated_at` is newer it shows a small "Memory updated" badge under that answer, linking to the facts tab of the agent's memory (`/apps/{app}/memories/{id}?tab=facts`) or, with several memories, to the memories list. Only an extraction that inserts facts moves the stamp (a replace always inserts); one that stores nothing or only finds duplicates does not. The stamp is written in its own short transaction after the facts (fail-soft: a missed stamp only hides the badge). Limits: the badge is not kept when the history is reloaded, and an extraction slower than 2 minutes shows nothing. The public API does not get the marker.
 
 ## Exclusion, agent flag and kill switch
 

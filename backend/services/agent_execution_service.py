@@ -2143,11 +2143,12 @@ class AgentExecutionService:
             )
 
         # 7b. Agent memory write path: buffer the turn (or complete the paused one). Never fails the turn.
+        memory_update = None
         if not ctx.is_chat_turn:
             if memory_resume:
-                complete_paused_turn(db, ctx, parsed_response)
+                memory_update = complete_paused_turn(db, ctx, parsed_response)
             else:
-                record_turn(db, ctx, parsed_response)
+                memory_update = record_turn(db, ctx, parsed_response)
 
         result = {
             "response": parsed_response,
@@ -2171,6 +2172,9 @@ class AgentExecutionService:
             "parsed_response": parsed_response,
             "effective_conv_id": ctx.effective_conv_id,
             "files_data": files_data,
+            # Set when this turn scheduled a memory extraction (playground badge); kept out of ``metadata``,
+            # which the public API returns as ``usage``.
+            "memory_update": memory_update,
         }
 
         # 8. Chat turns: expose the final AIMessage id and let the Chat service persist the turn.

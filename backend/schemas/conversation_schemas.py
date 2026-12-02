@@ -31,7 +31,8 @@ class ConversationResponse(ConversationBase):
     last_message: Optional[str] = None
     message_count: int
     memory_excluded: bool = False
-    
+    memory_updated_at: Optional[datetime] = None
+
     model_config = ConfigDict(from_attributes=True)
 
 

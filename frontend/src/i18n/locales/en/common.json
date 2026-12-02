@@ -4495,6 +4495,8 @@
       "statusReady": "{{agent}} has answered. The answer is ready.",
       "statusFailed": "The answer could not be completed. See the error message in the conversation.",
       "statusReset": "Conversation reset.",
+      "memoryUpdated": "Memory updated",
+      "memoryUpdatedLink": "Memory updated: view memories",
       "speakerYou": "You:",
       "speakerAssistant": "{{agent}}:",
       "messagesRegion": "Conversation messages",

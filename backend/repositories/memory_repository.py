@@ -551,6 +551,17 @@ class MemoryRepository:
         ).update({MemoryPendingTurn.assistant_text: assistant_text}, synchronize_session=False)
 
     @staticmethod
+    def get_memory_updated_at(db: Session, conversation_id: int):
+        return db.execute(select(Conversation.memory_updated_at).where(
+            Conversation.conversation_id == conversation_id)).scalar_one_or_none()
+
+    @staticmethod
+    def mark_memory_updated(db: Session, conversation_id: int) -> None:
+        """Stamp the conversation's last memory change (no commit); its ``updated_at`` (activity) is kept."""
+        db.execute(update(Conversation).where(Conversation.conversation_id == conversation_id).values(
+            memory_updated_at=func.now(), updated_at=Conversation.updated_at))
+
+    @staticmethod
     def count_complete_pending(db: Session, conversation_id: int, memory_id: int) -> int:
         """Completed buffered turns of (conversation, memory); context rows excluded."""
         return db.query(func.count(MemoryPendingTurn.id)).filter(

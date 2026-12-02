@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from '@testing-library/react';
-import { Route, Routes } from 'react-router-dom';
+import { Route, Routes, useLocation } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import { describe, expect, it } from 'vitest';
 
@@ -27,6 +27,10 @@ const EMBEDDINGS = [
   { service_id: 2, name: 'Bge', provider: 'Ollama', model_name: 'bge', created_at: '', lifecycle_status: 'active' },
 ];
 
+function SearchProbe() {
+  return <output data-testid="search">{useLocation().search}</output>;
+}
+
 function setup(role: string, path: string, memoryError?: Error) {
   apiMock.getApp.mockResolvedValue({ app_id: 7, name: 'Demo', user_role: role } as never);
   if (memoryError) apiMock.getMemory.mockRejectedValue(memoryError);
@@ -38,6 +42,7 @@ function setup(role: string, path: string, memoryError?: Error) {
   return renderWithProviders(
     <>
       <Toaster />
+      <SearchProbe />
       <Routes>
         <Route path="/apps/:appId/memories" element={<p>LIST PAGE</p>} />
         <Route path="/apps/:appId/memories/new" element={<MemoryFormPage />} />
@@ -192,5 +197,20 @@ describe('Memory form page', () => {
     await recallBox();
     await user.click(screen.getByRole('button', { name: tr('memoriesPage.back') }));
     expect(await screen.findByText('LIST PAGE')).toBeInTheDocument();
+  });
+
+  it('opens the tab named in the URL, so a reload stays on the facts tab', async () => {
+    setup('editor', '/apps/7/memories/3?tab=facts');
+    expect(await screen.findByRole('tab', { name: tr('memoriesPage.tabs.facts') })).toHaveAttribute('aria-selected', 'true');
+    await waitFor(() => expect(apiMock.getMemoryFacts).toHaveBeenCalledWith(7, 3, { limit: 50 }));
+  });
+
+  it('keeps the selected tab in the URL', async () => {
+    const { user } = setup('editor', '/apps/7/memories/3');
+    await recallBox();
+    await user.click(screen.getByRole('tab', { name: tr('memoriesPage.tabs.facts') }));
+    expect(screen.getByTestId('search')).toHaveTextContent('?tab=facts');
+    await user.click(screen.getByRole('tab', { name: tr('memoriesPage.tabs.config') }));
+    expect(screen.getByTestId('search')).toBeEmptyDOMElement();
   });
 });

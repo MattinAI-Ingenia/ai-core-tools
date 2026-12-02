@@ -1,4 +1,6 @@
 """Agent-memory association, ``memory_enabled`` flag and ``memory_excluded`` exposure (AC-8, AC-31, AC-41)."""
+from datetime import datetime, timezone
+
 import pytest
 
 from models.agent import AGENT_KIND_INTERNAL_CHAT, Agent
@@ -170,6 +172,17 @@ def test_conversation_exposes_memory_excluded(client, db, scene):
     got = client.get(f"/internal/conversations/{conv.conversation_id}", headers=s["headers"])
     assert got.status_code == 200, got.text
     assert got.json()["memory_excluded"] is True
+
+
+def test_conversation_exposes_memory_updated_at(client, db, scene):
+    s = scene
+    stamp = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+    conv = Conversation(agent_id=s["agent"], user_id=s["owner_id"], session_id="sess-mem-3", memory_updated_at=stamp)
+    db.add(conv)
+    db.commit()
+    got = client.get(f"/internal/conversations/{conv.conversation_id}", headers=s["headers"])
+    assert got.status_code == 200, got.text
+    assert datetime.fromisoformat(got.json()["memory_updated_at"].replace("Z", "+00:00")) == stamp
 
 
 def test_unlink_keeps_other_agents_pending_turns(client, db, scene):

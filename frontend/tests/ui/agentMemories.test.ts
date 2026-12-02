@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildMemoryLinksPayload,
   hasBlankMemoryDescription,
+  memoriesPath,
   shouldShowMemoryToggle,
   toggleMemoryLink,
 } from '../../src/components/forms/agentMemories';
@@ -69,5 +70,11 @@ describe('agent memory helpers', () => {
     expect(shouldShowMemoryToggle({ ...base, has_memory: false })).toBe(false);
     expect(shouldShowMemoryToggle({ ...base, memory_enabled: false })).toBe(false);
     expect(shouldShowMemoryToggle({ ...base, memories: [] })).toBe(false);
+  });
+
+  it('links straight to the facts tab of the only memory, else to the memories list', () => {
+    expect(memoriesPath(7, [{ memory_id: 3 }])).toBe('/apps/7/memories/3?tab=facts');
+    expect(memoriesPath(7, [{ memory_id: 3 }, { memory_id: 4 }])).toBe('/apps/7/memories');
+    expect(memoriesPath(7, undefined)).toBe('/apps/7/memories');
   });
 });

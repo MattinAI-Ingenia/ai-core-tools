@@ -10,7 +10,7 @@ import re
 import threading
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -593,6 +593,46 @@ def test_schedule_only_when_due(world, fakes, monkeypatch):
         s.close()
 
 
+def _memory_updated_at(w):
+    s = SessionLocal()
+    try:
+        conv = s.get(Conversation, w.conv)
+        return conv.memory_updated_at, conv.updated_at
+    finally:
+        s.close()
+
+
+def test_record_turn_returns_the_update_marker_only_when_scheduled(world, fakes, monkeypatch):
+    w = world
+    monkeypatch.setattr(mws, "schedule_extraction", lambda cid: None)
+    stamp = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+    _update(Conversation, Conversation.conversation_id, w.conv, memory_updated_at=stamp)
+    r = [ResolvedMemory(memory_id=w.m3, name="n", description="d", recall_k=5, key=SiloKey("o", None, None),
+                        app_id=w.app, write_every_n_turns=2)]
+    s = SessionLocal()
+    try:
+        assert mws.record_turn(s, _ctx(w, memories=r), "x") is None
+        marker = mws.record_turn(s, _ctx(w, memories=r), "x")
+    finally:
+        s.close()
+    assert marker["pending"] is True and datetime.fromisoformat(marker["updated_at"]) == stamp
+
+
+def test_memory_updated_at_moves_only_when_facts_are_written(world, fakes):
+    w = world
+    fakes.llm.answer = lambda msgs: json.dumps({"facts": []})
+    _add(w, w.m3, 3)
+    mws._extract_conversation(w.conv)
+    assert _unprocessed(w, w.m3) == []  # the extraction ran and stored nothing
+    at, updated = _memory_updated_at(w)
+    assert at is None
+    fakes.llm.answer = lambda msgs: json.dumps({"facts": ["likes tea"]})
+    _add(w, w.m3, 3, start=3)
+    mws._extract_conversation(w.conv)
+    at, updated_after = _memory_updated_at(w)
+    assert at is not None and updated_after == updated  # the conversation's own activity time is not touched
+
+
 def test_excluding_drops_buffered_rows_in_the_same_commit(world, fakes):
     from tools.memory_tools import apply_turn_exclusion
     w = world
@@ -959,6 +999,15 @@ def test_duplicate_inserts_nothing_and_retires_the_rows(world, pg_fakes, caplog)
     line = _written(caplog)
     assert "duplicates=1" in line and "facts=0" in line and "replaced=0" in line
     assert _unprocessed(w, w.m3) == [] and len(_context(w, w.m3)) == 2
+
+
+def test_duplicate_only_extraction_does_not_signal_a_memory_update(world, pg_fakes):
+    w = world
+    _extract(w, pg_fakes, [OLD])
+    first, _ = _memory_updated_at(w)
+    assert first is not None
+    _extract(w, pg_fakes, ["Tiene una lavadora L-200 (otra vez)."], _decisions(("N1", "duplicate", [])), start=3)
+    assert _memory_updated_at(w)[0] == first
 
 
 def test_add_keeps_the_old_fact(world, pg_fakes):  # AC-15

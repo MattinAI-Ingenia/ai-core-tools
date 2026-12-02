@@ -1,9 +1,12 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { ArrowRight, Bot, MessageCircle, RefreshCw, Square, Timer } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { ArrowRight, Bot, Brain, MessageCircle, RefreshCw, Square, Timer } from 'lucide-react';
 import { apiService } from '../../services/api';
-import { StreamingChatError, useStreamingChat, type StreamFnOptions } from '../../hooks/useStreamingChat';
+import {
+  StreamingChatError, useStreamingChat, type MemoryUpdateMarker, type StreamFnOptions,
+} from '../../hooks/useStreamingChat';
 import { formatDuration } from '../../utils/duration';
 import { formatClockTime, prefersReducedMotion } from '../../utils/clockTime';
 import { useConfirm } from '../../contexts/ConfirmContext';
@@ -27,11 +30,13 @@ import type { HitlDecision } from '../../types/streaming';
 import type { ChatTurnConfig, ChatTurnInfo } from '../../types/appChat';
 import type { VideoTimestamp } from './VideoPlayer';
 import { LoadingState } from '../ui/LoadingState';
+import { Badge } from '../ui/Badge';
 import ButtonApp from '../ui/ButtonApp';
 import { FormCheckbox } from '../ui/FormField';
 import { SegmentedTabs } from '../ui/SegmentedTabs';
 import { ChatTransportError, createAgentPlaygroundTransport } from './chatTransport';
 import type { ChatMessageModel, ChatTransport, TransportFile } from './chatTransport';
+import { useMemoryUpdateWatch } from './useMemoryUpdateWatch';
 
 type Message = ChatMessageModel;
 
@@ -70,6 +75,8 @@ interface ChatInterfaceBaseProps {
    * at least one linked). Its inverse travels with every message as `exclude_from_memory`.
    */
   showMemoryToggle?: boolean;
+  /** Playground only: where the "memory updated" badge under an answer leads (the agent's memories). */
+  memoryLink?: string;
   /** When set, the "Reset" button is drawn inside this element (a page-level header slot) instead of the toolbar. */
   resetButtonTarget?: HTMLElement | null;
   /** Height classes of the chat card on `sm` and up. Defaults to the playground's `sm:h-[calc(100vh-20rem)]`. */
@@ -88,6 +95,21 @@ interface ChatInterfaceBaseProps {
    * callback runs for it.
    */
   onDetachedTurnFinished?: () => void;
+}
+
+/** Discreet "memory updated" note under an answer; a link to the agent's memories when `to` is set. */
+function MemoryUpdatedBadge({ to, label, linkLabel }: Readonly<{ to?: string; label: string; linkLabel: string }>) {
+  const badge = <Badge label={label} variant="info" icon={<Brain className="h-3 w-3" aria-hidden="true" />} />;
+  if (!to) return badge;
+  return (
+    <Link
+      to={to}
+      aria-label={linkLabel}
+      className="inline-flex rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-focus dark:focus-visible:ring-focus-dark"
+    >
+      {badge}
+    </Link>
+  );
 }
 
 /**
@@ -116,6 +138,7 @@ function ChatInterface({
   vectorDbType,
   toolbarStart,
   showMemoryToggle = false,
+  memoryLink,
   resetButtonTarget,
   cardHeightClassName = 'sm:h-[calc(100vh-20rem)]',
   wide = false,
@@ -204,6 +227,7 @@ function ChatInterface({
     toolExecutionHistory, clearToolHistory, settleAwaitingTools, pendingApproval, setPendingApproval,
   } = useStreamingChat(playgroundStream);
   const [approvalBusy, setApprovalBusy] = useState(false);
+  const watchMemoryUpdate = useMemoryUpdateWatch(transport);
   const [expiredApprovalId, setExpiredApprovalId] = useState<string | null>(null);
   const [historyReloadKey, setHistoryReloadKey] = useState(0);
   const [focusAfterErrorTick, setFocusAfterErrorTick] = useState(0);
@@ -508,19 +532,19 @@ function ChatInterface({
 
   // ─── Message sending ─────────────────────────────────────────────────────────
 
-  /** Commit a finished turn as an agent message (nothing to commit while it awaits approval). */
+  /** Commit a finished turn as an agent message (nothing to commit while it awaits approval). Returns its id. */
   const commitAgentResponse = (
     rawResponse: string | Record<string, unknown>,
     elapsedMs: number,
     awaitingApproval: boolean,
     turn?: ChatTurnInfo | null,
     turnConfig?: ChatTurnConfig | null,
-  ) => {
+  ): string | null => {
     const responseContent: string =
       typeof rawResponse === 'object' ? JSON.stringify(rawResponse, null, 2) : rawResponse || '';
     if (awaitingApproval && !responseContent.trim()) {
       setHoldStreamingContent(false);
-      return;
+      return null;
     }
     const agentMsgId = (Date.now() + 1).toString();
     lastStreamedMsgIdRef.current = agentMsgId;
@@ -537,6 +561,28 @@ function ChatInterface({
     setMessages((prev) => [...prev, agentMsg]);
     setHoldStreamingContent(false);
     setStatusMessage(t('agentPlayground.chat.statusReady', { agent: agentName }));
+    return agentMsgId;
+  };
+
+  /**
+   * The turn scheduled a memory extraction: once it changes a memory, badge the turn's answer. After the first
+   * turn the history is reloaded with new ids, so the badge then goes to the last answer.
+   */
+  const watchTurnMemory = (
+    result: { memoryUpdate?: MemoryUpdateMarker | null },
+    conversationId: number | null,
+    agentMsgId: string | null,
+  ) => {
+    if (!result.memoryUpdate?.pending || !conversationId) return;
+    watchMemoryUpdate(conversationId, result.memoryUpdate.updated_at, () => {
+      setMessages((prev) => {
+        const target = prev.some((m) => m.id === agentMsgId)
+          ? agentMsgId
+          : [...prev].reverse().find((m) => m.type === 'agent')?.id;
+        return prev.map((m) => (m.id === target ? { ...m, memoryUpdated: true } : m));
+      });
+      setStatusMessage(t('agentPlayground.chat.memoryUpdated'));
+    });
   };
 
   const handleApprovalDecision = async (decisions: HitlDecision[]) => {
@@ -549,7 +595,8 @@ function ChatInterface({
         conversationId: currentConversationId,
         resume: { approvalId: approval.approval_id, decisions },
       });
-      commitAgentResponse(result.response, result.elapsedMs, result.pendingApproval !== null);
+      const agentMsgId = commitAgentResponse(result.response, result.elapsedMs, result.pendingApproval !== null);
+      watchTurnMemory(result, currentConversationId, agentMsgId);
       await refreshFileList(currentConversationId);
       onMessageSent?.();
     } catch (error) {
@@ -647,7 +694,10 @@ function ChatInterface({
         return;
       }
 
-      commitAgentResponse(result.response, result.elapsedMs, result.pendingApproval !== null, result.turn, result.turnConfig);
+      const agentMsgId = commitAgentResponse(
+        result.response, result.elapsedMs, result.pendingApproval !== null, result.turn, result.turnConfig,
+      );
+      watchTurnMemory(result, result.conversationId || currentConversationId, agentMsgId);
 
       if (result.conversationId && !currentConversationId) {
         createdBySendRef.current = result.conversationId;
@@ -1332,6 +1382,13 @@ function ChatInterface({
                                 <Timer className="h-3 w-3" aria-hidden="true" />
                                 {formatDuration(message.elapsedMs)}
                               </span>
+                            )}
+                            {message.memoryUpdated && (
+                              <MemoryUpdatedBadge
+                                to={memoryLink}
+                                label={t('agentPlayground.chat.memoryUpdated')}
+                                linkLabel={t('agentPlayground.chat.memoryUpdatedLink')}
+                              />
                             )}
                             {renderMessageMeta?.(message)}
                           </div>

@@ -38,6 +38,8 @@ class Conversation(Base):
     api_key_hash = Column(String(64), nullable=True)  # SHA-256 hash of the API key (utils.security.hash_api_key); user_id is null for API-key requests
 
     memory_excluded = Column(Boolean, nullable=False, default=False, server_default=text('false'))
+    # Last time an extraction of this conversation changed a memory (playground "memory updated" badge).
+    memory_updated_at = Column(DateTime(timezone=True), nullable=True)
 
     source = Column(
         Enum(ConversationSource),
@@ -69,5 +71,6 @@ class Conversation(Base):
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
             "last_message": self.last_message,
             "message_count": self.message_count,
-            "memory_excluded": bool(self.memory_excluded)
+            "memory_excluded": bool(self.memory_excluded),
+            "memory_updated_at": self.memory_updated_at.isoformat() if self.memory_updated_at else None,
         }

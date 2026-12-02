@@ -17,7 +17,7 @@ import ServiceLifecycleAlert from '../components/services/ServiceLifecycleAlert'
 import type { ServiceLifecycleWarning } from '../types/services';
 import { Title } from '../components/ui/Title';
 import CardApp from '../components/ui/CardApp';
-import { shouldShowMemoryToggle } from '../components/forms/agentMemories';
+import { memoriesPath, shouldShowMemoryToggle } from '../components/forms/agentMemories';
 
 interface Agent {
   agent_id: number;
@@ -277,6 +277,7 @@ function AgentPlaygroundPage() {
                     conversationId={currentConversationId}
                     wide
                     showMemoryToggle={shouldShowMemoryToggle(agent)}
+                    memoryLink={memoriesPath(Number.parseInt(appId!), agent.memories)}
                     onConversationCreated={handleConversationCreated}
                     onConversationReset={handleConversationReset}
                     onMessageSent={handleMessageSent}

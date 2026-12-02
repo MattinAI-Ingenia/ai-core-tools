@@ -703,6 +703,8 @@ class AgentStreamingService:
             skipped_outputs = (result.get("metadata") or {}).get("outputs_skipped")
             if skipped_outputs:  # agents only (absent for the Chat, which uses a turn warning)
                 done_data["outputs_skipped"] = skipped_outputs
+            if result.get("memory_update"):  # a memory extraction was scheduled: the playground polls for its badge
+                done_data["memory_update"] = result["memory_update"]
             if chat_turn:
                 done_data["assistant_message_id"] = result.get("assistant_message_id")
                 done_data["turn"] = result.get("turn")
