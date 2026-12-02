@@ -319,6 +319,9 @@ class AgentListItemSchema(BaseModel):
     a2a_enabled: bool = False
     lifecycle_warnings: List[ServiceLifecycleWarningSchema] = []
     service_health: ServiceHealthSchema = ServiceHealthSchema()
+    # Health of the silo the agent is linked to (None when it has no silo):
+    # surfaces a broken LightRAG index on the agents page, not just the silo's.
+    silo_health: Optional[ServiceHealthSchema] = None
 
     model_config = ConfigDict(from_attributes=True)
 

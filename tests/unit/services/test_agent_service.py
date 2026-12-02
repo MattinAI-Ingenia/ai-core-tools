@@ -1551,3 +1551,47 @@ class TestGetAgentsListServiceHealth:
         mocker.patch('services.agent_service.AgentRepository.get_ai_services_dict_by_app_id', return_value={})
         result = service.get_agents_list(db, app_id=1)
         assert result[0].service_health.model_dump() == {"status": "ok", "source": None, "message": None, "since": None}
+
+
+class TestAgentsListSiloHealth:
+    """The agent list carries its linked silo's health (service-failure warnings)."""
+
+    def _run(self, agents, silos):
+        db = MagicMock()
+        db.query.return_value.filter.return_value.all.return_value = silos
+        with patch('services.agent_service.AgentRepository.get_by_app_id', return_value=agents), \
+                patch('services.agent_service.AgentRepository.get_ai_services_dict_by_app_id', return_value={}), \
+                patch('services.agent_service.ServiceLifecycleService') as lifecycle:
+            lifecycle.build_context.return_value = MagicMock()
+            lifecycle.warnings_for_agent.return_value = []
+            result = AgentService().get_agents_list(db, app_id=1)
+        return result, db.query
+
+    def test_broken_silo_surfaces_on_the_agent(self, mocker):
+        agent = make_agent(agent_id=1, silo_id=37)
+        broken = MagicMock()
+        broken.silo_id = 37
+        broken.last_error = "LightRAG index inconsistent: ..."
+        broken.last_error_at = datetime(2026, 12, 2, 10, 0)
+        result, _ = self._run([agent], [broken])
+        assert result[0].silo_health.status == "warning"
+        assert result[0].silo_health.source == "silo"
+
+    def test_no_silo_no_health_entry(self, mocker):
+        agent = make_agent(agent_id=1, silo_id=None)
+        result, _ = self._run([agent], [])
+        assert result[0].silo_health.status == "ok"
+
+    def test_healthy_silo_is_ok(self, mocker):
+        agent = make_agent(agent_id=1, silo_id=37)
+        healthy = MagicMock()
+        healthy.silo_id = 37
+        healthy.last_error = None
+        healthy.last_error_at = None
+        result, _ = self._run([agent], [healthy])
+        assert result[0].silo_health.status == "ok"
+
+    def test_one_batched_query_regardless_of_agent_count(self, mocker):
+        agents = [make_agent(agent_id=i, silo_id=i) for i in range(1, 6)]
+        result, silo_query = self._run(agents, [])
+        assert silo_query.call_count == 1

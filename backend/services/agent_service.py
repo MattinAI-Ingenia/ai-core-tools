@@ -25,6 +25,15 @@ from types import SimpleNamespace
 
 logger = get_logger(__name__)
 
+
+def _silo_health_for(agent, silos_by_id):
+    """Health of the agent's linked silo (ok when none or healthy)."""
+    silo = silos_by_id.get(getattr(agent, "silo_id", None))
+    return ServiceHealthService.build_health(
+        silo_error=silo.last_error if silo else None,
+        silo_error_at=silo.last_error_at if silo else None,
+    )
+
 LIGHTRAG_ROUTER_SKILL_NAME = "LightRAG Query Router"
 
 ROUTER_SKILL_CONTENT = """# LightRAG Query Router
@@ -264,9 +273,18 @@ class AgentService:
         # Dependency warnings: one lookup context for the whole list, never per agent.
         lifecycle_ctx = ServiceLifecycleService.build_context(db, app_id, all_agents=True)
 
+        # Silo health for the whole list in one batched query (never per agent).
+        silo_ids = {agent.silo_id for agent in agents if getattr(agent, "silo_id", None)}
+        silos_by_id = {}
+        if silo_ids:
+            from models.silo import Silo  # noqa: WPS433
+
+            silos_by_id = {
+                s.silo_id: s for s in db.query(Silo).filter(Silo.silo_id.in_(silo_ids)).all()
+            }
+
         result = []
-        for agent in agents:
-            # Get AI service details if agent has one
+        for agent in agents:            # Get AI service details if agent has one
             ai_service_info = None
             if hasattr(agent, 'service_id') and agent.service_id and agent.service_id in ai_services_dict:
                 ai_service_info = ai_services_dict[agent.service_id]
@@ -298,6 +316,7 @@ class AgentService:
                     lifecycle_ctx.agent_refs.get(agent.agent_id), lifecycle_ctx
                 ),
                 service_health=ServiceHealthService.build_health(("ai_service", ai_service_info)),
+                silo_health=_silo_health_for(agent, silos_by_id),
             ))
 
         return result
