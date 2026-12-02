@@ -35,6 +35,11 @@ interface Silo {
   transcription_service_id?: number | null;
   video_ai_service_id?: number | null;
   health?: ServiceHealth;
+  vector_state?: string | null;
+  vector_counts?: {
+    expected: Record<string, number>;
+    actual: Record<string, number>;
+  } | null;
   ai_services?: { service_id: number; name: string; supports_video?: boolean }[];
   lifecycle_warnings?: ServiceLifecycleWarning[];
 }
@@ -185,9 +190,28 @@ function SiloFormPage() {
 
       {silo && <ServiceLifecycleAlert warnings={silo.lifecycle_warnings} variant="full" />}
 
+      {/* Vector-mismatch banner: the localized replacement for the silo-sourced
+          service-failure message when the cheap probe detected missing vectors. */}
+      {silo?.vector_state === 'missing' && silo?.vector_counts && (
+        <Alert
+          type="warning"
+          title={t('siloFormPage.vectorStateMissingTitle')}
+          message={t('siloFormPage.vectorStateMissingBody', {
+            entities: silo.vector_counts.expected.entities,
+            relations: silo.vector_counts.expected.relations,
+            chunks: silo.vector_counts.expected.chunks,
+            vecEntities: silo.vector_counts.actual.entities,
+            vecRelations: silo.vector_counts.actual.relations,
+            vecChunks: silo.vector_counts.actual.chunks,
+          })}
+          className="mt-4"
+        />
+      )}
+
       {/* Service-failure warning: the detail page must show what the list badge shows,
-          plus where to fix it (the embedding service cannot be swapped after creation). */}
-      {silo?.health?.status === 'warning' && (
+          plus where to fix it (the embedding service cannot be swapped after creation).
+          The vector-mismatch banner above already covers the silo-sourced case. */}
+      {silo?.health?.status === 'warning' && silo?.vector_state !== 'missing' && (
         <Alert
           type="warning"
           title={t('serviceFailure.badge')}

@@ -3395,7 +3395,9 @@
     },
     "embeddingOriginal": "original",
     "embeddingSwapWarning": "Has cambiado el servicio de embeddings. Guarda el silo y después usa «Regenerar vectores»: re-incrusta todo el silo (tokens de embeddings, mira la estimación del panel); hasta entonces las consultas siguen usando los embeddings antiguos.",
-    "embeddingOriginalLabel": "Original:"
+    "embeddingOriginalLabel": "Original:",
+    "vectorStateMissingTitle": "Los vectores no coinciden con el grafo",
+    "vectorStateMissingBody": "El grafo tiene {{entities}} entidades, {{relations}} relaciones y {{chunks}} fragmentos, pero el almacén de vectores solo conserva {{vecEntities}}/{{vecRelations}}/{{vecChunks}}. Regenera los vectores para restaurar la búsqueda."
   },
   "silosPage": {
     "title": "Silos",

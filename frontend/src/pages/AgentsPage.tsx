@@ -53,6 +53,7 @@ interface Agent {
   } | null;
   lifecycle_warnings?: ServiceLifecycleWarning[];
   service_health?: ServiceHealth;
+  silo_health?: ServiceHealth;
 }
 
 // Define the App type
@@ -448,9 +449,13 @@ function AgentsPage() {
             header: t('agentsPage.columns.status'),
             render: (agent) => {
               // A proven service failure is the row's status: it overrides the
-              // green Active pill, same as the silos/repositories lists.
+              // green Active pill, same as the silos/repositories lists. A broken
+              // linked silo shows the same badge (its backend message in the tooltip).
               if (agent.service_health?.status === 'warning' && agent.service_health.message) {
                 return <ServiceHealthBadge health={agent.service_health} />;
+              }
+              if (agent.silo_health?.status === 'warning' && agent.silo_health.message) {
+                return <ServiceHealthBadge health={agent.silo_health} />;
               }
               const status = agentRowStatus(agent);
               const inoperative = status.kind === 'inoperative';

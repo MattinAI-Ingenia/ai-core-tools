@@ -164,6 +164,7 @@ export interface AgentRagFixedFilter {
 export interface Agent {
   lifecycle_warnings?: ServiceLifecycleWarning[];
   service_health?: ServiceHealth;
+  silo_health?: ServiceHealth;
   agent_id: number;
   name: string;
   description?: string;

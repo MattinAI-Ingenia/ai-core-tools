@@ -45,6 +45,32 @@ const WARNING_AGENT = {
 
 const HEALTHY_AGENT = { agent_id: 13, name: 'Calm', type: 'simple', skill_ids: [], mcp_config_ids: [] };
 
+const SILO_HEALTH_AGENT = {
+  ...HEALTHY_AGENT,
+  agent_id: 14,
+  name: 'Graphy',
+  silo_health: {
+    status: 'warning',
+    source: 'silo',
+    message: 'LightRAG index inconsistent: graph has 407 entities, 2519 relations, 452 chunks; vector storage holds 0 entity, 0 relation, 0 chunk vectors.',
+    since: '2026-12-02T10:00:00',
+  },
+};
+
+describe('Agents page: silo-health badge', () => {
+  it('shows the silo badge on an agent whose linked silo is broken', async () => {
+    setup([SILO_HEALTH_AGENT, HEALTHY_AGENT]);
+    expect(await screen.findByText('Graphy')).toBeInTheDocument();
+    expect(screen.getByTitle(SILO_HEALTH_AGENT.silo_health.message as string)).toBeInTheDocument();
+  });
+
+  it('no silo badge for a healthy agent', async () => {
+    setup([HEALTHY_AGENT]);
+    expect(await screen.findByText('Calm')).toBeInTheDocument();
+    expect(screen.queryByText(tr('serviceFailure.badge'))).not.toBeInTheDocument();
+  });
+});
+
 describe('Agents page: service-failure accent', () => {
   it('the warning agent row gets the red accent and the failure as tooltip', async () => {
     setup([WARNING_AGENT, HEALTHY_AGENT]);
