@@ -53,7 +53,10 @@ def _rebuild_started_at(progress: Any) -> Optional[datetime]:
 class LightRagRebuildService:
     """Estimate and run a LightRAG vector rebuild for one silo."""
 
-    SAMPLE_SIZE = 16  # embeddings issued to measure the service's rate before estimating
+    # Embeddings issued to measure the service's rate before estimating. 16 texts
+    # measured 10x too slow on bge-m3/vLLM: the call overhead dominates the sample,
+    # while the rebuild embeds in 500-text batches. 128 amortizes it like the real one.
+    SAMPLE_SIZE = 128
 
     # ------------------------------------------------------------------
     # Estimate
