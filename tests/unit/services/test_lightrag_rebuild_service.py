@@ -374,3 +374,124 @@ class TestStaleRunningRecovery:
         status = LightRagRebuildService.rebuild_status(session, silo)
         assert status["running"] is True
         assert status["progress"] is None
+
+class TestCheckVectorConsistency:
+    """The cheap graph-vs-vectors check: rule, guards, persistence, fail-open."""
+
+    def _silo(self, vector_db_type="LIGHTRAG", rebuild_state=None, embedding_desc="BAAI/bge-m3"):
+        silo = _fake_silo()
+        silo.vector_db_type = vector_db_type
+        silo.rebuild_state = rebuild_state
+        silo.embedding_service = SimpleNamespace(
+            service_id=2, name="emb", description=embedding_desc, embedding_service_id=2,
+        )
+        return silo
+
+    def _patch_counts(self, monkeypatch, expected=None, actual=None):
+        monkeypatch.setattr(LightRagRebuildService, "_expected_counts", staticmethod(
+            lambda silo, db: expected))
+        monkeypatch.setattr(LightRagRebuildService, "_vector_counts", staticmethod(
+            lambda silo, db: actual))
+        db = MagicMock()
+        return db, None
+
+    def test_flags_missing_when_all_vectors_gone(self, monkeypatch):
+        silo = self._silo()
+        db, _ = self._patch_counts(
+            monkeypatch,
+            expected={"entities": 407, "relations": 2519, "chunks": 452},
+            actual={"entities": 0, "relations": 0, "chunks": 0},
+        )
+        result = LightRagRebuildService.check_vector_consistency(silo, db)
+        assert result["state"] == "missing"
+        assert result["expected"]["entities"] == 407
+
+    def test_skips_while_ingestion_in_flight(self, monkeypatch):
+        # _expected_counts returns None when unfinished doc_status rows exist.
+        silo = self._silo()
+        db, _ = self._patch_counts(monkeypatch, expected=None)
+        assert LightRagRebuildService.check_vector_consistency(silo, db) is None
+
+    def test_skips_while_rebuild_running(self, monkeypatch):
+        silo = self._silo(rebuild_state="running")
+        db, _ = self._patch_counts(
+            monkeypatch,
+            expected={"entities": 5, "relations": 2, "chunks": 3},
+            actual={"entities": 0, "relations": 0, "chunks": 0},
+        )
+        assert LightRagRebuildService.check_vector_consistency(silo, db) is None
+
+    def test_skips_non_lightrag_silos(self, monkeypatch):
+        silo = self._silo(vector_db_type="PGVECTOR")
+        db, _ = self._patch_counts(monkeypatch)
+        assert LightRagRebuildService.check_vector_consistency(silo, db) is None
+
+    def test_healthy_when_counts_match(self, monkeypatch):
+        silo = self._silo()
+        db, _ = self._patch_counts(
+            monkeypatch,
+            expected={"entities": 407, "relations": 2519, "chunks": 452},
+            actual={"entities": 407, "relations": 2519, "chunks": 452},
+        )
+        assert LightRagRebuildService.check_vector_consistency(silo, db) is None
+
+    def test_flags_partial_deletion_below_half(self, monkeypatch):
+        silo = self._silo()
+        db, _ = self._patch_counts(
+            monkeypatch,
+            expected={"entities": 407, "relations": 2519, "chunks": 452},
+            actual={"entities": 160, "relations": 2519, "chunks": 452},
+        )
+        result = LightRagRebuildService.check_vector_consistency(silo, db)
+        assert result["state"] == "missing"
+
+    def test_empty_graph_never_flags(self, monkeypatch):
+        silo = self._silo()
+        db, _ = self._patch_counts(
+            monkeypatch,
+            expected={"entities": 0, "relations": 0, "chunks": 0},
+            actual={"entities": 0, "relations": 0, "chunks": 0},
+        )
+        assert LightRagRebuildService.check_vector_consistency(silo, db) is None
+
+    def test_backend_failure_fails_open(self, monkeypatch):
+        silo = self._silo()
+        monkeypatch.setattr(LightRagRebuildService, "_expected_counts", staticmethod(
+            lambda silo, db: {"entities": 5, "relations": 1, "chunks": 2}))
+        monkeypatch.setattr(LightRagRebuildService, "_vector_counts", staticmethod(
+            lambda silo, db: None))
+        assert LightRagRebuildService.check_vector_consistency(silo, MagicMock()) is None
+
+    def test_detection_persists_last_error_only_when_unset(self, monkeypatch):
+        silo = self._silo()
+        db, _ = self._patch_counts(
+            monkeypatch,
+            expected={"entities": 5, "relations": 2, "chunks": 3},
+            actual={"entities": 0, "relations": 0, "chunks": 0},
+        )
+        session = MagicMock()
+        session.query.return_value.filter.return_value.scalar.return_value = None
+        monkeypatch.setattr(module, "SessionLocal", MagicMock(return_value=session))
+        LightRagRebuildService.check_vector_consistency(silo, MagicMock())
+        written = session.query.return_value.filter.return_value.update.call_args[0][0]
+        assert "LightRAG index inconsistent" in written["last_error"]
+        assert written["last_error_at"] is not None
+
+        # Second pass: an error already recorded is never clobbered.
+        update_mock = session.query.return_value.filter.return_value.update
+        update_mock.reset_mock()
+        session.query.return_value.filter.return_value.scalar.return_value = (
+            "Vector rebuild failed: something else"
+        )
+        LightRagRebuildService.check_vector_consistency(silo, MagicMock())
+        update_mock.assert_not_called()
+
+    def test_detection_not_persisted_when_healthy(self, monkeypatch):
+        silo = self._silo()
+        db, _ = self._patch_counts(monkeypatch,
+                                   expected={"entities": 3, "relations": 1, "chunks": 2},
+                                   actual={"entities": 3, "relations": 1, "chunks": 2})
+        session = MagicMock()
+        monkeypatch.setattr(module, "SessionLocal", MagicMock(return_value=session))
+        LightRagRebuildService.check_vector_consistency(silo, MagicMock())
+        session.query.assert_not_called()

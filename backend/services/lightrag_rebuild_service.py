@@ -370,3 +370,158 @@ class LightRagRebuildService:
             logger.warning("Could not update rebuild state on silo %s: %s", silo_id, exc)
         finally:
             db.close()
+
+    # ------------------------------------------------------------------
+    # Vector-consistency check (graph alive, vectors gone or short)
+    # ------------------------------------------------------------------
+
+    _VECTOR_STATES = ("missing",)
+
+    @staticmethod
+    def check_vector_consistency(silo, db) -> Optional[Dict[str, Any]]:
+        """Compare the silo's graph/KV counts against its vector-store counts.
+
+        Returns ``{"state": "missing", "expected": {...}, "actual": {...}}`` when the
+        vectors clearly lag the graph, and ``None`` when healthy, not applicable
+        (non-LightRAG), the rebuild is running or ingestion is in flight. Any backend
+        error fails open (``None``): a probe hiccup must never mark a healthy silo.
+        On ``missing`` the silo's ``last_error`` is recorded (only when unset) so the
+        list and agent badges light up without a detail-page round trip.
+        """
+        try:
+            if (getattr(silo, "vector_db_type", None) or "").upper() != "LIGHTRAG":
+                return None
+            if getattr(silo, "rebuild_state", None) == _REBUILD_RUNNING:
+                return None
+            expected = LightRagRebuildService._expected_counts(silo, db)
+            if expected is None:
+                return None
+            actual = LightRagRebuildService._vector_counts(silo, db)
+            if actual is None:
+                return None
+            if not any(expected.values()):
+                return None
+            if all(v == 0 for v in actual.values()) or any(
+                actual[k] < expected[k] * 0.5 for k in expected if expected[k] > 0
+            ):
+                detail = {"state": "missing", "expected": expected, "actual": actual}
+                LightRagRebuildService._record_vector_inconsistency(silo.silo_id, expected, actual)
+                return detail
+            return None
+        except Exception as exc:
+            logger.warning("Vector-consistency check failed for silo %s: %s", getattr(silo, "silo_id", "?"), exc)
+            return None
+
+    @staticmethod
+    def _expected_counts(silo, db) -> Optional[Dict[str, int]]:
+        """Graph and KV counts for the workspace, or None while ingestion is in flight."""
+        from sqlalchemy import text  # noqa: WPS433
+
+        workspace = f"silo_{silo.silo_id}"
+        with db.engine.begin() as conn:
+            unfinished = conn.execute(text(
+                "SELECT COUNT(*) FROM lightrag_doc_status "
+                "WHERE workspace = :ws AND status NOT IN ('processed', 'failed')"
+            ), {"ws": workspace}).scalar() or 0
+            if unfinished:
+                return None  # work in flight: a graph ahead of the vectors is not a defect
+            chunks = conn.execute(text(
+                "SELECT COUNT(*) FROM lightrag_doc_chunks WHERE workspace = :ws"
+            ), {"ws": workspace}).scalar() or 0
+
+        entities = relations = 0
+        from services.silo_graph_service import SiloGraphService  # noqa: WPS433
+
+        with SiloGraphService._neo4j_driver() as driver:
+            with driver.session() as neo_session:
+                nodes = neo_session.run(
+                    f"MATCH (n:`{workspace}`) WHERE n.entity_id IS NOT NULL RETURN count(n) AS total"
+                ).single()
+                entities = nodes["total"] if nodes else 0
+                edges = neo_session.run(
+                    f"MATCH (a:`{workspace}`)-[r]->(b:`{workspace}`) "
+                    "WHERE a.entity_id IS NOT NULL AND b.entity_id IS NOT NULL "
+                    "RETURN count(r) AS total"
+                ).single()
+                relations = edges["total"] if edges else 0
+        return {"entities": int(entities), "relations": int(relations), "chunks": int(chunks)}
+
+    @staticmethod
+    def _collection_suffix(embedding_service) -> Optional[str]:
+        """LightRAG's container-name suffix (``lightrag/base.py:_collection_suffix_for``)."""
+        import re  # noqa: WPS433
+
+        model_name = getattr(embedding_service, "description", None)
+        if not model_name or not str(model_name).strip():
+            return None
+        try:
+            from tools.embeddingTools import get_embeddings_model  # noqa: WPS433
+
+            dim = len(get_embeddings_model(embedding_service).embed_query("."))
+        except Exception as exc:
+            logger.warning("Could not probe embedding dim for consistency check: %s", exc)
+            return None
+        return f"{re.sub(r'[^a-zA-Z0-9_]', '_', str(model_name).strip().lower())}_{dim}d"
+
+    @staticmethod
+    def _vector_counts(silo, db) -> Optional[Dict[str, int]]:
+        """Per-workspace vector counts in the silo's LightRAG vector backend, None on any error."""
+        from sqlalchemy import text  # noqa: WPS433
+
+        suffix = LightRagRebuildService._collection_suffix(silo.embedding_service)
+        if not suffix:
+            return None
+        workspace = f"silo_{silo.silo_id}"
+        if (getattr(silo, "lightrag_vector_db_type", None) or "QDRANT").upper() == "QDRANT":
+            import config  # noqa: WPS433
+            from qdrant_client import QdrantClient  # noqa: WPS433
+            from qdrant_client.models import FieldCondition, Filter, MatchValue  # noqa: WPS433
+
+            client = QdrantClient(url=getattr(config, "QDRANT_URL", "http://localhost:6333"),
+                                  api_key=getattr(config, "QDRANT_API_KEY", None) or None)
+            try:
+                counts = {}
+                # Qdrant namespaces are plural (entities/relationships/chunks).
+                for namespace, kind in (("entities", "entities"), ("relationships", "relations"), ("chunks", "chunks")):
+                    counts[kind] = int(client.count(
+                        f"lightrag_vdb_{namespace}_{suffix}",
+                        count_filter=Filter(must=[FieldCondition(
+                            key="workspace_id", match=MatchValue(value=workspace))]),
+                        exact=True,
+                    ).count)
+                return counts
+            finally:
+                client.close()
+        # PGVector: LightRAG names its tables in the singular (entity/relation/chunks).
+        with db.engine.begin() as conn:
+            counts = {}
+            for table_kind, kind in (("entity", "entities"), ("relation", "relations"), ("chunks", "chunks")):
+                row = conn.execute(text(
+                    f"SELECT COUNT(*) FROM lightrag_vdb_{table_kind}_{suffix} WHERE workspace = :ws"
+                ), {"ws": workspace}).scalar()
+                counts[kind] = int(row) if row else 0
+            return counts
+
+    @staticmethod
+    def _record_vector_inconsistency(silo_id: int, expected: Dict[str, int], actual: Dict[str, int]) -> None:
+        """Persist the detection on Silo.last_error — only when nothing is recorded yet."""
+        message = (
+            f"LightRAG index inconsistent: graph has {expected['entities']} entities, "
+            f"{expected['relations']} relations, {expected['chunks']} chunks; vector storage holds "
+            f"{actual['entities']} entity, {actual['relations']} relation, {actual['chunks']} chunk vectors."
+        )
+        db = SessionLocal()
+        try:
+            current = db.query(Silo.last_error).filter(Silo.silo_id == silo_id).scalar()
+            if current:
+                return
+            db.query(Silo).filter(Silo.silo_id == silo_id).update(
+                {"last_error": message, "last_error_at": datetime.now()},
+                synchronize_session=False,
+            )
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            logger.warning("Could not record vector inconsistency on silo %s: %s", silo_id, exc)
+        finally:
+            db.close()
