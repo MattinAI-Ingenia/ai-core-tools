@@ -3519,6 +3519,20 @@ class SiloService:
             logger.info(f"Creating SiloDetailSchema for silo {silo_id}")
             vector_db_type = _resolve_vector_db_type(silo)
             vector_db_options = VectorStoreFactory.get_available_type_options()
+            # Live LightRAG vector-consistency probe (fail-open): cheap counts, no rag instance.
+            vector_state = None
+            vector_counts = None
+            if (getattr(silo, "vector_db_type", None) or "").upper() == "LIGHTRAG":
+                try:
+                    from services.lightrag_rebuild_service import LightRagRebuildService  # noqa: WPS433
+
+                    consistency = LightRagRebuildService.check_vector_consistency(silo, db)
+                    if consistency:
+                        vector_state = consistency["state"]
+                        vector_counts = {"expected": consistency["expected"], "actual": consistency["actual"]}
+                except Exception as exc:
+                    logger.warning("Vector-consistency probe failed for silo %s: %s", silo_id, exc)
+
             return SiloDetailSchema(
                 silo_id=silo.silo_id,
                 name=silo.name,
@@ -3563,6 +3577,8 @@ class SiloService:
                     silo_error=silo.last_error,
                     silo_error_at=silo.last_error_at,
                 ),
+                vector_state=vector_state,
+                vector_counts=vector_counts,
             )
         except Exception as e:
             logger.error(f"Error creating SiloDetailSchema: {str(e)}")

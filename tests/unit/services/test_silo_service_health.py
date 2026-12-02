@@ -104,3 +104,73 @@ class TestSiloListHealth:
             lifecycle.warnings_for_silo.return_value = []
             SiloService.get_silos_list(1, db)
         assert len(seen) == 2  # EmbeddingService + AIService, once each for the whole list
+
+
+class TestSiloDetailVectorState:
+    def _detail_silo(self, **overrides):
+        silo = _silo(**overrides)
+        for attr, value in (
+            ("lightrag_vector_db_type", "QDRANT"), ("lightrag_chunk_strategy", None),
+            ("lightrag_chunk_token_size", None), ("lightrag_chunk_overlap_token_size", None),
+            ("lightrag_language", None), ("lightrag_entity_extract_max_gleaning", None),
+            ("lightrag_max_source_ids_per_entity", None), ("lightrag_max_source_ids_per_relation", None),
+            ("lightrag_entity_types", None), ("lightrag_entity_types_mode", None),
+            ("metadata_definition_id", None), ("indexing_service_id", None),
+            ("vlm_service_id", None), ("source_label_fields", None),
+            ("transcription_service_id", None), ("video_ai_service_id", None),
+        ):
+            setattr(silo, attr, value)
+        return silo
+
+    def _detail(self, silo=None, check_result=None, check_raises=False):
+        db = MagicMock()
+        silo = silo or self._detail_silo()
+        with patch.object(SiloService, "get_silo", return_value=silo), \
+                patch.object(SiloService, "count_docs_in_silo", return_value=1), \
+                patch("services.silo_service.SiloRepository.get_form_data_for_silo",
+                      return_value={"output_parsers": [], "embedding_services": [],
+                                    "system_embedding_services": [], "ai_services": []}), \
+                patch("services.silo_service.ServiceLifecycleService") as lifecycle, \
+                patch("services.silo_service.SiloService.media_ai_service_options", return_value=[]), \
+                patch("services.lightrag_rebuild_service.LightRagRebuildService.check_vector_consistency") as check:
+            lifecycle.build_context.return_value = MagicMock()
+            lifecycle.warning_days = MagicMock(return_value=30)
+            lifecycle.option_fields.return_value = {}
+            if check_raises:
+                check.side_effect = RuntimeError("qdrant down")
+            else:
+                check.return_value = check_result
+            return SiloService.get_silo_detail(1, 66, db)
+
+    def test_missing_state_and_counts_are_exposed(self):
+        detail = self._detail(check_result={
+            "state": "missing",
+            "expected": {"entities": 407, "relations": 2519, "chunks": 452},
+            "actual": {"entities": 0, "relations": 0, "chunks": 0},
+        })
+        assert detail.vector_state == "missing"
+        assert detail.vector_counts["expected"]["entities"] == 407
+        assert detail.vector_counts["actual"]["chunks"] == 0
+
+    def test_check_failure_fails_open(self):
+        detail = self._detail(check_raises=True)
+        assert detail.vector_state is None and detail.vector_counts is None
+
+    def test_non_lightrag_silo_skips_the_check(self):
+        silo = self._detail_silo()
+        silo.vector_db_type = "PGVECTOR"
+        db = MagicMock()
+        with patch.object(SiloService, "get_silo", return_value=silo), \
+                patch.object(SiloService, "count_docs_in_silo", return_value=1), \
+                patch("services.silo_service.SiloRepository.get_form_data_for_silo",
+                      return_value={"output_parsers": [], "embedding_services": [],
+                                    "system_embedding_services": [], "ai_services": []}), \
+                patch("services.silo_service.ServiceLifecycleService") as lifecycle, \
+                patch("services.silo_service.SiloService.media_ai_service_options", return_value=[]), \
+                patch("services.lightrag_rebuild_service.LightRagRebuildService.check_vector_consistency") as check:
+            lifecycle.build_context.return_value = MagicMock()
+            lifecycle.warning_days = MagicMock(return_value=30)
+            lifecycle.option_fields.return_value = {}
+            detail = SiloService.get_silo_detail(1, 66, db)
+            check.assert_not_called()
+            assert detail.vector_state is None
