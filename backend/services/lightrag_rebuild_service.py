@@ -416,7 +416,7 @@ class LightRagRebuildService:
         from sqlalchemy import text  # noqa: WPS433
 
         workspace = f"silo_{silo.silo_id}"
-        with db.engine.begin() as conn:
+        with db.get_bind().begin() as conn:
             unfinished = conn.execute(text(
                 "SELECT COUNT(*) FROM lightrag_doc_status "
                 "WHERE workspace = :ws AND status NOT IN ('processed', 'failed')"
@@ -475,8 +475,11 @@ class LightRagRebuildService:
             from qdrant_client import QdrantClient  # noqa: WPS433
             from qdrant_client.models import FieldCondition, Filter, MatchValue  # noqa: WPS433
 
+            # LightRAG passes the env value as-is: an empty QDRANT_API_KEY must go
+            # out as an empty api-key header (Qdrant with auth configured but an
+            # empty key rejects a MISSING header with 401).
             client = QdrantClient(url=getattr(config, "QDRANT_URL", "http://localhost:6333"),
-                                  api_key=getattr(config, "QDRANT_API_KEY", None) or None)
+                                  api_key=getattr(config, "QDRANT_API_KEY", "") or "")
             try:
                 counts = {}
                 # Qdrant namespaces are plural (entities/relationships/chunks).
@@ -491,7 +494,7 @@ class LightRagRebuildService:
             finally:
                 client.close()
         # PGVector: LightRAG names its tables in the singular (entity/relation/chunks).
-        with db.engine.begin() as conn:
+        with db.get_bind().begin() as conn:
             counts = {}
             for table_kind, kind in (("entity", "entities"), ("relation", "relations"), ("chunks", "chunks")):
                 row = conn.execute(text(
