@@ -110,6 +110,11 @@ type ChatInterfaceProps = ChatInterfaceBaseProps & (
   | { agentId?: number; transport: ChatTransport }
 );
 
+/** Structural service failures are the only coded errors whose backend cause the user must see verbatim. */
+const SERVICE_FAILURE_CODES: readonly ChatTransportErrorCode[] = [
+  'agentServiceFailed', 'siloServiceFailed', 'siloIndexInconsistent',
+];
+
 function ChatInterface({
   appId,
   agentId,
@@ -615,11 +620,6 @@ function ChatInterface({
   };
 
   /** Structural service failures are the only coded errors whose backend cause the user must see verbatim. */
-  const SERVICE_FAILURE_CODES: readonly ChatTransportErrorCode[] = [
-    'agentServiceFailed', 'siloServiceFailed', 'siloIndexInconsistent',
-  ];
-
-  /** The structural service failure behind a failed send, if any (the streaming hook wraps the transport error in `cause`). */
   const serviceFailureFromError = (error: unknown): ServiceFailurePayload | undefined => {
     const candidates = [error, error instanceof Error ? error.cause : undefined];
     for (const candidate of candidates) {
@@ -639,7 +639,7 @@ function ChatInterface({
     const cause = error instanceof Error ? error.cause : undefined;
     // A structural service failure shows the backend's own cause (it names the failing service)...
     const failure = serviceFailureFromError(error);
-    if (failure) return `${failure.message} — ${t('serviceFailure.contactIt')}`;
+    if (failure?.message) return `${failure.message} — ${t('serviceFailure.contactIt')}`;
     if (error instanceof ChatTransportError) return t(`appChat.transportErrors.${error.code}`);
     if (cause instanceof ChatTransportError) return t(`appChat.transportErrors.${cause.code}`);
     return error instanceof Error ? error.message : t('agentPlayground.chat.sendMessageFailed');

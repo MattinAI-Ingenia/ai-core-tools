@@ -55,7 +55,8 @@
     "minutes_other": "~{{count}} min",
     "seconds_one": "~{{count}} s",
     "seconds_other": "~{{count}} s",
-    "done": "Bektoreak behar bezala birsortu dira."
+    "done": "Bektoreak behar bezala birsortu dira.",
+    "statusUnavailable": "Ezin izan da berregitearen egoera egiaztatu denbora batez. Saiatzen jarraitzen du; jarraitzen badu, kargatu berriro orria."
   },
   "readOnlyBanner": {
     "title": "Irakurtzeko soilik modua:",
@@ -3393,7 +3394,7 @@
       "metadataDefinition": "Iragazteko eta antolatzeko aukerako datu egituratuak."
     },
     "embeddingOriginal": "jatorrizkoa",
-    "embeddingSwapWarning": "Embedding zerbitzua aldatu duzu. Gorde siloa eta gero erabili «Bektoreak birkokatu»: bitartean kontsultek embedding zaharrak erabiltzen dituzte.",
+    "embeddingSwapWarning": "Embedding zerbitzua aldatu duzu. Gorde siloa eta gero erabili «Bektoreak birkokatu»: silo osoa berriro inkrustatzen du (embedding tokenak, ikusi panelaren estimazioa); bitartean kontsultek embedding zaharrak erabiltzen dituzte.",
     "embeddingOriginalLabel": "Jatorrizkoa:"
   },
   "silosPage": {
@@ -5261,7 +5262,10 @@
       "serviceRetired": "Hautatutako ereduaren zerbitzua amaitu da. Aukeratu beste eredu bat eta saiatu berriro.",
       "conversationBusy": "Elkarrizketa hau aurreko mezu bati erantzuten ari da oraindik. Itxaron amaitu arte eta saiatu berriro. Zure mezua koadroan gorde da.",
       "stepLimitReached": "Laguntzaileak urratsak agortu ditu amaitu aurretik. Zure elkarrizketa eta orain arte sortutako fitxategiak gorde dira: idatzi \"jarraitu\" jarrai dezan.",
-      "tooManyFiles": "Fitxategi gehiegi mezu bakarrean. Bidali fitxategi gutxiago aldi bakoitzean."
+      "tooManyFiles": "Fitxategi gehiegi mezu bakarrean. Bidali fitxategi gutxiago aldi bakoitzean.",
+      "agentServiceFailed": "Agentearen AI zerbitzuak huts egin du. Hutsegitea erregistratu da; saiatu geroago edo aztertu zerbitzuaren konfigurazioa.",
+      "siloServiceFailed": "RAG siloaren zerbitzuak huts egin du. Hutsegitea erregistratu da; saiatu geroago edo aztertu siloaren konfigurazioa.",
+      "siloIndexInconsistent": "Siloaren bektore-indizea inkonsistentea da. Administratzaile batek bektoreak birkoka ditzake siloaren orritik."
     }
   },
   "systemOne": {

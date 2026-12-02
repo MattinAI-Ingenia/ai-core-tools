@@ -50,6 +50,12 @@ function SiloFormPage() {
   const [rebuildHighlight, setRebuildHighlight] = useState(false);
   const rebuildPanelRef = useRef<HTMLDivElement>(null);
 
+  // Scroll after the commit: the panel may have just mounted, so a ref read inside the
+  // submit handler would still be null (React renders after the handler returns).
+  useEffect(() => {
+    if (rebuildHighlight) rebuildPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [rebuildHighlight]);
+
   const isEditing = siloId !== undefined && siloId !== 'new';
 
   // Load silo data if editing
@@ -111,7 +117,6 @@ function SiloFormPage() {
         // moves to the top) and point the user at it, highlighted.
         setRebuildHighlight(true);
         await loadSilo(Number.parseInt(siloId, 10));
-        rebuildPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         return;
       }
       navigate(`/apps/${appId}/silos`);

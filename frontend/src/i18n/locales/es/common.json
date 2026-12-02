@@ -55,7 +55,8 @@
     "minutes_other": "~{{count}} min",
     "seconds_one": "~{{count}} s",
     "seconds_other": "~{{count}} s",
-    "done": "Vectores regenerados correctamente."
+    "done": "Vectores regenerados correctamente.",
+    "statusUnavailable": "No se pudo comprobar el estado de la regeneración durante un rato. Sigue intentándolo; si persiste, recarga la página."
   },
   "readOnlyBanner": {
     "title": "Modo de solo lectura:",
@@ -3393,7 +3394,7 @@
       "metadataDefinition": "Datos estructurados opcionales para filtrar y organizar."
     },
     "embeddingOriginal": "original",
-    "embeddingSwapWarning": "Has cambiado el servicio de embeddings. Guarda el silo y después usa «Regenerar vectores»: hasta entonces las consultas siguen usando los embeddings antiguos.",
+    "embeddingSwapWarning": "Has cambiado el servicio de embeddings. Guarda el silo y después usa «Regenerar vectores»: re-incrusta todo el silo (tokens de embeddings, mira la estimación del panel); hasta entonces las consultas siguen usando los embeddings antiguos.",
     "embeddingOriginalLabel": "Original:"
   },
   "silosPage": {
@@ -5261,7 +5262,10 @@
       "serviceRetired": "El modelo seleccionado ha llegado a su fin de servicio. Elige otro modelo e inténtalo de nuevo.",
       "conversationBusy": "Esta conversación sigue respondiendo a un mensaje anterior. Espera a que termine e inténtalo de nuevo. Tu mensaje se ha conservado en el cuadro de texto.",
       "stepLimitReached": "El asistente se quedó sin pasos antes de terminar. Tu conversación y los archivos creados hasta ahora se han conservado: escribe «continúa» para que siga.",
-      "tooManyFiles": "Demasiados archivos en un mensaje. Envía menos archivos cada vez."
+      "tooManyFiles": "Demasiados archivos en un mensaje. Envía menos archivos cada vez.",
+      "agentServiceFailed": "El servicio de IA del agente falló. Se registró el fallo; inténtalo más tarde o revisa la configuración del servicio.",
+      "siloServiceFailed": "El servicio del silo RAG falló. Se registró el fallo; inténtalo más tarde o revisa la configuración del silo.",
+      "siloIndexInconsistent": "El índice vectorial del silo es inconsistente. Un administrador puede regenerar los vectores desde la página del silo."
     }
   },
   "systemOne": {

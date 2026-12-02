@@ -55,7 +55,8 @@
     "minutes_other": "~{{count}} min",
     "seconds_one": "~{{count}} s",
     "seconds_other": "~{{count}} s",
-    "done": "Vectors regenerated successfully."
+    "done": "Vectors regenerated successfully.",
+    "statusUnavailable": "Could not check the rebuild status for a while. It keeps trying; if this persists, refresh the page."
   },
   "readOnlyBanner": {
     "title": "Read-only mode:",
@@ -3393,7 +3394,7 @@
       "metadataDefinition": "Optional structured data for filtering and organization."
     },
     "embeddingOriginal": "original",
-    "embeddingSwapWarning": "You changed the embedding service. Save the silo and then use \"Regenerate vectors\" — until then, queries keep using the old embeddings.",
+    "embeddingSwapWarning": "You changed the embedding service. Save the silo and then use \"Regenerate vectors\" — it re-embeds the whole silo (embedding tokens, see the panel's estimate); until then, queries keep using the old embeddings.",
     "embeddingOriginalLabel": "Original:"
   },
   "silosPage": {
@@ -5261,7 +5262,10 @@
       "serviceRetired": "The selected model has reached end of service. Choose another model and try again.",
       "conversationBusy": "This conversation is still answering a previous message. Wait for it to finish and try again. Your message was kept in the box.",
       "stepLimitReached": "The assistant ran out of steps before finishing. Your conversation and any files created so far were kept: write \"continue\" to let it carry on.",
-      "tooManyFiles": "Too many files in one message. Send fewer files at a time."
+      "tooManyFiles": "Too many files in one message. Send fewer files at a time.",
+      "agentServiceFailed": "The agent's AI service failed. The failure was recorded; try again later or review the service configuration.",
+      "siloServiceFailed": "The RAG silo's service failed. The failure was recorded; try again later or review the silo configuration.",
+      "siloIndexInconsistent": "The silo's vector index is inconsistent. An administrator can regenerate the vectors from the silo page."
     }
   },
   "systemOne": {

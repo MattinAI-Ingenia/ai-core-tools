@@ -51,10 +51,14 @@ function SiloRebuildPanel({ appId, siloId, onComplete }: SiloRebuildPanelProps) 
   const [startError, setStartError] = useState<string | null>(null);
   const [finishedError, setFinishedError] = useState<string | null>(null);
   const [finished, setFinished] = useState(false);
+  const [statusUnavailable, setStatusUnavailable] = useState(false);
 
-  const startedRef = useRef(false);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
+  /** Guards the settle path: two overlapping poll ticks must not double-toast/double-onComplete. */
+  const settledRef = useRef(false);
+  /** Consecutive failed status reads; enough in a row means the user deserves an explanation. */
+  const statusFailuresRef = useRef(0);
 
   // Status first (a rebuild may already be running), estimate right after (cheap, cached in the panel).
   useEffect(() => {
@@ -65,7 +69,6 @@ function SiloRebuildPanel({ appId, siloId, onComplete }: SiloRebuildPanelProps) 
         const status = await apiService.getLightragRebuildStatus(appId, siloId);
         if (cancelled) return;
         if (status.running) {
-          startedRef.current = true;
           setRunning(true);
           setProgress(status.progress);
         }
@@ -89,21 +92,27 @@ function SiloRebuildPanel({ appId, siloId, onComplete }: SiloRebuildPanelProps) 
       void (async () => {
         try {
           const status = await apiService.getLightragRebuildStatus(appId, siloId);
+          statusFailuresRef.current = 0;
+          setStatusUnavailable(false);
           setProgress(status.progress);
-          if (!status.running) {
+          if (!status.running && !settledRef.current) {
+            settledRef.current = true;
             setRunning(false);
             setFinished(true);
+            setStartError(null);
             if (status.error) setFinishedError(status.error);
             else toast.success(t('siloRebuild.done'), { position: 'top-right' });
             onCompleteRef.current();
           }
         } catch {
-          // Transient polling failure: keep waiting for the next tick.
+          // Transient polling failure: keep waiting for the next tick, but say it once it stops being transient.
+          statusFailuresRef.current += 1;
+          if (statusFailuresRef.current >= 3) setStatusUnavailable(true);
         }
       })();
     }, PROGRESS_POLL_MS);
     return () => window.clearInterval(id);
-  }, [running, appId, siloId]);
+  }, [running, appId, siloId, t]);
 
   if (!canRepair) return null;
 
@@ -119,28 +128,37 @@ function SiloRebuildPanel({ appId, siloId, onComplete }: SiloRebuildPanelProps) 
     setStartError(null);
     setFinished(false);
     setFinishedError(null);
+    settledRef.current = false;
+    statusFailuresRef.current = 0;
+    setStatusUnavailable(false);
     setStarting(true);
     try {
       await apiService.startLightragRebuild(appId, siloId);
-      startedRef.current = true;
       setRunning(true);
-      // An immediate status read settles fast finishes without waiting for the first tick.
+    } catch (err) {
+      setStartError(errorMessage(err, t('siloRebuild.startFailed')));
+      setStarting(false);
+      return;
+    }
+    setStarting(false);
+    // An immediate status read settles fast finishes without waiting for the first tick.
+    // Its failure must not claim the start failed: only the start call itself can do that.
+    try {
       const status = await apiService.getLightragRebuildStatus(appId, siloId);
-      if (!status.running) {
+      if (!status.running && !settledRef.current) {
+        settledRef.current = true;
         setRunning(false);
         setFinished(true);
         if (status.error) setFinishedError(status.error);
         else toast.success(t('siloRebuild.done'), { position: 'top-right' });
         onCompleteRef.current();
       }
-    } catch (err) {
-      setStartError(errorMessage(err, t('siloRebuild.startFailed')));
-    } finally {
-      setStarting(false);
+    } catch {
+      // The poll takes over from here.
     }
   }
 
-  const stageLabel = (stage: string): string => t(`siloRebuild.stage_${stage}`);
+  const stageLabel = (stage: string): string => t(`siloRebuild.stage_${stage}`, { defaultValue: stage });
 
   return (
     <section aria-labelledby="silo-rebuild-title" className="border border-line dark:border-line-dark rounded-lg p-4">
@@ -221,6 +239,7 @@ function SiloRebuildPanel({ appId, siloId, onComplete }: SiloRebuildPanelProps) 
         </div>
       )}
 
+      {statusUnavailable && <Alert type="error" message={t('siloRebuild.statusUnavailable')} className="mt-3" />}
       {startError && <Alert type="error" message={startError} className="mt-3" />}
       {finishedError && <Alert type="error" message={finishedError} className="mt-3" />}
       {finished && !finishedError && <Alert type="success" message={t('siloRebuild.done')} className="mt-3" />}

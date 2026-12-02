@@ -138,3 +138,65 @@ describe('Silo vector rebuild panel: retry after a failed rebuild', () => {
     await waitFor(() => expect(screen.getByText(tr('siloRebuild.done'))).toBeInTheDocument(), { timeout: 4000 });
   });
 });
+
+describe('Silo vector rebuild panel: polling edge cases', () => {
+  const ownerMocks = () => {
+    apiMock.getApp.mockResolvedValue({ app_id: 7, name: 'Demo', user_role: 'owner' } as never);
+    apiMock.getLightragRebuildEstimate.mockResolvedValue(ESTIMATE as never);
+    apiMock.startLightragRebuild.mockResolvedValue({ already_running: false } as never);
+  };
+
+  it('a failed status read right after the start does not claim the start failed', async () => {
+    ownerMocks();
+    apiMock.getLightragRebuildStatus
+      .mockResolvedValueOnce({ running: false, progress: null, error: null } as never)  // initial
+      .mockRejectedValueOnce(new Error('network blip'))                                  // immediate read
+      .mockResolvedValue({ running: false, progress: null, error: null } as never);      // polls settle
+    const onComplete = vi.fn();
+    renderWithProviders(<SiloRebuildPanel appId={7} siloId={66} onComplete={onComplete} />);
+    await screen.findByText(tr('siloRebuild.title'));
+    await userEvent.click(screen.getByRole('button', { name: tr('siloRebuild.startButton') }));
+    await userEvent.click(await screen.findByRole('button', { name: tr('confirm') }));
+
+    await waitFor(() => expect(onComplete).toHaveBeenCalled(), { timeout: 4000 });
+    expect(await screen.findByText(tr('siloRebuild.done'))).toBeInTheDocument();
+    expect(screen.queryByText(tr('siloRebuild.startFailed'))).not.toBeInTheDocument();
+  });
+
+  it('two overlapping poll ticks settle only once (one toast, one onComplete)', async () => {
+    ownerMocks();
+    apiMock.getLightragRebuildStatus
+      .mockResolvedValueOnce({ running: false, progress: null, error: null } as never)   // initial
+      .mockResolvedValueOnce({ running: true, progress: null, error: null } as never)    // immediate read
+      .mockImplementationOnce(() => new Promise((resolve) => setTimeout(                  // tick 1: slow
+        () => resolve({ running: false, progress: null, error: null }), 4200,
+      )))
+      .mockResolvedValue({ running: false, progress: null, error: null } as never);       // tick 2: fast
+    const onComplete = vi.fn();
+    renderWithProviders(<SiloRebuildPanel appId={7} siloId={66} onComplete={onComplete} />);
+    await screen.findByText(tr('siloRebuild.title'));
+    await userEvent.click(screen.getByRole('button', { name: tr('siloRebuild.startButton') }));
+    await userEvent.click(await screen.findByRole('button', { name: tr('confirm') }));
+
+    // The fast tick settles; the slow tick's late response must not settle again.
+    await waitFor(() => expect(onComplete).toHaveBeenCalled(), { timeout: 5000 });
+    await new Promise((resolve) => setTimeout(resolve, 2200));
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(toastSuccessSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('persistent status failures say so instead of pretending the rebuild runs', async () => {
+    ownerMocks();
+    apiMock.getLightragRebuildStatus
+      .mockResolvedValueOnce({ running: false, progress: null, error: null } as never)   // initial
+      .mockResolvedValueOnce({ running: true, progress: null, error: null } as never)    // immediate read
+      .mockRejectedValue(new Error('silo deleted meanwhile'));                            // every poll
+    renderWithProviders(<SiloRebuildPanel appId={7} siloId={66} onComplete={vi.fn()} />);
+    await screen.findByText(tr('siloRebuild.title'));
+    await userEvent.click(screen.getByRole('button', { name: tr('siloRebuild.startButton') }));
+    await userEvent.click(await screen.findByRole('button', { name: tr('confirm') }));
+
+    expect(await screen.findByText(tr('siloRebuild.statusUnavailable'), {}, { timeout: 9000 })).toBeInTheDocument();
+    expect(screen.getByText(tr('siloRebuild.running'))).toBeInTheDocument();
+  });
+});
