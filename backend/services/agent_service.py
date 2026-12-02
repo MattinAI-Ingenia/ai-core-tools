@@ -284,7 +284,8 @@ class AgentService:
             }
 
         result = []
-        for agent in agents:            # Get AI service details if agent has one
+        for agent in agents:
+            # Get AI service details if agent has one
             ai_service_info = None
             if hasattr(agent, 'service_id') and agent.service_id and agent.service_id in ai_services_dict:
                 ai_service_info = ai_services_dict[agent.service_id]

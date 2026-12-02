@@ -78,6 +78,21 @@ describe('Silo detail: vector-mismatch banner', () => {
     expect(screen.queryByText(tr('siloFormPage.vectorStateMissingTitle'))).not.toBeInTheDocument();
   });
 
+  it('shows both warnings when the embedding service failed AND the vectors are missing', async () => {
+    setup({
+      ...SILO_BASE,
+      health: { status: 'warning', source: 'embedding_service', message: 'insufficient_quota', since: '2026-12-02T10:00:00' },
+      vector_state: 'missing',
+      vector_counts: {
+        expected: { entities: 407, relations: 2519, chunks: 452 },
+        actual: { entities: 0, relations: 0, chunks: 0 },
+      },
+    });
+    expect(await screen.findByText(tr('siloFormPage.vectorStateMissingTitle'))).toBeInTheDocument();
+    expect(screen.getByText(tr('serviceFailure.badge'))).toBeInTheDocument();
+    expect(screen.getByText('insufficient_quota')).toBeInTheDocument();
+  });
+
   it('keeps the generic service-failure alert for non-vector silo errors', async () => {
     setup({
       ...SILO_BASE,

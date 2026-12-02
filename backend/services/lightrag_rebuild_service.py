@@ -375,8 +375,6 @@ class LightRagRebuildService:
     # Vector-consistency check (graph alive, vectors gone or short)
     # ------------------------------------------------------------------
 
-    _VECTOR_STATES = ("missing",)
-
     @staticmethod
     def check_vector_consistency(silo, db) -> Optional[Dict[str, Any]]:
         """Compare the silo's graph/KV counts against its vector-store counts.

@@ -210,8 +210,10 @@ function SiloFormPage() {
 
       {/* Service-failure warning: the detail page must show what the list badge shows,
           plus where to fix it (the embedding service cannot be swapped after creation).
-          The vector-mismatch banner above already covers the silo-sourced case. */}
-      {silo?.health?.status === 'warning' && silo?.vector_state !== 'missing' && (
+          Only a silo-sourced health warning is superseded by the vector-mismatch banner
+          above; a service failure must stay visible (it needs a config fix, not a rebuild). */}
+      {silo?.health?.status === 'warning' &&
+        (silo?.vector_state !== 'missing' || silo?.health?.source !== 'silo') && (
         <Alert
           type="warning"
           title={t('serviceFailure.badge')}
