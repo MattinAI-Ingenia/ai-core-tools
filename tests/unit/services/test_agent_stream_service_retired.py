@@ -120,7 +120,7 @@ async def test_generic_failure_converted_to_typed_reaches_the_client(monkeypatch
         kind=ProviderErrorKind.RATE_LIMIT, message="out of credits", transient=False))
     monkeypatch.setattr(
         ServiceHealthService, "record_or_raise_agent_failure",
-        staticmethod(lambda agent, exc: (_ for _ in ()).throw(typed)),
+        staticmethod(lambda agent, exc, ai_service=None: (_ for _ in ()).throw(typed)),
     )
 
     events, harness = await _run_events(ctx=_make_ctx(), create_agent_mock=create_agent)
