@@ -31,7 +31,7 @@ agent turn ──► recall_<name>(query) ──► similarity search ┘
 
 `scope`, `vector_db_type` and `embedding_service_id` are **immutable** after creation (sending the same value is accepted). The extraction prompt is mandatory; the create form preloads the default from `backend/system_defaults.yaml` (`memory.default_extraction_prompt`, also `GET /internal/apps/{id}/memories/default-prompt`). The input description, the fact format, the JSON output format and the safety rules are appended by the code (a fixed suffix) and cannot be edited. The current default prompt applies only to **new** memories: existing ones keep their prompt.
 
-Memory silos are hidden: they never appear in silo lists, quotas, tier counters, freeze, exports or "used by", cannot be assigned to an agent and answer 404 by id, like [App Chat](../ai/app-chat.md) temp silos. Migrations: `agmem001`, `agmem003` (`memory_pending_turn.processed_at`).
+Memory silos are hidden: they never appear in silo lists, quotas, tier counters, freeze, exports or "used by", cannot be assigned to an agent and answer 404 by id, like [App Chat](../ai/app-chat.md) temp silos. Migrations: `agmem001` (tables), `agmem002` (per-agent overrides), `agmem003` (`memory_pending_turn.processed_at`).
 
 ## Scopes and silo keys
 
@@ -79,7 +79,77 @@ Sub-agents (agent-as-tool) get their own memory tools with the identity of the t
 - The extraction never delays the answer; if `AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS` jobs run, new triggers are skipped (`saturated`) and the turns wait for the next one.
 - A system AI service used for extraction is billed to the user of the turn.
 
-Limits: `AICT_MEMORY_MAX_FACTS_PER_EXTRACTION` (20), `AICT_MEMORY_MAX_CHARS_PER_FACT` (500), turn text 8000 chars, at most 200 buffered turns per conversation (oldest dropped). Buffered rows of conversations that never reach N stay until the conversation is deleted (there is no age-based sweep).
+Limits: `AICT_MEMORY_MAX_FACTS_PER_EXTRACTION` (20), `AICT_MEMORY_MAX_CHARS_PER_FACT` (500), turn text 8000 chars, at most 200 pending turns per (conversation, memory) (oldest dropped, see [Buffer cap](#buffer-cap)).
+
+### Turn buffer
+
+`memory_pending_turn` holds one row per (turn, active memory). Two kinds of rows share the table, told apart by `processed_at`:
+
+| `processed_at` | Kind | Meaning |
+|---|---|---|
+| `NULL` | Pending | Waits for extraction (`assistant_text` is also `NULL` while an approval is unanswered) |
+| set | Context | Kept after a successful extraction; passed to the next one in `<context>`, never extracted again |
+
+Every pending query (cadence count, the 200 cap, the batch read) filters `processed_at IS NULL`; the context read filters `IS NOT NULL`. Context is per silo key (user / `external_id` / open): each key group of a batch receives only its own context rows, at most the 2 newest.
+
+**Cadence and batch.** A memory is due when its completed pending turns reach the effective `write_every_n_turns` (the agent link's override, else the memory's value). The batch is the oldest `max(N, 20)` completed turns, each trimmed so the conversation block stays within 48 000 characters. Only one extraction runs per (conversation, memory) at a time, through the advisory lease. Extractions run on a thread pool bounded by `AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS`; when it is saturated nothing is queued (`saturated`) and the rows wait for the next trigger.
+
+**Lifecycle (N = 5, one key).**
+
+| Turn | What happens |
+|---|---|
+| 1-5 | Buffered as pending; the 5th makes the memory due and triggers an extraction with an empty `<context>` |
+| after the extraction succeeds | Rows 1-3 are deleted; rows 4-5 become context |
+| 6-10 | Buffered; the 10th triggers the next extraction, with 4-5 inside `<context>` |
+| after it succeeds | Rows 4-5 and 6-8 are deleted; rows 9-10 become context |
+
+`retire_processed` does this in the same transaction as the fact write: it deletes the key's previous context rows (`FOR UPDATE SKIP LOCKED`), marks the 2 newest rows of the batch as context and deletes the rest.
+
+**Who deletes context rows** (and pending ones):
+
+- The next successful extraction of that key (context rows only).
+- Deleting the conversation (foreign-key cascade) or resetting it.
+- Excluding the conversation.
+- Unlinking the memory from the agent, or deleting the memory.
+- Deleting the user or removing a member from the App.
+
+A memory **reset does not** delete them (deliberate), and neither does time.
+
+#### Buffer cap
+
+`MAX_PENDING_TURNS_PER_CONVERSATION = 200` per (conversation, memory). It is normally never reached: the buffer only grows when extractions keep failing. Over the cap the oldest rows are deleted and `buffer_overflow` is logged. Context rows are not counted. Each turn text is truncated to 8 000 characters.
+
+### Failure behaviour
+
+| Where | Failure | Result |
+|---|---|---|
+| Extraction | Transient (timeout, 5xx, network, store down) | Rows stay; the next trigger retries the same batch |
+| Extraction | `invalid_output` (not `{"facts": [...]}`) or `provider_rejected` (400/413/422) | The batch is dropped, no new context rows; existing context rows stay |
+| Extraction | Memory, access or silo gone (`memory_gone`, `access_revoked`) | The group's rows are dropped |
+| Extraction | Retired or missing service (`embedding_retired`, `extraction_llm_retired`, `disabled`) | Nothing is processed; rows stay |
+| Consolidation | Invalid output or 400/413/422 | Every candidate is `add` (`consolidation_invalid`); rows are retired |
+| Consolidation | Transient LLM failure | The extraction fails; rows stay |
+| Consolidation | Neighbour search fails | Consolidation skipped, every candidate is `add` (`consolidation_skipped`) |
+
+## Known limits
+
+- A conversation that never reaches N completed turns is never extracted. Its rows stay in the buffer until the conversation is deleted, excluded or unlinked (there is no idle flush).
+- Context rows (2 per conversation, memory and key) stay as long as the conversation exists. A public-API caller that rotates `external_id` inside one conversation leaves 2 rows per key without bound.
+- `memory_pending_turn` has no index on `memory_id` alone (the index is `conversation_id, memory_id, id`), so deleting a memory scans the table.
+- The PGVector neighbour search scans the whole embedding table because there is no `collection_id` index. On a timeout, consolidation is skipped and everything is `add`.
+- The Qdrant neighbour search runs one query per candidate.
+- A consolidation LLM timeout is treated as transient: the rows stay and the same batch is retried on every trigger, billing up to 2 LLM calls each time.
+- A context row that makes the provider reject the request (for example a content filter) causes every later batch of that key in that conversation to be dropped.
+- A memory reset keeps the context rows.
+- There is no per-memory fact cap or eviction.
+- Fact quality depends on the size of the extraction LLM.
+
+## Future work
+
+- Idle flush (extract pending turns after X hours of inactivity) and context retention (delete context rows after X days of inactivity), configurable per memory with a per-agent override. These are being defined.
+- Per-memory fact cap with eviction.
+- Scalability: `collection_id` index for PGVector, batched Qdrant queries, `memory_id` index on the buffer.
+- Handling of consolidation timeouts.
 
 ## Consolidation
 

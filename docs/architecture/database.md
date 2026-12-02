@@ -577,6 +577,18 @@ Indexes of `"Conversation"` added by `ichat004` (plain `CREATE INDEX IF NOT EXIS
 - Quota enforcement reads `marketplace_call_quota` from the `system_settings` table. A value of `0` means unlimited.
 - OMNIADMIN users are always exempt from quota limits regardless of this table.
 
+### Shared Agent Memory tables
+
+Added by migrations `agmem001` (tables, `Silo.memory_id/user_id/external_id`, `Agent.memory_enabled`, `Conversation.memory_excluded`), `agmem002` (per-agent overrides on `agent_memories`) and `agmem003` (`memory_pending_turn.processed_at`). Behavior: [Shared Agent Memory](../guides/shared-memory.md).
+
+| Table | Purpose |
+|-------|---------|
+| `Memory` | App-scoped definition: `scope` (`user`/`open`), `vector_db_type`, embedding / extraction services, `extraction_prompt`, `write_every_n_turns`, `recall_k`; unique `(app_id, lower(name))` |
+| `agent_memories` | Agent-Memory link (PK `agent_id, memory_id`, both CASCADE) with `description` and nullable `recall_k` / `write_every_n_turns` overrides |
+| `memory_pending_turn` | Turn buffer: one row per (turn, active memory). FKs to `Conversation`, `Memory` and `User` (`silo_user_id`) are CASCADE. `processed_at` NULL = pending, set = context row kept for the next extraction. Indexes: `(conversation_id, memory_id, id)` and partial `silo_user_id`; none on `memory_id` alone |
+
+Memory silos are `Silo` rows with `memory_id` set. Downgrading `agmem003` first deletes the context rows (otherwise the old code would extract them again), then drops `processed_at`.
+
 ## Migrations
 
 All schema changes are managed via **Alembic**:
