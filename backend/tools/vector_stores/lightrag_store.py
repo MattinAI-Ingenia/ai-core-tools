@@ -2350,7 +2350,7 @@ class LightRAGStore(VectorStoreInterface):
             _set_silo_error(silo_id, f"LightRAG index inconsistent: {exc}")
             from utils.service_failure_errors import silo_index_inconsistent  # noqa: WPS433
 
-            raise silo_index_inconsistent(silo_id, str(exc), app_id=app_id)
+            raise silo_index_inconsistent(silo_id, str(exc), app_id=app_id) from exc
         from models.ai_service import AIService  # noqa: WPS433
         from models.embedding_service import EmbeddingService  # noqa: WPS433
         from services.service_health_service import ServiceHealthService  # noqa: WPS433
@@ -2368,7 +2368,7 @@ class LightRAGStore(VectorStoreInterface):
             raise silo_service_failure(
                 silo_id, err, service_name=getattr(self.extract_service, "description", None),
                 app_id=app_id,
-            )
+            ) from exc
 
     def _record_retrieval_success(self, collection_name: str) -> None:
         """Clear silo/service failures after a successful retrieval (writes only when set)."""
@@ -2975,7 +2975,9 @@ class LightRAGStore(VectorStoreInterface):
         # Now drop the cached instance and tear down its dedicated loop/thread
         # (unchanged behaviour: only the strict wipe below keeps the instance).
         self._rag_instances.pop(collection_name, None)
-        self._init_locks.pop(collection_name, None)
+        # Keep _init_locks: popping it while a concurrent builder holds the lock lets a
+        # fresh build race the wipe (deleted silo resurrected). The lock dict is bounded
+        # by silo count, so not popping costs nothing.
         if self._fingerprint is not None:
             _SHARED_RUNTIME.fingerprints.pop(collection_name, None)
         collection_loop = self._collection_loops.pop(collection_name, None)

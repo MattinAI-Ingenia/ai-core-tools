@@ -30,6 +30,7 @@ _INVALID_KEY_MARKERS = ("API_KEY_INVALID", "API key not valid")
 _QUOTA_MARKERS = (
     "credit_balance_exhausted",
     "insufficient_quota",
+    "insufficient credits",
     "credits remaining",
     "out of credits",
     "billing details",
@@ -102,7 +103,8 @@ def _bedrock_code(exc: BaseException) -> Optional[str]:
 def _kind_of_status(exc: BaseException, status: Optional[int]) -> Optional[ProviderErrorKind]:
     if status in (401, 403) or (status == 400 and any(m in str(exc) for m in _INVALID_KEY_MARKERS)):
         return ProviderErrorKind.AUTH
-    if status == 429:
+    # 402 (OpenRouter's out-of-credits) is quota/rate-limit family, not an unknown error.
+    if status in (402, 429):
         return ProviderErrorKind.RATE_LIMIT
     if status is not None and status >= 500:
         return ProviderErrorKind.UNAVAILABLE

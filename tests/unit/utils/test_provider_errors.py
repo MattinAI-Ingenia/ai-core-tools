@@ -45,6 +45,27 @@ def test_rate_limit_429_is_transient():
     assert err.is_transient is True
 
 
+def test_402_insufficient_credits_is_structural():
+    """OpenRouter answers exhausted credits with 402: the service must be flagged, not retried."""
+    exc = _StatusError(
+        "Provider returned error - 402 Payment Required: "
+        "Insufficient credits for this request. Add more credits.",
+        402,
+    )
+    err = classify_provider_error(exc, "test-service")
+    assert err.kind == ProviderErrorKind.RATE_LIMIT
+    assert err.is_transient is False
+    assert err.concerns_service is True
+
+
+def test_402_plain_is_transient():
+    """A 402 without quota wording is still a service-class error but retryable-ish; keep it transient."""
+    exc = _StatusError("402 - payment required", 402)
+    err = classify_provider_error(exc, "test-service")
+    assert err.kind == ProviderErrorKind.RATE_LIMIT
+    assert err.is_transient is True
+
+
 def test_auth_is_structural():
     exc = _StatusError("401 Unauthorized", 401)
     err = classify_provider_error(exc, "test-service")

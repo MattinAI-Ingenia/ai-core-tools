@@ -3290,7 +3290,10 @@ class AgentExecutionService:
                 # and surface as the typed red error; everything else passes through.
                 from services.service_health_service import ServiceHealthService
 
-                ServiceHealthService.record_or_raise_agent_failure(fresh_agent, exc)
+                ServiceHealthService.record_or_raise_agent_failure(
+                    fresh_agent, exc,
+                    ai_service=turn_config.ai_service if turn_config is not None else None,
+                )
                 raise
             finally:
                 finished_at = datetime.utcnow()

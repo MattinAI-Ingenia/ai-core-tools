@@ -242,6 +242,14 @@ def ensure_entity_name_normalization_patch() -> None:
                 time.sleep(0.01)
         else:
             snapshot = []
+            # pragma: no cover - the one branch where the patch can end up half-installed:
+            # already-imported lightrag modules keep the original, so merge-key
+            # canonicalization silently does not apply in this process.
+            logger.warning(
+                "Could not snapshot sys.modules to rebind LightRAG entity-name "
+                "canonicalization; already-imported lightrag modules keep the "
+                "original normalize_entity_name",
+            )
         for module_name, module in snapshot:
             if not module_name or not module_name.startswith("lightrag"):
                 continue

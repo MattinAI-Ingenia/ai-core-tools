@@ -252,6 +252,17 @@ class LightRagRebuildService:
             store = LightRagRebuildService._open_store(silo)
             collection = f"silo_{silo_id}"
             rag = store._get_rag_instance(collection, rebuilding_vector_storage=True)
+            # Release the connection: the rebuild can run for hours and the session is not
+            # touched again until the final write (avoids pinning the vacuum horizon).
+            db.commit()
+
+            def _read_progress():
+                # Fresh short session: this runs on the collection loop's thread, not this one.
+                s = SessionLocal()
+                try:
+                    return s.query(Silo.rebuild_progress).filter(Silo.silo_id == silo_id).scalar()
+                finally:
+                    s.close()
 
             async def _run_all():
                 from lightrag.tools import rebuild_vdb as rvdb  # noqa: WPS433
@@ -260,9 +271,7 @@ class LightRagRebuildService:
                 graph = rag.chunk_entity_relation_graph
                 # 1.5.8 removed the global_config attribute; build it once for both vdb rebuilds
                 global_config = rag._build_global_config()
-                started_at = _rebuild_started_at(
-                    db.query(Silo.rebuild_progress).filter(Silo.silo_id == silo_id).scalar()
-                )
+                started_at = _rebuild_started_at(_read_progress())
                 started_iso = started_at.isoformat() if started_at else datetime.now().isoformat()
                 await rvdb.rebuild_entities_vdb(
                     graph, rag.entities_vdb, global_config,

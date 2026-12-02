@@ -572,6 +572,10 @@ class AgentStreamingService:
                                     continue
                                 text = _extract_text(getattr(msg_chunk, "content", None))
                                 if text:
+                                    # Stamp at arrival, not at flush: TTFT measures the model,
+                                    # not how long the buffered preamble was held.
+                                    if first_token_at is None:
+                                        first_token_at = datetime.utcnow()
                                     _token_buf.setdefault(msg_id, []).append(text)
                                 continue
 
@@ -1019,7 +1023,8 @@ class AgentStreamingService:
 
             try:
                 ServiceHealthService.record_or_raise_agent_failure(
-                    ctx.fresh_agent if ctx is not None else None, exc
+                    ctx.fresh_agent if ctx is not None else None, exc,
+                    ai_service=turn_config.ai_service if turn_config is not None else None,
                 )
             except ServiceCallFailedError as typed:
                 metrics_status, metrics_error_code, metrics_error_message = "ERROR", typed.error_code, typed.message

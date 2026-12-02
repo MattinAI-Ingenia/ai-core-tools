@@ -8,9 +8,16 @@ from models.embedding_service import EmbeddingService
 from services import service_health_service
 from services.service_health_service import ServiceHealthService
 from utils.provider_errors import ProviderError, ProviderErrorKind
+from utils.service_failure_errors import ServiceCallFailedError
 
 AUTH = ProviderError(ProviderErrorKind.AUTH, "Embedding service 'small' rejected its credentials.")
 OTHER = ProviderError(ProviderErrorKind.OTHER, "Indexing failed (RuntimeError).")
+
+
+class _StatusError(Exception):
+    def __init__(self, message: str, status_code: int):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 @pytest.fixture
@@ -111,3 +118,37 @@ class TestBuildHealth:
             ("ai_service", {"last_error": "quota exhausted", "last_error_at": datetime(2026, 11, 30)}),
         )
         assert health["status"] == "warning" and health["message"] == "quota exhausted"
+
+
+class TestRecordOrRaiseAgentFailure:
+    """App Chat's hidden agent owns no service: the turn's AI service is the real failure."""
+
+    @staticmethod
+    def _agent():
+        return SimpleNamespace(agent_id=41, app_id=1, ai_service=None)
+
+    def test_override_records_the_turn_service_and_raises_without_target(self, session):
+        turn_service = SimpleNamespace(service_id=24, description="gpt-x")
+        agent = self._agent()
+        recorded = {}
+        with patch.object(ServiceHealthService, "record_failure", side_effect=lambda m, s, e: recorded.update(s=s)):
+            with pytest.raises(ServiceCallFailedError) as excinfo:
+                ServiceHealthService.record_or_raise_agent_failure(
+                    agent, _StatusError("401 Unauthorized", 401), ai_service=turn_service,
+                )
+        assert recorded["s"] is turn_service
+        assert excinfo.value.error_code == "AGENT_SERVICE_FAILED"
+        # No agent page exists to link to: the repair link must not render.
+        assert excinfo.value.target_id is None
+        assert excinfo.value.app_id == 1
+        assert "gpt-x" in excinfo.value.message
+
+    def test_without_override_the_agent_service_is_recorded_and_targeted(self, session):
+        agent_service = SimpleNamespace(service_id=24, description="gpt-x")
+        agent = SimpleNamespace(agent_id=41, app_id=1, ai_service=agent_service)
+        recorded = {}
+        with patch.object(ServiceHealthService, "record_failure", side_effect=lambda m, s, e: recorded.update(s=s)):
+            with pytest.raises(ServiceCallFailedError) as excinfo:
+                ServiceHealthService.record_or_raise_agent_failure(agent, _StatusError("401 Unauthorized", 401))
+        assert recorded["s"] is agent_service
+        assert excinfo.value.target_id == 41

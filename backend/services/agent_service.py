@@ -1,4 +1,4 @@
-from typing import Union, List, Dict, Any, Optional, Set, Tuple
+from typing import Union, List, Dict, Any, Optional, Set, Tuple, get_args
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.orm import Session
 import config
@@ -6,7 +6,7 @@ from models.agent import Agent, AgentSkill, DEFAULT_AGENT_TEMPERATURE, DEFAULT_M
 from models.ocr_agent import OCRAgent
 from models.skill import Skill
 from models.system_one_agent import SystemOneAgent
-from schemas.agent_schemas import AgentListItemSchema, AgentDetailSchema
+from schemas.agent_schemas import AgentListItemSchema, AgentDetailSchema, LightRAGQueryMode
 from repositories.agent_repository import AgentRepository
 from repositories.skill_repository import SkillRepository
 from services.metadata_values_cache_service import MetadataValuesCacheService
@@ -1175,7 +1175,11 @@ class AgentService:
 
         enable_ci_value = data.get('enable_code_interpreter', False)
         agent.enable_code_interpreter = bool(enable_ci_value)
-        agent.is_knowledge_router = bool(data.get('is_knowledge_router', False))
+        # Gated on presence (like skill_router_enabled below): the public API route builds
+        # its update dict via model_dump(exclude_unset=True), so a partial update must leave
+        # these untouched instead of silently resetting them.
+        if 'is_knowledge_router' in data:
+            agent.is_knowledge_router = bool(data['is_knowledge_router'])
 
         # Gated on presence (unlike the sibling enable_code_interpreter field above): the
         # public API route builds its update dict via model_dump(exclude_unset=True), so
@@ -1205,7 +1209,15 @@ class AgentService:
             agent.vision_system_prompt = data.get('vision_system_prompt')
             agent.text_system_prompt = data.get('text_system_prompt')
 
-        agent.lightrag_query_mode = data.get('lightrag_query_mode')
+        # Same presence gate: a partial public PATCH must not reset the query mode.
+        # Free-string values would only fail at query time, so validate at save time.
+        if 'lightrag_query_mode' in data:
+            value = data['lightrag_query_mode']
+            if value is not None and value not in get_args(LightRAGQueryMode):
+                raise ValueError(
+                    f"lightrag_query_mode must be one of: {', '.join(get_args(LightRAGQueryMode))}"
+                )
+            agent.lightrag_query_mode = value
 
         # Media processing configuration (playground media upload). Only touch
         # each field when its key is present in the payload, so callers that

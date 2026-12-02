@@ -764,6 +764,43 @@ class TestGetChatFilterFieldValues:
 class TestCreateOrUpdateAgent:
     """Test AgentService.create_or_update_agent()"""
 
+    def test_partial_patch_does_not_reset_router_or_query_mode(self, mocker):
+        """The public API PATCHes via model_dump(exclude_unset=True): a partial update
+        that never sends is_knowledge_router/lightrag_query_mode must leave them alone."""
+        db = MagicMock()
+        service = AgentService()
+        mocker.patch.object(service, '_validate_referenced_resource_ids', return_value=None)
+        mocker.patch('services.agent_service.AgentRepository')
+        agent = make_agent()
+        agent.is_knowledge_router = sentinel_obj = object()
+        agent.lightrag_query_mode = sentinel_mode = object()
+
+        service._update_normal_agent(db, agent, {'name': 'renamed only'})
+
+        assert agent.is_knowledge_router is sentinel_obj
+        assert agent.lightrag_query_mode is sentinel_mode
+
+    def test_partial_patch_still_sets_router_fields_when_present(self, mocker):
+        db = MagicMock()
+        service = AgentService()
+        mocker.patch.object(service, '_validate_referenced_resource_ids', return_value=None)
+        mocker.patch('services.agent_service.AgentRepository')
+        agent = make_agent()
+        service._update_normal_agent(db, agent, {
+            'name': 'renamed', 'is_knowledge_router': True, 'lightrag_query_mode': 'hybrid',
+        })
+        assert agent.is_knowledge_router is True
+        assert agent.lightrag_query_mode == 'hybrid'
+
+    def test_lightrag_query_mode_rejects_unknown_values(self, mocker):
+        db = MagicMock()
+        service = AgentService()
+        mocker.patch.object(service, '_validate_referenced_resource_ids', return_value=None)
+        mocker.patch('services.agent_service.AgentRepository')
+        agent = make_agent()
+        with pytest.raises(ValueError, match="lightrag_query_mode must be one of"):
+            service._update_normal_agent(db, agent, {'name': 'x', 'lightrag_query_mode': 'warp'})
+
     def test_creates_new_agent_when_id_is_zero(self, mocker):
         """Creating with agent_id=0 creates a new agent."""
         db = MagicMock()

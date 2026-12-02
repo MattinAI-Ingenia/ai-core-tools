@@ -90,10 +90,14 @@ class ServiceHealthService:
         ServiceHealthService.record_success(AIService, getattr(agent, "ai_service", None))
 
     @staticmethod
-    def record_or_raise_agent_failure(agent: Optional[Any], exc: BaseException) -> None:
+    def record_or_raise_agent_failure(agent: Optional[Any], exc: BaseException, ai_service: Optional[Any] = None) -> None:
         """On a failed agent turn: record structural provider errors on the agent's service and
         re-raise them as ServiceCallFailedError. Non-provider exceptions pass through untouched
         (they are our bugs, not the service's) and transient ones keep today's graceful behavior.
+
+        ``ai_service`` overrides whose service gets recorded (App Chat: the hidden internal
+        agent owns none; the turn's chosen service is the real failure) — and the raised
+        error carries no target_id, because there is no agent page to link to.
         """
         from utils.provider_errors import classify_provider_error
         from utils.service_failure_errors import agent_service_failure
@@ -101,5 +105,17 @@ class ServiceHealthService:
         err = classify_provider_error(exc, "AI service")
         if not err.concerns_service or err.is_transient:
             return
-        ServiceHealthService.record_failure(AIService, getattr(agent, "ai_service", None), err)
-        raise agent_service_failure(agent, err)
+        service = ai_service if ai_service is not None else getattr(agent, "ai_service", None)
+        ServiceHealthService.record_failure(AIService, service, err)
+        if ai_service is None:
+            raise agent_service_failure(agent, err) from exc
+        from utils.service_failure_errors import ServiceCallFailedError
+
+        name = getattr(ai_service, "description", None) or getattr(ai_service, "name", None)
+        raise ServiceCallFailedError(
+            message=f"AI service '{name or 'unknown'}' is failing: {err.message}",
+            code="AGENT_SERVICE_FAILED",
+            service_name=name,
+            app_id=getattr(agent, "app_id", None),
+            target_id=None,
+        ) from exc

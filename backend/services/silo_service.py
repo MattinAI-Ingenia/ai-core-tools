@@ -3702,15 +3702,14 @@ class SiloService:
     ) -> Optional[Dict[str, Any]]:
         """
         Search for documents in a silo using semantic search with optional metadata filtering.
+
+        LightRAG query modes are routed by the routers themselves (they await
+        ``_search_via_lightrag_retriever``); the ``lightrag_query_mode`` argument is
+        accepted for signature compatibility and intentionally ignored here.
         """
         silo = SiloService.get_silo(silo_id, db)
         if not silo:
             return None
-
-        if lightrag_query_mode is not None:
-            return SiloService._search_via_lightrag_retriever(
-                silo, query, lightrag_query_mode, limit, filter_metadata
-            )
 
         results = SiloService.find_docs_in_collection(
             silo_id,
