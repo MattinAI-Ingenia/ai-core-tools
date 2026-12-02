@@ -3425,11 +3425,16 @@ class LightRAGStore(VectorStoreInterface):
         """
         from lightrag.base import QueryParam  # noqa: WPS433
 
-        rag = await self._aget_rag_instance(collection_name)
-        param = QueryParam(mode=mode, top_k=top_k, only_need_context=True)
-        response = await self._arun_on_collection_loop(
-            collection_name, rag.aquery_llm(query, param=param)
-        )
+        try:
+            rag = await self._aget_rag_instance(collection_name)
+            param = QueryParam(mode=mode, top_k=top_k, only_need_context=True)
+            response = await self._arun_on_collection_loop(
+                collection_name, rag.aquery_llm(query, param=param)
+            )
+        except Exception as exc:
+            self._record_retrieval_failure(collection_name, exc)
+            raise
+        self._record_retrieval_success(collection_name)
 
         if isinstance(response, dict):
             raw_data = response

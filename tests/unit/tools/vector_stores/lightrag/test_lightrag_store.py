@@ -1110,3 +1110,45 @@ def test_typed_silo_failures_carry_the_app_id_for_the_repair_link(store, monkeyp
     with _pytest.raises(ServiceCallFailedError) as exc_info:
         store._record_retrieval_failure("silo_66", VectorStorageEmptyError(vdb_name="entities"))
     assert exc_info.value.app_id == 7
+
+
+# ---------------------------------------------------------------------------
+# aretrieve_graph_context records failures (playground search path)
+# ---------------------------------------------------------------------------
+
+
+async def test_graph_context_query_records_vector_storage_empty(store, monkeypatch):
+    """The playground graph search records VectorStorageEmptyError like the retriever does."""
+    from lightrag.exceptions import VectorStorageEmptyError
+    from utils.service_failure_errors import ServiceCallFailedError
+
+    store._aget_rag_instance = AsyncMock(side_effect=VectorStorageEmptyError(vdb_name="entities"))
+    monkeypatch.setattr("db.database.SessionLocal", MagicMock(return_value=MagicMock()))
+    with pytest.raises(ServiceCallFailedError) as exc_info:
+        await store.aretrieve_graph_context("silo_66", "query", "mix", 4)
+    assert exc_info.value.error_code == "SILO_INDEX_INCONSISTENT"
+
+
+async def test_graph_context_query_records_provider_failure(store):
+    """A provider failure inside the graph search is recorded, not swallowed."""
+    from utils.service_failure_errors import ServiceCallFailedError
+
+    exc = _quota_429()
+    store._aget_rag_instance = AsyncMock(return_value=MagicMock())
+    store._arun_on_collection_loop = AsyncMock(side_effect=exc)
+    with pytest.raises(ServiceCallFailedError):
+        await store.aretrieve_graph_context("silo_66", "query", "mix", 4)
+
+
+async def test_graph_context_query_success_records_success(store, monkeypatch):
+    """A successful graph search keeps the existing success recording (clears errors)."""
+    rag = MagicMock()
+    rag.aquery_llm = AsyncMock(return_value=SimpleNamespace(raw_data={}))
+    store._aget_rag_instance = AsyncMock(return_value=rag)
+    store._arun_on_collection_loop = AsyncMock(return_value=SimpleNamespace(raw_data={}))
+    clears = []
+    monkeypatch.setattr(
+        store, "_record_retrieval_success", lambda collection: clears.append(collection)
+    )
+    await store.aretrieve_graph_context("silo_66", "query", "mix", 4)
+    assert clears == ["silo_66"]
