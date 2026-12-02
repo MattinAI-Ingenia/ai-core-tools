@@ -122,6 +122,31 @@ class TestEstimateRebuild:
 # (b) start_rebuild concurrency guard
 # ---------------------------------------------------------------------------
 
+class TestSampleEmbedRate:
+    def test_mimics_the_flush_batching(self, monkeypatch):
+        """The probe must measure the rate the rebuild's flush achieves:
+        concurrent batches of embedding_batch_num texts, not one big call
+        (a single 128-text call measured 5x the real flush throughput)."""
+        import tools.embeddingTools as emb_tools
+
+        calls = []
+
+        class FakeModel:
+            async def aembed_documents(self, texts):
+                calls.append(len(texts))
+                return [[0.0] * 8 for _ in texts]
+
+        monkeypatch.setattr(emb_tools, "get_embeddings_model", lambda s: FakeModel())
+        silo = MagicMock()
+        silo.embedding_service = MagicMock()
+
+        rate = LightRagRebuildService._sample_embed_chars_per_second(silo)
+
+        assert calls and all(n <= 10 for n in calls)
+        assert len(calls) == (128 + 9) // 10  # 13 concurrent batches
+        assert rate > 0
+
+
 class TestStartRebuild:
     def test_refuses_when_a_rebuild_is_already_running(self, monkeypatch):
         session = _patch_db_session(monkeypatch)

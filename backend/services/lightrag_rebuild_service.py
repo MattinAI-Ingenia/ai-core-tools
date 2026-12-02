@@ -53,9 +53,11 @@ def _rebuild_started_at(progress: Any) -> Optional[datetime]:
 class LightRagRebuildService:
     """Estimate and run a LightRAG vector rebuild for one silo."""
 
-    # Embeddings issued to measure the service's rate before estimating. 16 texts
-    # measured 10x too slow on bge-m3/vLLM: the call overhead dominates the sample,
-    # while the rebuild embeds in 500-text batches. 128 amortizes it like the real one.
+    # Embeddings issued to measure the service's rate before estimating. Measured
+    # against the real rebuild on bge-m3/vLLM: LightRAG's flush embeds with
+    # asyncio.gather over EMBEDDING_BATCH_NUM-sized batches (~13k chars/s), while
+    # a single big call measures 5-10x that. SAMPLE_SIZE texts split into batches
+    # of DEFAULT_EMBEDDING_BATCH_NUM reproduce the flush's throughput.
     SAMPLE_SIZE = 128
 
     # ------------------------------------------------------------------
@@ -129,13 +131,27 @@ class LightRagRebuildService:
 
     @staticmethod
     def _sample_embed_chars_per_second(silo) -> float:
-        """Embed SAMPLE_SIZE short texts once and report chars/second."""
+        """chars/second the rebuild's flush would achieve: LightRAG flushes
+        pending vectors with asyncio.gather over EMBEDDING_BATCH_NUM-sized
+        batches, so the probe replicates that pattern instead of one big call.
+        """
+        import asyncio
+
+        from lightrag.constants import DEFAULT_EMBEDDING_BATCH_NUM
         from tools.embeddingTools import get_embeddings_model
 
         texts = [f"probe-{i} " + "x" * 200 for i in range(LightRagRebuildService.SAMPLE_SIZE)]
         model = get_embeddings_model(silo.embedding_service)
+
+        async def run():
+            batches = [
+                texts[i : i + DEFAULT_EMBEDDING_BATCH_NUM]
+                for i in range(0, len(texts), DEFAULT_EMBEDDING_BATCH_NUM)
+            ]
+            await asyncio.gather(*[model.aembed_documents(batch) for batch in batches])
+
         start = time.perf_counter()
-        model.embed_documents(texts)
+        asyncio.run(run())
         elapsed = max(time.perf_counter() - start, 1e-6)
         return sum(len(t) for t in texts) / elapsed
 
