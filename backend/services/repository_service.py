@@ -194,9 +194,13 @@ class RepositoryService:
             Updated Repository instance
         """
         if repository.silo and embedding_service_id:
-            assert_embedding_service_immutable(
-                repository.silo.embedding_service_id, embedding_service_id, "repository"
-            )
+            # A LightRAG silo may swap its embedding service (the vector rebuild re-embeds everything).
+            from services.silo_service import silo_allows_embedding_swap  # noqa: WPS433
+
+            if not silo_allows_embedding_swap(repository.silo):
+                assert_embedding_service_immutable(
+                    repository.silo.embedding_service_id, embedding_service_id, "repository"
+                )
             if repository.silo.embedding_service_id != embedding_service_id:
                 new_embedding = EmbeddingServiceRepository.get_by_id(db, embedding_service_id)
                 SiloService.ensure_embedding_service_owned(new_embedding, repository.app_id)

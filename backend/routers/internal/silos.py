@@ -958,7 +958,8 @@ def download_silo_resource(
         user_id=auth_context.identity.id,
         db=db,
     )
-    return FileResponse(path=file_path, filename=resource.uri, media_type="application/pdf")
+    import mimetypes
+    return FileResponse(path=file_path, filename=resource.uri, media_type=mimetypes.guess_type(resource.uri)[0] or "application/pdf")
 
 
 # ---------------------------------------------------------------------------
