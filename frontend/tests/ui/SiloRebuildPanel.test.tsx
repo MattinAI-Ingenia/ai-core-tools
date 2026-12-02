@@ -77,6 +77,11 @@ describe('Silo vector rebuild panel', () => {
     // Once running, the progress shows up (an immediate status read right after the start).
     await waitFor(() => expect(apiMock.getLightragRebuildStatus).toHaveBeenCalledTimes(2));
     expect(await screen.findByText(tr('siloRebuild.running'))).toBeInTheDocument();
+
+    // done/total are LightRAG batch numbers (batch_size=500), not item counts: the
+    // label must say so, or "1/1 entities" reads as if the silo had one entity.
+    // The progress arrives on the 2 s poll tick, not with the running flag.
+    expect(await screen.findByText('Entities: batch 1 of 12', {}, { timeout: 3000 })).toBeInTheDocument();
   });
 
   it('when the rebuild finishes the panel clears the warning via onComplete', async () => {

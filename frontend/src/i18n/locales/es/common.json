@@ -47,7 +47,7 @@
     "confirmMessage": "Los vectores actuales se eliminan y todo se vuelve a calcular a partir del grafo de conocimiento. Consume tokens de embeddings y las búsquedas fallarán hasta que termine.",
     "startFailed": "No se pudo iniciar la regeneración.",
     "running": "Regenerando vectores…",
-    "progress": "{{stage}}: {{done}} / {{total}}",
+    "progress": "{{stage}}: lote {{done}} de {{total}}",
     "stage_entities": "Entidades",
     "stage_relationships": "Relaciones",
     "stage_chunks": "Chunks",

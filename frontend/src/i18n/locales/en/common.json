@@ -47,7 +47,7 @@
     "confirmMessage": "The current vectors are dropped and everything is re-embedded from the knowledge graph. This consumes embedding tokens, and queries will fail until it finishes.",
     "startFailed": "Could not start the regeneration.",
     "running": "Regenerating vectors…",
-    "progress": "{{stage}}: {{done}} / {{total}}",
+    "progress": "{{stage}}: batch {{done}} of {{total}}",
     "stage_entities": "Entities",
     "stage_relationships": "Relationships",
     "stage_chunks": "Chunks",

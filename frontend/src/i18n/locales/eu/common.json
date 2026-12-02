@@ -47,7 +47,7 @@
     "confirmMessage": "Uneko bektoreak ezabatu eta dena berriro kalkulatuko da ezagutzaren grafotik. Embedding tokenak kontsumitzen ditu, eta kontsultek huts egingo dute amaitu arte.",
     "startFailed": "Ezin izan da birsorrera hasi.",
     "running": "Bektoreak birsortzen…",
-    "progress": "{{stage}}: {{done}} / {{total}}",
+    "progress": "{{stage}}: {{done}}/{{total}} batch",
     "stage_entities": "Entitateak",
     "stage_relationships": "Erlazioak",
     "stage_chunks": "Chunks",

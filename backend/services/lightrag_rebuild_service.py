@@ -26,6 +26,8 @@ from utils.logger import get_logger
 logger = get_logger(__name__)
 
 # The rebuild writes progress as {"stage", "done", "total"} JSON on the silo row.
+# done/total are LightRAG batch numbers (batch_size=500), not item counts — the
+# frontend labels them as "batch" to avoid "1/1 entities" for 154 entities.
 _REBUILD_RUNNING = "running"
 # A run stuck in 'running' for longer than this is orphaned (worker process died): it can be
 # re-claimed. There is no in-process cleanup — the timestamp rides on rebuild_progress.
