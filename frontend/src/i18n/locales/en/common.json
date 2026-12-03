@@ -4294,7 +4294,11 @@
       "descriptionPlaceholderEmpty": "Write a description: this memory has none. It is required.",
       "descriptionDefault": "Prefilled with the memory's current description: it is used unless you change it here. Clearing it follows the memory again.",
       "recallKHelp": "Leave empty to use the memory's setting: {{value}}.",
-      "writeEveryHelp": "Leave empty to use the memory's setting: every {{value}} turns."
+      "writeEveryHelp": "Leave empty to use the memory's setting: every {{value}} turns.",
+      "accessLabel": "Access for {{name}}",
+      "accessInherit": "Inherit ({{access}})",
+      "accessNeedsConversation": "Write and Read and write need conversation memory.",
+      "inheritedWriteNoEffect": "This link has no effect: it inherits Write and the agent has no conversation memory."
     },
     "validation": {
       "nameRequired": "The agent name is required.",
@@ -4304,7 +4308,8 @@
       "promptTemplateQuestion": "The Prompt Template must include {question} before saving.",
       "scoreThresholdRequired": "A score threshold is required when using similarity score threshold search.",
       "mediaEmbeddingRequired": "Conversational agents require a media embedding service in Media Processing.",
-      "memoryDescriptionRequired": "Write a description here or on the memory."
+      "memoryDescriptionRequired": "Write a description here or on the memory.",
+      "memoryAccessNeedsConversation": "Choose Read or Inherit, or turn on conversation memory."
     },
     "noAiServices": {
       "title": "No AI Services Configured",

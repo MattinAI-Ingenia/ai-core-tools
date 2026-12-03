@@ -10,10 +10,11 @@ import Alert from '../components/ui/Alert';
 import AgentMiddlewaresCard, { type AgentMiddlewareOption } from '../components/forms/AgentMiddlewaresCard';
 import AgentMemoriesCard, {
   FIRST_BLANK_MEMORY_DESCRIPTION_ID,
+  FIRST_BLOCKED_MEMORY_ACCESS_ID,
   type AgentMemoryLink,
   type AgentMemoryOption,
 } from '../components/forms/AgentMemoriesCard';
-import { buildMemoryLinksPayload, hasBlankMemoryDescription, toggleMemoryLink } from '../components/forms/agentMemories';
+import { buildMemoryLinksPayload, hasBlankMemoryDescription, hasBlockedMemoryAccess, toggleMemoryLink } from '../components/forms/agentMemories';
 import { Badge,ProviderBadge } from '../components/ui/Badge';
 import { TagInput } from '../components/ui/TagInput';
 import { Tabs } from '../components/ui/Tabs';
@@ -261,6 +262,7 @@ const AGENT_FIELDS = {
   service_id: { tab: 'configuration', id: 'ai_service' },
   rag_score_threshold: { tab: 'configuration', id: 'rag_score_threshold' },
   media_embedding_service_id: { tab: 'configuration', id: 'media_embedding_service' },
+  memory_access: { tab: 'advanced', id: FIRST_BLOCKED_MEMORY_ACCESS_ID },
   memory_descriptions: { tab: 'advanced', id: FIRST_BLANK_MEMORY_DESCRIPTION_ID },
 } as const;
 type AgentFieldKey = keyof typeof AGENT_FIELDS;
@@ -696,6 +698,9 @@ function AgentFormPage() {
     // per-conversation temp silo, which needs an embedding service.
     if (formData.has_memory && !formData.media_embedding_service_id) {
       errors.media_embedding_service_id = t('agentFormPage.validation.mediaEmbeddingRequired');
+    }
+    if (hasBlockedMemoryAccess(formData.memories, formData.has_memory, agent?.available_memories ?? [])) {
+      errors.memory_access = t('agentFormPage.validation.memoryAccessNeedsConversation');
     }
     // Each memory link needs the description its recall tool shows the model.
     if (hasBlankMemoryDescription(formData.memories, agent?.available_memories ?? [])) {
@@ -1659,6 +1664,7 @@ function AgentFormPage() {
                   memoryEnabled={formData.memory_enabled}
                   hasMemory={formData.has_memory}
                   showErrors={!!fieldErrors.memory_descriptions}
+                  showAccessErrors={!!fieldErrors.memory_access}
                   onChange={(links) => setFormData((prev) => ({ ...prev, memories: links }))}
                   onToggle={(memoryId) =>
                     setFormData((prev) => {

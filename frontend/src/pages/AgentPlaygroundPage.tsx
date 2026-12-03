@@ -17,7 +17,8 @@ import ServiceLifecycleAlert from '../components/services/ServiceLifecycleAlert'
 import type { ServiceLifecycleWarning } from '../types/services';
 import { Title } from '../components/ui/Title';
 import CardApp from '../components/ui/CardApp';
-import { memoriesPath, shouldShowMemoryToggle } from '../components/forms/agentMemories';
+import type { MemoryAccess } from '../core/types';
+import { memoriesPath, shouldShowMemoryToggle, writableMemories } from '../components/forms/agentMemories';
 
 interface Agent {
   agent_id: number;
@@ -27,7 +28,8 @@ interface Agent {
   type: string;
   has_memory?: boolean;
   memory_enabled?: boolean;
-  memories?: Array<{ memory_id: number }>;
+  memories?: Array<{ memory_id: number; access?: MemoryAccess | null }>;
+  available_memories?: Array<{ memory_id: number; default_access?: MemoryAccess }>;
   system_prompt?: string;
   prompt_template?: string;
   lifecycle_warnings?: ServiceLifecycleWarning[];
@@ -277,7 +279,7 @@ function AgentPlaygroundPage() {
                     conversationId={currentConversationId}
                     wide
                     showMemoryToggle={shouldShowMemoryToggle(agent)}
-                    memoryLink={memoriesPath(Number.parseInt(appId!), agent.memories)}
+                    memoryLink={memoriesPath(Number.parseInt(appId!), writableMemories(agent))}
                     onConversationCreated={handleConversationCreated}
                     onConversationReset={handleConversationReset}
                     onMessageSent={handleMessageSent}

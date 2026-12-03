@@ -6,9 +6,11 @@ import {
   canWrite,
   effectiveAccess,
   hasBlankMemoryDescription,
+  hasBlockedMemoryAccess,
   memoriesPath,
   shouldShowMemoryToggle,
   toggleMemoryLink,
+  writableMemories,
 } from '../../src/components/forms/agentMemories';
 
 const AVAILABLE = [
@@ -99,5 +101,54 @@ describe('memory access rule', () => {
   ] as const)('%s: canRead=%s canWrite=%s', (a, r, w) => {
     expect(canRead(a)).toBe(r);
     expect(canWrite(a)).toBe(w);
+  });
+});
+
+describe('agent memory link access', () => {
+  it('sends access only when it is set', () => {
+    expect(buildMemoryLinksPayload([
+      { memory_id: 1, description: 'x', access: 'write' },
+      { memory_id: 2, description: 'y', access: null },
+    ])).toEqual([
+      { memory_id: 1, description: 'x', access: 'write' },
+      { memory_id: 2, description: 'y' },
+    ]);
+  });
+
+  it('ignores blank descriptions of links that cannot read', () => {
+    const available = [
+      { memory_id: 1, name: 'A', scope: 'open' as const },
+      { memory_id: 2, name: 'B', scope: 'open' as const, default_access: 'read_write' as const },
+    ];
+    expect(hasBlankMemoryDescription([{ memory_id: 1, description: '', access: 'write' }], available)).toBe(false);
+    expect(hasBlankMemoryDescription([{ memory_id: 1, description: '', access: 'read' }], available)).toBe(true);
+    expect(hasBlankMemoryDescription([{ memory_id: 2, description: '' }], available)).toBe(true);
+    expect(hasBlankMemoryDescription([{ memory_id: 1, description: '' }], [{ ...available[0], default_access: 'write' }])).toBe(false);
+  });
+
+  it('blocks an explicit write access without conversation memory', () => {
+    const link = (access?: 'read' | 'write' | 'read_write') => [{ memory_id: 1, description: '', access }];
+    const listed = [{ memory_id: 1, name: 'A', scope: 'open' as const }];
+    expect(hasBlockedMemoryAccess(link('write'), false, listed)).toBe(true);
+    expect(hasBlockedMemoryAccess(link('read_write'), false, listed)).toBe(true);
+    expect(hasBlockedMemoryAccess(link('read'), false, listed)).toBe(false);
+    expect(hasBlockedMemoryAccess(link(undefined), false, listed)).toBe(false);
+    expect(hasBlockedMemoryAccess(link('write'), true, listed)).toBe(false);
+    expect(hasBlockedMemoryAccess(link('write'), false, [])).toBe(false); // unlisted memory: no field to show it
+  });
+
+  it('shows the memory toggle only when some link can write (AC-30)', () => {
+    const base = { has_memory: true, memory_enabled: true };
+    const available = [
+      { memory_id: 1, default_access: 'read' as const },
+      { memory_id: 2, default_access: 'read_write' as const },
+    ];
+    expect(shouldShowMemoryToggle({ ...base, memories: [{ memory_id: 1 }, { memory_id: 2, access: 'read' }], available_memories: available })).toBe(false);
+    const agent = { ...base, memories: [{ memory_id: 1 }, { memory_id: 2, access: 'write' as const }], available_memories: available };
+    expect(shouldShowMemoryToggle(agent)).toBe(true);
+    expect(writableMemories(agent)).toEqual([{ memory_id: 2, access: 'write' }]);
+    expect(memoriesPath(7, writableMemories(agent))).toBe('/apps/7/memories/2?tab=facts');
+    const both = { ...base, memories: [{ memory_id: 1, access: 'write' as const }, { memory_id: 2 }], available_memories: available };
+    expect(memoriesPath(7, writableMemories(both))).toBe('/apps/7/memories');
   });
 });
