@@ -289,6 +289,57 @@ async def test_subagent_passes_parent_app_and_fails_closed_without_it():
     assert tools == [] and res.await_count == 1
 
 
+# ---- per-link memory access (memory-link-access) ----
+
+def _rma(access, name="Prefs", memory_id=3):
+    return ResolvedMemory(memory_id, name, "d", 4, SiloKey("u", 7, None), 10, 5, access)
+
+
+def test_default_access_is_read_write_and_gets_a_recall_tool():  # AC-2
+    out = _resolve(INTERNAL, (_assoc(access=None), _memory()))
+    assert out[0].access == "read_write"
+    tools = []
+    memory_tools.attach_recall_tools(tools, out)
+    assert len(tools) == 1
+
+
+def test_only_memories_with_read_get_recall_tools_and_hint():  # AC-10
+    tools = []
+    hint = memory_tools.attach_recall_tools(
+        tools, [_rma("read", "A", 1), _rma("write", "B", 2), _rma("read_write", "C", 3)])
+    assert [t.name for t in tools] == ["recall_a", "recall_c"]
+    assert "recall_a" in hint and "recall_c" in hint and "recall_b" not in hint
+
+
+def test_memory_default_access_is_read_on_every_resolution():  # AC-11
+    out = _resolve(INTERNAL, (_assoc(access=None), _memory(default_access="write")))
+    assert out[0].access == "write"
+    tools = []
+    memory_tools.attach_recall_tools(tools, out)
+    assert tools == []
+    out = _resolve(INTERNAL, (_assoc(access=None), _memory(default_access="read_write")))
+    memory_tools.attach_recall_tools(tools, out)
+    assert len(tools) == 1
+
+
+@pytest.mark.asyncio
+async def test_subagent_memory_follows_access():  # AC-24
+    agent = SimpleNamespace(agent_id=2)
+    ctx = {"app_id": 10, "memory_identity": {"user_id": 7}}
+    with patch.object(memory_tools, "aresolve_active_memories", new=AsyncMock(return_value=[_rma("write")])):
+        tools = []
+        assert await memory_tools.attach_subagent_memory(tools, agent, ctx) == "" and tools == []
+    with patch.object(memory_tools, "aresolve_active_memories", new=AsyncMock(return_value=[_rma("read")])):
+        tools = []
+        assert await memory_tools.attach_subagent_memory(tools, agent, ctx)
+        assert len(tools) == 1
+
+
+@pytest.mark.parametrize("access", ["write", "read_write"])
+def test_public_user_scope_without_external_id_is_inactive_whatever_the_access(access):  # AC-25
+    assert _resolve(_public({}), (_assoc(access=access), _memory(scope="user"))) == []
+
+
 def _conv(excluded=False):
     return SimpleNamespace(memory_excluded=excluded, conversation_id=1)
 
