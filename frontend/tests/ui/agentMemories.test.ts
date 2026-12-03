@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildMemoryLinksPayload,
+  canRead,
+  canWrite,
+  effectiveAccess,
   hasBlankMemoryDescription,
   memoriesPath,
   shouldShowMemoryToggle,
@@ -76,5 +79,25 @@ describe('agent memory helpers', () => {
     expect(memoriesPath(7, [{ memory_id: 3 }])).toBe('/apps/7/memories/3?tab=facts');
     expect(memoriesPath(7, [{ memory_id: 3 }, { memory_id: 4 }])).toBe('/apps/7/memories');
     expect(memoriesPath(7, undefined)).toBe('/apps/7/memories');
+  });
+});
+
+describe('memory access rule', () => {
+  it.each([
+    ['read', undefined, 'read'],
+    [null, 'write', 'write'],
+    [undefined, 'read', 'read'],
+    [null, undefined, 'read_write'],
+  ] as const)('effectiveAccess(%s, %s) = %s', (own, def, want) => {
+    expect(effectiveAccess(own, def)).toBe(want);
+  });
+
+  it.each([
+    ['read', true, false],
+    ['write', false, true],
+    ['read_write', true, true],
+  ] as const)('%s: canRead=%s canWrite=%s', (a, r, w) => {
+    expect(canRead(a)).toBe(r);
+    expect(canWrite(a)).toBe(w);
   });
 });

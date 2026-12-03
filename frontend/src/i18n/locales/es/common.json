@@ -611,6 +611,11 @@
       "config": "Configuración",
       "facts": "Recuerdos",
       "factsDisabled": "Guarda primero la memoria para ver lo que almacena."
+    },
+    "agents": {
+      "title": "Agentes que usan esta memoria",
+      "empty": "Ningún agente usa esta memoria todavía.",
+      "inherited": "Heredado"
     }
   },
   "memoryFacts": {
@@ -674,7 +679,17 @@
       "promptInvalid": "El prompt de extracción es obligatorio y de hasta 10.000 caracteres.",
       "recallK": "Debe ser un entero entre 1 y 20.",
       "writeEvery": "Debe ser un entero entre 1 y 100."
-    }
+    },
+    "defaultAccess": "Acceso por defecto",
+    "defaultAccessHelp": "Los agentes vinculados lo heredan salvo que su vínculo lo sobrescriba. La escritura requiere que el agente tenga memoria de conversación.",
+    "access": {
+      "read": "Lectura",
+      "write": "Escritura",
+      "read_write": "Lectura y escritura"
+    },
+    "defaultAccessChange_one": "Afecta a {{count}} agente que hereda este valor.",
+    "defaultAccessChange_other": "Afecta a {{count}} agentes que heredan este valor.",
+    "defaultAccessDropsTurns": "Se descartarán sus turnos pendientes de memorizar."
   },
   "middlewaresPage": {
     "title": "Middlewares",

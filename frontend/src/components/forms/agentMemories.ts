@@ -1,4 +1,16 @@
+import type { MemoryAccess } from '../../core/types';
 import type { AgentMemoryLink, AgentMemoryOption } from './AgentMemoriesCard';
+
+export const MEMORY_ACCESS: readonly MemoryAccess[] = ['read', 'write', 'read_write'];
+
+/** Effective access of a link: its own, else the memory's default. Same rule as backend/tools/memory/settings.py. */
+export function effectiveAccess(access: MemoryAccess | null | undefined, defaultAccess: MemoryAccess | undefined): MemoryAccess {
+  return access ?? defaultAccess ?? 'read_write';
+}
+/** Read (R) = read / read_write, as in the backend. */
+export const canRead = (access: MemoryAccess): boolean => access !== 'write';
+/** Write (W) = write / read_write, as in the backend. */
+export const canWrite = (access: MemoryAccess): boolean => access !== 'read';
 
 /**
  * Save payload of the agent's memory links: the description is trimmed, and a text equal to the memory's own

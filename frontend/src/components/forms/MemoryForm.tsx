@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { apiService, type AIService, type EmbeddingService } from '../../services/api';
-import type { MemoryDetail, MemoryPayload, MemoryScope, MemoryVectorDbType } from '../../core/types';
+import type { MemoryAccess, MemoryDetail, MemoryPayload, MemoryScope, MemoryVectorDbType } from '../../core/types';
 import { selectableServiceOptions, serviceOptionLabel } from '../../utils/serviceLifecycle';
 import FormActions from '../ui/FormActions';
 import ButtonApp from '../ui/ButtonApp';
 import Alert from '../ui/Alert';
+import { MEMORY_ACCESS, canWrite } from './agentMemories';
 import { FormField, FormSelect, FormTextArea } from '../ui/FormField';
 
 // Limits mirror backend/schemas/memory_schemas.py so errors show before saving.
@@ -46,6 +47,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
   const [name, setName] = useState(memory?.name ?? '');
   const [description, setDescription] = useState(memory?.description ?? '');
   const [scope, setScope] = useState<MemoryScope>(memory?.scope ?? 'user');
+  const [defaultAccess, setDefaultAccess] = useState<MemoryAccess>(memory?.default_access ?? 'read_write');
   const [vectorDb, setVectorDb] = useState<MemoryVectorDbType>(memory?.vector_db_type ?? 'PGVECTOR');
   const [embeddingId, setEmbeddingId] = useState(memory ? String(memory.embedding_service_id) : '');
   const [aiServiceId, setAiServiceId] = useState(memory?.ai_service_id ? String(memory.ai_service_id) : '');
@@ -81,7 +83,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
   }, [appId, isEditing]);
 
   // Unsaved changes = values differ from the ones the form opened with (the preloaded default is not a change).
-  const snapshot = JSON.stringify({ name, description, scope, vectorDb, embeddingId, aiServiceId, prompt, recallK, writeEvery });
+  const snapshot = JSON.stringify({ name, description, scope, defaultAccess, vectorDb, embeddingId, aiServiceId, prompt, recallK, writeEvery });
   const [initialSnapshot, setInitialSnapshot] = useState(isEditing ? snapshot : '');
   useEffect(() => {
     if (defaultPromptLoaded) setInitialSnapshot((prev) => (prev === '' ? snapshot : prev));
@@ -118,6 +120,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
         name: trimmedName,
         description: description.trim() || null,
         scope,
+        default_access: defaultAccess,
         vector_db_type: vectorDb,
         embedding_service_id: Number(embeddingId),
         ai_service_id: aiServiceId ? Number(aiServiceId) : null,
@@ -135,6 +138,8 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
   const embeddingOptions = selectableServiceOptions(embeddings, memory?.embedding_service_id ?? null);
   const aiOptions = selectableServiceOptions(aiServices, memory?.ai_service_id ?? null);
   const locked = isSubmitting || readOnly;
+  const inheriting = memory ? memory.agents.filter((a) => a.access == null).length : 0;
+  const showAccessWarning = isEditing && memory && defaultAccess !== memory.default_access && inheriting > 0;
   const immutableHelp = isEditing ? t('memoryForm.immutableHelp') : undefined;
 
   return (
@@ -176,6 +181,25 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
         disabled={locked || isEditing}
         helpText={immutableHelp ?? t(`memoryForm.scopeHelp.${scope}`)}
       />
+      <FormSelect
+        id="mem-default-access"
+        label={t('memoryForm.defaultAccess')}
+        value={defaultAccess}
+        onChange={(e) => setDefaultAccess(e.target.value as MemoryAccess)}
+        options={MEMORY_ACCESS.map((a) => ({ value: a, label: t(`memoryForm.access.${a}`) }))}
+        disabled={locked}
+        helpText={t('memoryForm.defaultAccessHelp')}
+      />
+      {showAccessWarning && (
+        <Alert
+          type="warning"
+          polite
+          message={
+            t('memoryForm.defaultAccessChange', { count: inheriting }) +
+            (canWrite(memory.default_access) && !canWrite(defaultAccess) ? ` ${t('memoryForm.defaultAccessDropsTurns')}` : '')
+          }
+        />
+      )}
       <FormSelect
         id="mem-vector-db"
         label={t('memoryForm.vectorDb')}

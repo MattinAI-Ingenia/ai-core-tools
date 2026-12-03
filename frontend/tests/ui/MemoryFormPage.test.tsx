@@ -12,6 +12,7 @@ const MEMORY = {
   name: 'Team notes',
   description: 'Shared facts',
   scope: 'open',
+  default_access: 'read_write',
   vector_db_type: 'QDRANT',
   embedding_service_id: 2,
   ai_service_id: null,
@@ -21,7 +22,12 @@ const MEMORY = {
   agent_count: 2,
   create_date: '2026-01-01T00:00:00Z',
 };
-const DETAIL = { ...MEMORY, extraction_prompt: 'Saved prompt', agents: [] };
+const AGENTS = [
+  { agent_id: 1, name: 'Alpha', access: null, effective_access: 'read_write' },
+  { agent_id: 2, name: 'Beta', access: null, effective_access: 'read_write' },
+  { agent_id: 3, name: 'Gamma', access: 'read', effective_access: 'read' },
+];
+const DETAIL = { ...MEMORY, extraction_prompt: 'Saved prompt', agents: AGENTS };
 const EMBEDDINGS = [
   { service_id: 1, name: 'Ada', provider: 'OpenAI', model_name: 'ada', created_at: '', lifecycle_status: 'active' },
   { service_id: 2, name: 'Bge', provider: 'Ollama', model_name: 'bge', created_at: '', lifecycle_status: 'active' },
@@ -31,10 +37,10 @@ function SearchProbe() {
   return <output data-testid="search">{useLocation().search}</output>;
 }
 
-function setup(role: string, path: string, memoryError?: Error) {
+function setup(role: string, path: string, memoryError?: Error, detail: object = DETAIL) {
   apiMock.getApp.mockResolvedValue({ app_id: 7, name: 'Demo', user_role: role } as never);
   if (memoryError) apiMock.getMemory.mockRejectedValue(memoryError);
-  else apiMock.getMemory.mockResolvedValue(DETAIL as never);
+  else apiMock.getMemory.mockResolvedValue(detail as never);
   apiMock.getMemoryDefaultPrompt.mockResolvedValue({ extraction_prompt: 'Default prompt' } as never);
   apiMock.getEmbeddingServices.mockResolvedValue(EMBEDDINGS as never);
   apiMock.getAIServices.mockResolvedValue([] as never);
@@ -125,6 +131,7 @@ describe('Memory form page', () => {
       name: 'My mem',
       description: null,
       scope: 'user',
+      default_access: 'read_write',
       vector_db_type: 'PGVECTOR',
       embedding_service_id: 1,
       ai_service_id: null,
@@ -147,6 +154,7 @@ describe('Memory form page', () => {
       name: 'Team notes',
       description: 'Shared facts',
       scope: 'open',
+      default_access: 'read_write',
       vector_db_type: 'QDRANT',
       embedding_service_id: 2,
       ai_service_id: null,
@@ -212,5 +220,66 @@ describe('Memory form page', () => {
     expect(screen.getByTestId('search')).toHaveTextContent('?tab=facts');
     await user.click(screen.getByRole('tab', { name: tr('memoriesPage.tabs.config') }));
     expect(screen.getByTestId('search')).toBeEmptyDOMElement();
+  });
+
+  describe('default access (AC-26)', () => {
+    const accessSelect = () => screen.findByRole('combobox', { name: tr('memoryForm.defaultAccess') });
+
+    it('preselects read_write on create for both scopes', async () => {
+      const { user } = setup('editor', '/apps/7/memories/new');
+      expect(await accessSelect()).toHaveValue('read_write');
+      await user.selectOptions(screen.getByRole('combobox', { name: tr('memoryForm.scope') }), 'open');
+      expect(await accessSelect()).toHaveValue('read_write');
+    });
+
+    it('warns with the inheriting count and the discard text when write is lost', async () => {
+      const { user } = setup('editor', '/apps/7/memories/3');
+      await user.selectOptions(await accessSelect(), 'read');
+      const alert = (await screen.findByText(tr('memoryForm.defaultAccessChange', { count: 2 }), { exact: false })).closest('div');
+      expect(alert).toHaveTextContent(tr('memoryForm.defaultAccessDropsTurns'));
+      await user.selectOptions(await accessSelect(), 'read_write');
+      expect(screen.queryByText(tr('memoryForm.defaultAccessDropsTurns'), { exact: false })).not.toBeInTheDocument();
+    });
+
+    it('warns without the discard text when write is kept', async () => {
+      const { user } = setup('editor', '/apps/7/memories/3');
+      await user.selectOptions(await accessSelect(), 'write');
+      expect(await screen.findByText(tr('memoryForm.defaultAccessChange', { count: 2 }), { exact: false })).toBeInTheDocument();
+      expect(screen.queryByText(tr('memoryForm.defaultAccessDropsTurns'), { exact: false })).not.toBeInTheDocument();
+    });
+
+    it('does not warn when no agent inherits', async () => {
+      const { user } = setup('editor', '/apps/7/memories/3', undefined, { ...DETAIL, agents: [AGENTS[2]] });
+      await user.selectOptions(await accessSelect(), 'read');
+      expect(screen.queryByText(tr('memoryForm.defaultAccessChange', { count: 1 }), { exact: false })).not.toBeInTheDocument();
+    });
+
+    it('shows a viewer the select disabled', async () => {
+      setup('viewer', '/apps/7/memories/3');
+      expect(await accessSelect()).toBeDisabled();
+    });
+  });
+
+  describe('agents list (AC-27)', () => {
+    it('lists agents with effective access and "inherited" only on inheriting links', async () => {
+      setup('editor', '/apps/7/memories/3');
+      const items = await screen.findAllByRole('listitem');
+      const rows = items.filter((li) => /Alpha|Beta|Gamma/.test(li.textContent ?? ''));
+      expect(rows).toHaveLength(3);
+      expect(rows[0]).toHaveTextContent(tr('memoryForm.access.read_write'));
+      expect(rows[0]).toHaveTextContent(tr('memoriesPage.agents.inherited'));
+      expect(rows[2]).toHaveTextContent(tr('memoryForm.access.read'));
+      expect(rows[2]).not.toHaveTextContent(tr('memoriesPage.agents.inherited'));
+    });
+
+    it('shows the empty state', async () => {
+      setup('editor', '/apps/7/memories/3', undefined, { ...DETAIL, agents: [] });
+      expect(await screen.findByText(tr('memoriesPage.agents.empty'))).toBeInTheDocument();
+    });
+
+    it('shows the list to a viewer', async () => {
+      setup('viewer', '/apps/7/memories/3');
+      expect(await screen.findByText('Alpha')).toBeInTheDocument();
+    });
   });
 });
