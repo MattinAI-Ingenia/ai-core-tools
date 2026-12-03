@@ -259,6 +259,17 @@ function SiloPlaygroundPage() {
             <li>• {t('siloPlayground.tipDifferentPhrasing')}</li>
             <li>• {t('siloPlayground.tipRelevance')}</li>
         </ul>
+          {isLightRAG && (
+            <>
+              <p className="mt-3 font-medium text-fg dark:text-fg-dark">{t('lightrag.siloPlaygroundPage.graphHelpTitle')}</p>
+              <ul className="mt-1 space-y-1">
+                <li>• {t('lightrag.siloPlaygroundPage.graphHelpOpen')}</li>
+                <li>• {t('lightrag.siloPlaygroundPage.graphHelpExplore')}</li>
+                <li>• {t('lightrag.siloPlaygroundPage.graphHelpDetails')}</li>
+                <li>• {t('lightrag.siloPlaygroundPage.graphHelpSearch')}</li>
+              </ul>
+            </>
+          )}
       </HelpRow>
 
       <ServiceLifecycleAlert warnings={silo.lifecycle_warnings} variant="full" className="max-h-48 overflow-y-auto" />

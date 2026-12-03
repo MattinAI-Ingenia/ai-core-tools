@@ -5655,7 +5655,12 @@
       "searchMode": "Search mode"
     },
     "siloPlaygroundPage": {
-      "knowledgeGraphTab": "Knowledge graph"
+      "knowledgeGraphTab": "Knowledge graph",
+      "graphHelpTitle": "Knowledge graph",
+      "graphHelpOpen": "Open the “Knowledge graph” tab to see the entities extracted from the documents and how they are related.",
+      "graphHelpExplore": "Type in “Filter entities…” to find one, use “Color by type” and the “Nodes” slider to show more or fewer nodes.",
+      "graphHelpDetails": "Click a node to see its description, connections and source documents. “Expand neighbors” adds related entities, and a source opens the PDF at its page.",
+      "graphHelpSearch": "In “Search”, the Local, Global, Hybrid and Mix modes also use the graph and show the entities behind the results; Vector only searches text chunks."
     },
     "chatInterface": {
       "citedSources": "Cited sources",
