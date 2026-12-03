@@ -34,7 +34,8 @@
     "sourceEmbeddingService": "Servicio de embeddings",
     "sourceKnowledgeBase": "Base de conocimiento",
     "badgeTooltip": "{{source}}: {{message}}",
-    "configWarningTitle": "{{source}}: está fallando"
+    "avoidUsing": "Este servicio está fallando; mejor no usarlo hasta que se arregle. Motivo: {{message}}",
+    "configWarningTitle": "{{source}} está fallando"
   },
   "siloRebuild": {
     "title": "Regenerar vectores",

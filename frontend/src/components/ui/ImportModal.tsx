@@ -227,6 +227,7 @@ function ImportModal({
               message={t('importModal.embedding.warning')}
             />
             <FormSelect
+              serviceOptions={availableEmbeddingServices}
               label={t('importModal.embedding.label')}
               id="embedding-service-select"
               value={selectedEmbeddingServiceId?.toString() || ''}

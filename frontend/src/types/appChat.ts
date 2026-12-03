@@ -1,3 +1,4 @@
+import type { ServiceHealth } from './services';
 /**
  * Types of the per-App Chat (`/internal/apps/{app_id}/chat`).
  * Aligned field by field with `backend/schemas/internal_chat_schemas.py`; datetimes arrive as ISO strings.
@@ -81,6 +82,7 @@ export interface ChatAIServiceOption {
   readonly lifecycle_status: string;
   readonly end_of_service_at?: string | null;
   readonly deprecation_notice?: string | null;
+  readonly last_error?: string | null;
 }
 
 export type ChatSiloDisabledReason = 'embedding_service_retired';
@@ -91,6 +93,7 @@ export interface ChatSiloOption {
   readonly source_type: ChatSiloSourceType;
   readonly source_name?: string | null;
   readonly disabled_reason?: ChatSiloDisabledReason | null;
+  readonly health?: ServiceHealth;
 }
 
 export interface ChatSkillOption {

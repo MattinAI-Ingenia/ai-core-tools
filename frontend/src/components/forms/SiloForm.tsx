@@ -13,7 +13,8 @@ import {
 import { LightRAGModelHints } from './LightRAGModelHints';
 import { LightRAGAdvancedSettings, sanitizeEntityTypesList } from './LightRAGAdvancedSettings';
 import { ServiceOptionStatus, serviceStatusId } from '../ui/ServiceOptionStatus';
-import { selectableServiceOptions, serviceOptionLabel, type ServiceOptionLike } from '../../utils/serviceLifecycle';
+import { FAILING_MARK, selectableServiceOptions, serviceOptionLabel, type ServiceOptionLike } from '../../utils/serviceLifecycle';
+import { selectedFailure, ServiceFailureNote } from '../ui/ServiceFailureNote';
 import { MediaServicesFields } from './MediaServicesFields';
 import { FormField, FormSelect } from '../ui/FormField';
 import CardApp from '../ui/CardApp';
@@ -59,6 +60,7 @@ interface Silo {
 interface AIServiceOption {
   service_id: number;
   name: string;
+  last_error?: string | null;
   provider?: string;
   is_system?: boolean;
   description?: string;
@@ -364,7 +366,7 @@ function SiloForm({ silo, onSubmit, onCancel}: Readonly<SiloFormProps>) {
 
             {/* Embedding Service */}
             <div>
-              <FormSelect
+              <FormSelect serviceOptions={embeddingServices}
                 label={t('siloFormPage.fields.embeddingService')}
                 id="embedding_service_id"
                 value={formData.embedding_service_id?.toString() || ''}
@@ -481,6 +483,7 @@ function SiloForm({ silo, onSubmit, onCancel}: Readonly<SiloFormProps>) {
                   const modelName = getServiceModelName(value);
                   const warning = role !== 'vlm' ? getRoleWarning(role, modelName) : null;
                   const blockingError = role === 'vlm' ? vlmBlockingError(modelName) : null;
+                  const failure = selectedFailure(aiServices, value);
                   return (
                     <div key={field}>
                       <label htmlFor={field} className="block text-sm font-medium text-fg dark:text-fg-dark mb-2">
@@ -492,16 +495,17 @@ function SiloForm({ silo, onSubmit, onCancel}: Readonly<SiloFormProps>) {
                         value={value?.toString() || ''}
                         onChange={handleChange}
                         required={required}
-                        className="w-full px-3 py-2 border border-line rounded-lg bg-surface text-fg focus:outline-none focus:ring-2 focus:ring-focus disabled:bg-surface-hover disabled:text-fg-tertiary dark:border-line-dark dark:bg-surface-dark dark:text-fg-dark"
+                        className={`w-full px-3 py-2 border ${failure ? 'border-error dark:border-error-dark' : 'border-line dark:border-line-dark'} rounded-lg bg-surface text-fg focus:outline-none focus:ring-2 focus:ring-focus disabled:bg-surface-hover disabled:text-fg-tertiary dark:bg-surface-dark dark:text-fg-dark`}
                         disabled={isSubmitting || (isEditing && role === 'vlm')}
                       >
                         <option value="">{placeholder}</option>
                         {aiServices.map((service: AIServiceOption) => (
                           <option key={service.service_id} value={service.service_id}>
-                            {service.is_system ? t('lightrag.serviceRoles.systemService', { name: service.name }) : service.name}{service.provider ? ` (${service.provider})` : ''}
+                            {service.is_system ? t('lightrag.serviceRoles.systemService', { name: service.name }) : service.name}{service.provider ? ` (${service.provider})` : ''}{service.last_error ? ` ${FAILING_MARK}` : ''}
                           </option>
                         ))}
                       </select>
+                      <ServiceFailureNote message={failure} />
                       <p className="mt-1 text-sm text-fg-tertiary dark:text-fg-tertiary-dark">{helper}</p>
                       {isEditing && role === 'vlm' && (
                         <p className="mt-1 text-sm text-amber-600 flex items-center gap-1">

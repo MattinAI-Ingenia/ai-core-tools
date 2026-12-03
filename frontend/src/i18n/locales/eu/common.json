@@ -34,7 +34,8 @@
     "sourceEmbeddingService": "Embedding zerbitzua",
     "sourceKnowledgeBase": "Ezagutza-basea",
     "badgeTooltip": "{{source}}: {{message}}",
-    "configWarningTitle": "{{source}}: huts egiten ari da"
+    "avoidUsing": "Zerbitzu honek huts egiten du; hobe da ez erabiltzea konpondu arte. Arrazoia: {{message}}",
+    "configWarningTitle": "{{source}} huts egiten ari da"
   },
   "siloRebuild": {
     "title": "Bektoreak birsortu",

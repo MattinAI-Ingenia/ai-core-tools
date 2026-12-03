@@ -366,7 +366,7 @@ function SharePointWizardPage() {
               </div>
 
               <div>
-                <FormSelect
+                <FormSelect serviceOptions={embeddingServices}
                   label={t('sharePointWizardPage.fields.embeddingService')}
                   id="sharepoint-embedding-service"
                   value={embeddingServiceId ?? ''}

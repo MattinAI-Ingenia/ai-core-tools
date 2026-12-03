@@ -129,7 +129,7 @@ function AgentStepDeps({
           </div>
 
             {useExistingAIService && (
-              <FormSelect
+              <FormSelect serviceOptions={availableAIServices}
                 label={t('importModal.agentUpload.components.aiService')}
                 value={selectedAIServiceId ?? ''}
                 options={aiServiceOptions}
@@ -167,7 +167,7 @@ function AgentStepDeps({
                 name: preview.agent.component_name,
               })}
             />
-            <FormSelect
+            <FormSelect serviceOptions={availableAIServices}
               label={t('importModal.agentUpload.components.aiService')}
               value={selectedAIServiceId ?? ''}
               options={aiServiceOptions}

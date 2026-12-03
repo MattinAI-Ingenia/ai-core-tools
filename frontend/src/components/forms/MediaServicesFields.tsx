@@ -44,7 +44,7 @@ export function MediaServicesFields({
   return (
     <>
       <div>
-        <FormSelect
+        <FormSelect serviceOptions={aiServices}
           label={t('siloFormPage.media.transcriptionService')}
           id="transcription_service_id"
           value={transcriptionServiceId ?? ''}
@@ -70,7 +70,7 @@ export function MediaServicesFields({
 
       {videoServices.length > 0 && (
         <div>
-          <FormSelect
+          <FormSelect serviceOptions={videoServices}
             label={t('siloFormPage.media.videoAnalysisService')}
             id="video_ai_service_id"
             value={videoServiceId ?? ''}

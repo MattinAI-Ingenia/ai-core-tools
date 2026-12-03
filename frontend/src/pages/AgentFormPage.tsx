@@ -1256,7 +1256,9 @@ function AgentFormPage() {
                         <Alert
                           key={health.source}
                           type="warning"
-                          title={t('serviceFailure.configWarningTitle', { source: healthSourceLabel(t, health.source) })}
+                          title={healthSourceLabel(t, health.source)
+                            ? t('serviceFailure.configWarningTitle', { source: healthSourceLabel(t, health.source) })
+                            : t('serviceFailure.badge')}
                           message={health.message}
                           className="mb-4"
                         />
@@ -1265,7 +1267,7 @@ function AgentFormPage() {
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                       <div>
-                        <FormSelect
+                        <FormSelect serviceOptions={agent?.ai_services}
                           label={t('agentFormPage.configuration.aiService')}
                           id="ai_service"
                           ariaDescribedBy={serviceStatusId(agent?.ai_services, formData.service_id, "ai_service")}
@@ -1474,7 +1476,7 @@ function AgentFormPage() {
 
                       {formData.enable_code_interpreter && (
                         <div className="md:col-span-2">
-                          <FormSelect
+                          <FormSelect serviceOptions={agent?.sandbox_services}
                             label={t('agentFormPage.capabilities.sandboxService')}
                             id="sandbox_service"
                             ariaDescribedBy={serviceStatusId(agent?.sandbox_services, formData.sandbox_service_id, 'sandbox_service')}
@@ -1583,7 +1585,7 @@ function AgentFormPage() {
                     subtitulo={t('agentFormPage.media.description')}
                   >
                     <div className="mb-6">
-                      <FormSelect
+                      <FormSelect serviceOptions={embeddingServices}
                         label={t('agentFormPage.media.embeddingService')}
                         id="media_embedding_service"
                         ariaDescribedBy={serviceStatusId(embeddingServices, formData.media_embedding_service_id, "media_embedding_service")}
@@ -1605,7 +1607,7 @@ function AgentFormPage() {
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                       <div>
-                        <FormSelect
+                        <FormSelect serviceOptions={agent?.ai_services}
                           label={t('agentFormPage.media.transcriptionService')}
                           id="transcription_service"
                           ariaDescribedBy={serviceStatusId(agent?.ai_services, formData.transcription_service_id, "transcription_service")}
@@ -1624,7 +1626,7 @@ function AgentFormPage() {
                       </div>
 
                       <div>
-                        <FormSelect
+                        <FormSelect serviceOptions={videoServiceOptions}
                           label={t('agentFormPage.media.videoAnalysisService')}
                           id="video_ai_service"
                           ariaDescribedBy={serviceStatusId(videoServiceOptions, formData.video_ai_service_id, "video_ai_service")}
@@ -1727,7 +1729,7 @@ function AgentFormPage() {
 
                   <div className="space-y-6">
                     <div>
-                      <FormSelect
+                      <FormSelect serviceOptions={agent?.ai_services}
                         label={t('agentFormPage.ocr.visionModel')}
                         id="vision_service"
                         ariaDescribedBy={serviceStatusId(agent?.ai_services, formData.vision_service_id, "vision_service")}
@@ -1756,7 +1758,7 @@ function AgentFormPage() {
                     </div>
 
                     <div>
-                      <FormSelect
+                      <FormSelect serviceOptions={agent?.ai_services}
                         label={t('agentFormPage.ocr.textModel')}
                         id="text_service"
                         ariaDescribedBy={serviceStatusId(agent?.ai_services, formData.service_id, "text_service")}

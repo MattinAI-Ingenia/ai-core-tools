@@ -504,7 +504,7 @@ function AppSettingsPage() {
 
                 {/* Sandbox Service */}
                 <div>
-                  <FormSelect
+                  <FormSelect serviceOptions={sandboxServices}
                     label={t('appSettingsPage.sandboxService')}
                     id="default_sandbox_service_id"
                     value={formData.default_sandbox_service_id ?? ''}
@@ -548,7 +548,7 @@ function AppSettingsPage() {
 
                 {/* Default embedding service (indexes files attached in the App Chat) */}
                 <div>
-                  <FormSelect
+                  <FormSelect serviceOptions={embeddingServices}
                     label={t('appSettingsPage.embeddingService')}
                     id="default_embedding_service_id"
                     value={formData.default_embedding_service_id ?? ''}

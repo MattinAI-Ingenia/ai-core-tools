@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Bot, BookOpen, Plug, Zap } from 'lucide-react';
 
 import { CompactSelectPopover, type CompactSelectOption } from '../ui/CompactSelectPopover';
-import { serviceOptionLabel } from '../../utils/serviceLifecycle';
+import { FAILING_MARK, serviceOptionLabel } from '../../utils/serviceLifecycle';
 import type { LifecycleStatus } from '../../types/services';
 import type { ChatOptions, ChatSelection } from '../../types/appChat';
 import type { ChatSelectionAction } from './chatSelection';
@@ -40,8 +40,9 @@ function ChatSelectionBarComponent({ options, selection, dispatch, disabled = fa
             name: service.name,
             lifecycle_status: toLifecycleStatus(service.lifecycle_status),
             end_of_service_at: service.end_of_service_at,
+            last_error: service.last_error,
           }),
-          description: service.deprecation_notice ?? service.model_name ?? service.provider ?? undefined,
+          description: service.last_error ?? service.deprecation_notice ?? service.model_name ?? service.provider ?? undefined,
           disabled: service.lifecycle_status === 'retired',
           disabledReason: service.lifecycle_status === 'retired' ? t('appChat.selection.modelRetired') : undefined,
         })),
@@ -53,10 +54,11 @@ function ChatSelectionBarComponent({ options, selection, dispatch, disabled = fa
       { value: NO_SILO, label: t('appChat.selection.sourceNone') },
       ...options.silos.map((silo) => {
         const name = silo.name || silo.source_name || t('appChat.selection.unnamedSource', { id: silo.silo_id });
+        const failing = silo.health?.status === 'warning' ? silo.health.message : undefined;
         return {
           value: String(silo.silo_id),
-          label: name,
-          description: silo.source_name && silo.source_name !== name ? silo.source_name : undefined,
+          label: failing ? `${name} ${FAILING_MARK}` : name,
+          description: failing ?? (silo.source_name && silo.source_name !== name ? silo.source_name : undefined),
           group: t(`appChat.sourceTypes.${silo.source_type}`),
           disabled: !!silo.disabled_reason,
           disabledReason: silo.disabled_reason ? t(`appChat.siloDisabled.${silo.disabled_reason}`) : undefined,

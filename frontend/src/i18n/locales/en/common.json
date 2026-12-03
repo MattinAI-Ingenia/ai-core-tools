@@ -34,6 +34,7 @@
     "sourceEmbeddingService": "Embedding service",
     "sourceKnowledgeBase": "Knowledge base",
     "badgeTooltip": "{{source}}: {{message}}",
+    "avoidUsing": "This service is failing, so it is better not to use it until it is fixed. Reason: {{message}}",
     "configWarningTitle": "{{source}} is failing"
   },
   "siloRebuild": {

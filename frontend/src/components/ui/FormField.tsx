@@ -1,5 +1,7 @@
 import React from 'react';
 import { AlertTriangle } from 'lucide-react';
+import type { ServiceOptionLike } from '../../utils/serviceLifecycle';
+import { selectedFailure, ServiceFailureNote } from './ServiceFailureNote';
 import { useTranslation } from 'react-i18next';
 
 interface FormFieldProps {
@@ -349,6 +351,9 @@ interface FormSelectProps {
   error?: string;
   /** The selected option's service is failing: red border plus a warning icon at the right edge (text as tooltip). */
   warning?: string;
+  /** Service list behind the options: when the selected one has a recorded failure, the select is flagged
+   *  (outline, icon) and a "better not use it" line explains why. Pass the same list the options come from. */
+  serviceOptions?: readonly ServiceOptionLike[] | null;
   helpText?: React.ReactNode;
   title?: string;
   ariaDescribedBy?: string;
@@ -369,7 +374,8 @@ export function FormSelect({
   disabled = false,
   required = false,
   error,
-  warning,
+  warning: warningProp,
+  serviceOptions,
   helpText,
   title,
   ariaDescribedBy,
@@ -377,6 +383,8 @@ export function FormSelect({
   selectClassName = '',
   labelClassName = 'block text-sm font-medium text-fg dark:text-fg-dark mb-1'
 }: Readonly<FormSelectProps>) {
+  const failure = selectedFailure(serviceOptions, value);
+  const warning = warningProp ?? failure ?? undefined;
   const invalid = !!error || !!warning;
   const helpTextId = helpText && !error ? `${id}-help` : undefined;
   const errorId = error ? `${id}-error` : undefined;
@@ -424,6 +432,8 @@ export function FormSelect({
         </span>
       )}
       </div>
+
+      {!warningProp && <ServiceFailureNote message={failure} />}
 
       {helpText && !error && (
         <p id={helpTextId} className="mt-1 text-xs text-fg-tertiary dark:text-fg-tertiary-dark">{helpText}</p>

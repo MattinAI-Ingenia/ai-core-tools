@@ -7,6 +7,7 @@ import { validateMaxStateChars, type EditorQuestion } from '../../utils/systemOn
 import { textLengthHint, type QuestionLimits } from '../../utils/systemOneLimits';
 import type { ServiceOptionLike } from '../../utils/serviceLifecycle';
 import { ServiceOptionStatus, ServiceSelectOptions, serviceStatusId } from '../ui/ServiceOptionStatus';
+import { selectedFailure, ServiceFailureNote } from '../ui/ServiceFailureNote';
 
 const inputClass =
   'w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all duration-200';
@@ -49,6 +50,7 @@ function SystemOneAgentSection(props: SystemOneAgentSectionProps) {
   const maxCharsProblem = validateMaxStateChars(props.maxStateChars);
   const lengthHint = textLengthHint(props.maxStateChars, props.limits.maxPromptTokens);
   const { appId, systemOneServices, aiServices } = props;
+  const summarizerFailure = selectedFailure(aiServices, props.summarizationServiceId);
 
   return (
     <div className="space-y-6">
@@ -97,13 +99,14 @@ function SystemOneAgentSection(props: SystemOneAgentSectionProps) {
             <label htmlFor="so-summarizer" className="block text-sm font-medium text-gray-700 mb-2">
               {t('systemOne.section.summarizerLabel')} <span className="font-normal text-gray-500">{t('systemOne.section.optional')}</span>
             </label>
-            <select id="so-summarizer" className={inputClass} value={props.summarizationServiceId ?? ''}
+            <select id="so-summarizer" className={`${inputClass}${summarizerFailure ? ' border-error' : ''}`} value={props.summarizationServiceId ?? ''}
                     aria-describedby={serviceStatusId(aiServices, props.summarizationServiceId, 'so-summarizer')}
                     onChange={(e) => props.onSummarizationChange(toId(e.target.value))}>
               <option value="">{t('systemOne.section.summarizerNone')}</option>
               <ServiceSelectOptions options={aiServices} savedValue={props.savedSummarizationServiceId} />
             </select>
             <ServiceOptionStatus selectId="so-summarizer" options={aiServices} selectedId={props.summarizationServiceId} />
+            <ServiceFailureNote message={summarizerFailure} />
             <p className="mt-1 text-xs text-gray-500">{t('systemOne.section.summarizerHelp')}</p>
           </div>
 
