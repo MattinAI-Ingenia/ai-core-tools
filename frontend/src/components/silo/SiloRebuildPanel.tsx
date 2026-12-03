@@ -52,6 +52,8 @@ function SiloRebuildPanel({ appId, siloId, onComplete }: SiloRebuildPanelProps) 
   const [finishedError, setFinishedError] = useState<string | null>(null);
   const [finished, setFinished] = useState(false);
   const [statusUnavailable, setStatusUnavailable] = useState(false);
+  /** Panel opened while a rebuild was already running: the estimate no longer applies, so it is not computed. */
+  const [resumed, setResumed] = useState(false);
 
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
@@ -70,7 +72,9 @@ function SiloRebuildPanel({ appId, siloId, onComplete }: SiloRebuildPanelProps) 
         if (cancelled) return;
         if (status.running) {
           setRunning(true);
+          setResumed(true);
           setProgress(status.progress);
+          return;
         }
       } catch {
         // The panel still renders; the start attempt surfaces the failure if the user tries.
@@ -203,7 +207,7 @@ function SiloRebuildPanel({ appId, siloId, onComplete }: SiloRebuildPanelProps) 
           </div>
         </dl>
       ) : (
-        <LoadingState variant="section" className="mt-3" />
+        !resumed && <LoadingState variant="section" className="mt-3" />
       )}
 
       {running ? (

@@ -46,6 +46,13 @@ describe('Silo vector rebuild panel', () => {
     expect(button).toBeEnabled();
   });
 
+  it('reopening the panel while a rebuild runs shows the progress and does not recompute the estimate', async () => {
+    setup('administrator', { running: true, progress: { stage: 'entities', done: 1, total: 12 }, error: null });
+    expect(await screen.findByText(tr('siloRebuild.running'))).toBeInTheDocument();
+    expect(apiMock.getLightragRebuildEstimate).not.toHaveBeenCalled();
+    expect(screen.queryByText(tr('siloRebuild.tokens'))).not.toBeInTheDocument();
+  });
+
   it('a viewer or editor sees nothing at all', async () => {
     const { container } = setup('viewer');
     await waitFor(() => expect(apiMock.getApp).toHaveBeenCalled());
