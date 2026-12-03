@@ -29,7 +29,12 @@
     "contactIt": "Jarri harremanetan administratzailearekin.",
     "repairLink": "Berrikusi konfigurazioa",
     "badge": "Zerbitzu-errorea",
-    "embeddingFixLink": "Konpondu embedding zerbitzua"
+    "embeddingFixLink": "Konpondu embedding zerbitzua",
+    "sourceAiService": "AA zerbitzua",
+    "sourceEmbeddingService": "Embedding zerbitzua",
+    "sourceKnowledgeBase": "Ezagutza-basea",
+    "badgeTooltip": "{{source}}: {{message}}",
+    "configWarningTitle": "{{source}}: huts egiten ari da"
   },
   "siloRebuild": {
     "title": "Bektoreak birsortu",

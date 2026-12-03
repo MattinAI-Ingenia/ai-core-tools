@@ -43,6 +43,8 @@ const WARNING_AGENT = {
   },
 };
 
+const AI_TIP = `${tr('serviceFailure.sourceAiService')}: AI service "glm" failed: quota exhausted`;
+
 const HEALTHY_AGENT = { agent_id: 13, name: 'Calm', type: 'simple', skill_ids: [], mcp_config_ids: [] };
 
 const SILO_HEALTH_AGENT = {
@@ -61,7 +63,7 @@ describe('Agents page: silo-health badge', () => {
   it('shows the silo badge on an agent whose linked silo is broken', async () => {
     setup([SILO_HEALTH_AGENT, HEALTHY_AGENT]);
     expect(await screen.findByText('Graphy')).toBeInTheDocument();
-    expect(screen.getByTitle(SILO_HEALTH_AGENT.silo_health.message as string)).toBeInTheDocument();
+    expect(screen.getAllByTitle(`${tr('serviceFailure.sourceKnowledgeBase')}: ${SILO_HEALTH_AGENT.silo_health.message}`).length).toBeGreaterThan(0);
   });
 
   it('no silo badge for a healthy agent', async () => {
@@ -75,7 +77,7 @@ describe('Agents page: service-failure accent', () => {
   it('the warning agent row gets the red accent and the failure as tooltip', async () => {
     setup([WARNING_AGENT, HEALTHY_AGENT]);
     expect(await screen.findByText('Fixer')).toBeInTheDocument();
-    const name = screen.getAllByTitle('AI service "glm" failed: quota exhausted')
+    const name = screen.getAllByTitle(AI_TIP)
       .find((el) => el.className.includes('bg-red-600'))!;
     expect(name).toBeInTheDocument();
     const row = name.closest('tr');
@@ -90,7 +92,7 @@ describe('Agents page: service-failure accent', () => {
     setup([WARNING_AGENT, HEALTHY_AGENT]);
     expect(await screen.findByText(tr('serviceFailure.badge'))).toBeInTheDocument();
     // No green "Active" pill on the broken row (the badge column of that row).
-    const row = screen.getAllByTitle('AI service "glm" failed: quota exhausted')[0].closest('tr')!;
+    const row = screen.getAllByTitle(AI_TIP)[0].closest('tr')!;
     expect(row.textContent).not.toContain(tr('agentsPage.active'));
     // The healthy agent still shows Active.
     expect(screen.getByText('Calm').closest('tr')!.textContent).toContain(tr('agentsPage.active'));
@@ -98,7 +100,7 @@ describe('Agents page: service-failure accent', () => {
 
   it('separates the failure dot from the agent name', async () => {
     setup([WARNING_AGENT]);
-    const dot = (await screen.findAllByTitle('AI service "glm" failed: quota exhausted'))
+    const dot = (await screen.findAllByTitle(AI_TIP))
       .find((el) => el.className.includes('bg-red-600'))!;
     expect(dot.className).toMatch(/\bml-2\b/);
   });

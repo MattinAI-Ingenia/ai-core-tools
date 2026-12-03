@@ -13,7 +13,7 @@ import { Badge,ProviderBadge } from '../components/ui/Badge';
 import { TagInput } from '../components/ui/TagInput';
 import { Tabs } from '../components/ui/Tabs';
 import { ServiceOptionStatus, serviceStatusId } from '../components/ui/ServiceOptionStatus';
-import { selectableServiceOptions, serviceOptionLabel, type ServiceOptionLike } from '../utils/serviceLifecycle';
+import { FAILING_MARK, selectableServiceOptions, serviceOptionLabel, type ServiceOptionLike } from '../utils/serviceLifecycle';
 import type { TabItem } from '../components/ui/Tabs';
 import RagConfigSection from '../components/forms/RagConfigSection';
 import type { RagConfigValue, RagFixedFilter, RagKMode, RagSearchType } from '../components/forms/RagConfigSection';
@@ -41,7 +41,8 @@ import { FormActions } from '../components/ui/FormActions';
 import BackgroundImage from '../components/ui/BackgroundImage';
 import { CardApp } from '../components/ui/CardApp';
 import { LoadingState } from '../components/ui/LoadingState';
-import type { ServiceLifecycleWarning } from '../types/services';
+import type { ServiceHealth, ServiceLifecycleWarning } from '../types/services';
+import { healthDetail, healthSourceLabel } from '../components/services/serviceHealthSource';
 import ServiceLifecycleAlert from '../components/services/ServiceLifecycleAlert';
 
 // Define the Agent types
@@ -110,7 +111,7 @@ interface Agent {
   ai_services: Array<ServiceOptionLike & { supports_video?: boolean; is_system?: boolean }>;
   sandbox_services: ServiceOptionLike[];
   system_one_services?: ServiceOptionLike[];
-  silos: Array<{ silo_id: number; name: string; vector_db_type?: string }>;
+  silos: Array<{ silo_id: number; name: string; vector_db_type?: string; health?: ServiceHealth }>;
   output_parsers: Array<{ parser_id: number; name: string }>;
   lightrag_query_modes?: string[];
   tools: Array<{ agent_id: number; name: string }>;
@@ -454,6 +455,7 @@ function AgentFormPage() {
             lifecycle_status: s.lifecycle_status,
             end_of_service_at: s.end_of_service_at,
             deprecation_notice: s.deprecation_notice,
+            last_error: s.last_error,
           }))
         );
       })
@@ -1043,6 +1045,11 @@ function AgentFormPage() {
   };
 
   const isSystemOne = formData.type === 'system_one_agent';
+  // Failures of what is selected right now (not of what was saved): picking a healthy one clears them.
+  const aiError = agent?.ai_services.find((s) => s.service_id === formData.service_id)?.last_error;
+  const aiFailure: ServiceHealth | undefined = aiError ? { status: 'warning', source: 'ai_service', message: aiError } : undefined;
+  const selectedSiloHealth = agent?.silos.find((s) => s.silo_id === formData.silo_id)?.health;
+  const siloFailure = selectedSiloHealth?.status === 'warning' && selectedSiloHealth.message ? selectedSiloHealth : undefined;
 
   // A System One agent evaluates a text: no prompts, marketplace chat or A2A server (it does not converse).
   const tabs: TabItem[] = isSystemOne
@@ -1244,6 +1251,18 @@ function AgentFormPage() {
                     {/* No AI Services Warning */}
                     {agent?.ai_services.length === 0 && renderNoAIServicesWarning(false)}
 
+                    {[aiFailure, siloFailure].map((health) =>
+                      health ? (
+                        <Alert
+                          key={health.source}
+                          type="warning"
+                          title={t('serviceFailure.configWarningTitle', { source: healthSourceLabel(t, health.source) })}
+                          message={health.message}
+                          className="mb-4"
+                        />
+                      ) : null,
+                    )}
+
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                       <div>
                         <FormSelect
@@ -1254,6 +1273,7 @@ function AgentFormPage() {
                           onChange={(e) => handleInputChange('service_id', e.target.value ? Number.parseInt(e.target.value) : undefined)}
                           required
                           error={fieldErrors.service_id}
+                          warning={aiFailure ? healthDetail(t, aiFailure) : undefined}
                           options={[
                             { value: '', label: t('agentFormPage.configuration.selectAiService') },
                             ...selectableServiceOptions(agent?.ai_services, agent?.service_id).map((service) => ({
@@ -1271,11 +1291,12 @@ function AgentFormPage() {
                           id="silo"
                           value={formData.silo_id || ''}
                           onChange={(e) => handleInputChange('silo_id', e.target.value ? Number.parseInt(e.target.value) : undefined)}
+                          warning={siloFailure ? healthDetail(t, siloFailure) : undefined}
                           options={[
                             { value: '', label: t('agentFormPage.configuration.selectKnowledgeBase') },
                             ...(agent?.silos.map((silo) => ({
                               value: silo.silo_id,
-                              label: silo.name,
+                              label: silo.health?.status === 'warning' ? `${silo.name} ${FAILING_MARK}` : silo.name,
                             })) ?? []),
                           ]}
                         />

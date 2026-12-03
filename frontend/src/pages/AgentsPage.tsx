@@ -19,6 +19,7 @@ import type { AgentMCPUsage } from '../core/types';
 import type { ServiceLifecycleWarning } from '../types/services';
 import type { ServiceHealth } from '../types/services';
 import ServiceHealthBadge from '../components/services/ServiceHealthBadge';
+import { healthDetail } from '../components/services/serviceHealthSource';
 import ServiceLifecycleAlert from '../components/services/ServiceLifecycleAlert';
 import Title from '../components/ui/Title';
 import LoadingState from '../components/ui/LoadingState';
@@ -55,6 +56,10 @@ interface Agent {
   service_health?: ServiceHealth;
   silo_health?: ServiceHealth;
 }
+
+// The failing dependency to flag on a row: the agent's own services first, then its silo.
+const failingHealth = (agent: Agent): ServiceHealth | undefined =>
+  [agent.service_health, agent.silo_health].find((h) => h?.status === 'warning' && h.message);
 
 // Define the App type
 interface App {
@@ -338,7 +343,7 @@ function AgentsPage() {
         data={agents}
         stickyEdgeColumns
         keyExtractor={(agent) => agent.agent_id.toString()}
-        rowClassName={(agent) => `hover:bg-surface-tint dark:hover:bg-surface-tint-dark${agent.service_health?.status === 'warning' ? ' border-l-4 border-l-red-600 dark:border-l-red-400' : ''}`}
+        rowClassName={(agent) => `hover:bg-surface-tint dark:hover:bg-surface-tint-dark${failingHealth(agent) ? ' border-l-4 border-l-red-600 dark:border-l-red-400' : ''}`}
         columns={[
           {
             header: t('agentsPage.columns.agent'),
@@ -365,12 +370,12 @@ function AgentsPage() {
                         {agent.name}
                       </span>
                     )}
-                    {agent.service_health?.status === 'warning' && agent.service_health.message && (
+                    {failingHealth(agent) && (
                       <span
                         className="inline-block w-2 h-2 rounded-full bg-red-600 dark:bg-red-400 shrink-0 ml-2"
-                        title={agent.service_health.message}
+                        title={healthDetail(t, failingHealth(agent)!)}
                       >
-                        <span className="sr-only">{agent.service_health.message}</span>
+                        <span className="sr-only">{healthDetail(t, failingHealth(agent)!)}</span>
                       </span>
                     )}
                   </div>

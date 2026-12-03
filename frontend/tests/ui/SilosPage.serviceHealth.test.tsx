@@ -31,7 +31,7 @@ describe('Silos page: service-failure badge', () => {
   it('shows the amber badge with the failure as tooltip on a warning silo', async () => {
     setup([WARNING_SILO, HEALTHY_SILO]);
     expect(await screen.findByText('Broken docs')).toBeInTheDocument();
-    expect(screen.getByTitle('key rejected')).toBeInTheDocument();
+    expect(screen.getByTitle(/key rejected/)).toBeInTheDocument();
     expect(screen.getByText(tr('serviceFailure.badge'))).toBeInTheDocument();
     // The healthy silo shows no badge at all.
     const fineRow = screen.getByText('Fine docs').closest('tr');

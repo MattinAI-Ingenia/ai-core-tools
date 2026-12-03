@@ -29,7 +29,12 @@
     "contactIt": "Contacta con tu administrador.",
     "repairLink": "Revisar la configuración",
     "badge": "Fallo de servicio",
-    "embeddingFixLink": "Arreglar el servicio de embeddings"
+    "embeddingFixLink": "Arreglar el servicio de embeddings",
+    "sourceAiService": "Servicio de IA",
+    "sourceEmbeddingService": "Servicio de embeddings",
+    "sourceKnowledgeBase": "Base de conocimiento",
+    "badgeTooltip": "{{source}}: {{message}}",
+    "configWarningTitle": "{{source}}: está fallando"
   },
   "siloRebuild": {
     "title": "Regenerar vectores",

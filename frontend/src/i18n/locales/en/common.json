@@ -29,7 +29,12 @@
     "contactIt": "Please contact your administrator.",
     "repairLink": "Review the configuration",
     "badge": "Service failure",
-    "embeddingFixLink": "Fix the embedding service"
+    "embeddingFixLink": "Fix the embedding service",
+    "sourceAiService": "AI service",
+    "sourceEmbeddingService": "Embedding service",
+    "sourceKnowledgeBase": "Knowledge base",
+    "badgeTooltip": "{{source}}: {{message}}",
+    "configWarningTitle": "{{source}} is failing"
   },
   "siloRebuild": {
     "title": "Regenerate vectors",

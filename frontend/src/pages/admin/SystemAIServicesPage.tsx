@@ -50,7 +50,7 @@ const SystemAIServicesPage: React.FC = () => {
   const [showForm, setShowForm] = useState(false);
   const [usageService, setUsageService] = useState<{ id: number; name: string } | null>(null);
   const [editingService, setEditingService] = useState<SystemAIService | null>(null);
-  const { testAction, modal: connectionTestModal } = useServiceConnectionTest('AI');
+  const { testAction, modal: connectionTestModal } = useServiceConnectionTest('AI', () => void fetchServices());
 
   const fetchServices = useCallback(async () => {
     try {

@@ -14,7 +14,8 @@ interface TestService {
 
 export type ServiceKindLabel = 'AI' | 'embedding' | 'sandbox';
 
-export function useServiceConnectionTest(serviceKind: ServiceKindLabel) {
+/** `onTested` runs when the result dialog is closed after a test: the list refreshes the service's status (Ready/Failing). */
+export function useServiceConnectionTest(serviceKind: ServiceKindLabel, onTested?: () => void) {
   const { t } = useTranslation('common');
   const [testService, setTestService] = useState<TestService | null>(null);
   const [testingServiceId, setTestingServiceId] = useState<number | null>(null);
@@ -67,7 +68,9 @@ export function useServiceConnectionTest(serviceKind: ServiceKindLabel) {
       serviceKind={serviceKind}
       result={testResult}
       onClose={() => {
-        if (testingServiceId === null) setTestService(null);
+        if (testingServiceId !== null) return;
+        setTestService(null);
+        if (testResult) onTested?.();
       }}
     />
   );

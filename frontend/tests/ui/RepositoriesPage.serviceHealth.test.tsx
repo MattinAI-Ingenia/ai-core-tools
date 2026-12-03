@@ -31,7 +31,7 @@ describe('Repositories page: silo service-failure badge', () => {
   it('shows the amber badge with the failure as tooltip on a repo whose silo is unhealthy', async () => {
     setup([WARNING_REPO, HEALTHY_REPO]);
     expect(await screen.findByText('Broken repo')).toBeInTheDocument();
-    expect(screen.getByTitle('Vector rebuild failed')).toBeInTheDocument();
+    expect(screen.getByTitle(/Vector rebuild failed/)).toBeInTheDocument();
     expect(screen.getByText(tr('serviceFailure.badge'))).toBeInTheDocument();
     const fineRow = screen.getByText('Fine repo').closest('tr');
     expect(fineRow).not.toBeNull();
