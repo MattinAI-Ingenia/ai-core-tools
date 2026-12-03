@@ -37,7 +37,7 @@ interface Agent {
   type: string;
   is_tool: boolean;
   a2a_enabled?: boolean;
-  created_at: string;
+  created_at: string | null;
   last_used_date: string | null;
   request_count: number;
   description?: string;
@@ -255,7 +255,9 @@ function AgentsPage() {
     void loadData();
   };
 
-  const formatDate = (dateString: string) => {
+  // Agents created outside the app (import, SQL) can have no creation date: show a dash, not 1970.
+  const formatDate = (dateString: string | null | undefined) => {
+    if (!dateString) return '—';
     return new Date(dateString).toLocaleDateString(i18n.resolvedLanguage);
   };
 
