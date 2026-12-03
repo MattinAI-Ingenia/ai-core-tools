@@ -6,11 +6,12 @@
 
 A **Memory** is a long-term store of short facts ("the customer prefers invoices in euros") that belongs to an App and can be attached to several agents. It is separate from conversation memory (`has_memory`, the LangGraph checkpointer): conversation memory holds one conversation's history, a Memory holds durable facts learned across conversations.
 
-- **Read**: each attached memory becomes a `recall_<name>` tool the model calls when it needs a fact. Nothing is injected into the prompt.
+- **Read**: each attached memory the agent may read becomes a `recall_<name>` tool the model calls when it needs a fact. Nothing is injected into the prompt.
 - **Write**: every `write_every_n_turns` turns of a conversation, a background job asks an LLM to extract durable facts from those turns and stores them as vectors.
+- **Access per link**: each agent-memory link can allow read, write or both, see [Access per link](#access-per-link).
 
 ```
-turn ends ──► buffer row per active memory (memory_pending_turn)
+turn ends ──► buffer row per active memory with W (memory_pending_turn)
                      │  N completed turns
                      ▼
          background job: LLM extracts facts ──► silo of the memory key (vector store)
@@ -22,17 +23,59 @@ agent turn ──► recall_<name>(query) ──► similarity search ┘
 
 | Entity | Purpose |
 |---|---|
-| `Memory` | App-scoped: `name` (unique per App, case-insensitive), `scope` (`user`/`open`), `vector_db_type`, `embedding_service_id`, optional `ai_service_id` (extraction LLM; empty = the agent's own), `extraction_prompt`, `write_every_n_turns` (1-100, default 5), `recall_k` (1-20, default 5) |
-| `AgentMemory` (`agent_memories`) | Agent-Memory association (N:M) with an optional `description` (0-1000 chars) that overrides the memory's own (see [Effective description](#effective-description)) and optional per-agent overrides `recall_k` (1-20) and `write_every_n_turns` (1-100); `NULL` inherits the memory's value |
+| `Memory` | App-scoped: `name` (unique per App, case-insensitive), `scope` (`user`/`open`), `vector_db_type`, `embedding_service_id`, optional `ai_service_id` (extraction LLM; empty = the agent's own), `extraction_prompt`, `write_every_n_turns` (1-100, default 5), `recall_k` (1-20, default 5), `default_access` (`read`/`write`/`read_write`, NOT NULL, default `read_write`) |
+| `AgentMemory` (`agent_memories`) | Agent-Memory association (N:M) with an optional `description` (0-1000 chars) that overrides the memory's own (see [Effective description](#effective-description)) and optional per-agent overrides `recall_k` (1-20), `write_every_n_turns` (1-100) and `access` (`read`/`write`/`read_write`); `NULL` inherits the memory's value (`access`: its `default_access`) |
 | Memory silo | Hidden `Silo` with `Silo.memory_id` set, named `memory_{id}_{u\|e\|o}_{suffix}`, one vector collection `silo_{id}` each (created on first write) |
-| `memory_pending_turn` | Buffer: one row per (turn, active memory) with the user text, the final answer and the silo key at record time. After a successful extraction the 2 newest rows of each (conversation, memory, silo key) are kept as **context rows** (`processed_at` set, migration `agmem003`); the other rows are deleted |
+| `memory_pending_turn` | Buffer: one row per (turn, active memory with write) with the user text, the final answer and the silo key at record time. After a successful extraction the 2 newest rows of each (conversation, memory, silo key) are kept as **context rows** (`processed_at` set, migration `agmem003`); the other rows are deleted |
 | `Agent.memory_enabled` | Per-agent switch (default `true`); off keeps the associations but disables read and write |
 | `Conversation.memory_excluded` | Conversation excluded from memory writes |
 | `Conversation.memory_updated_at` | Last time an extraction of the conversation inserted facts (migration `agmem004`). Exposed on `GET /internal/conversations/{id}` |
 
 `scope`, `vector_db_type` and `embedding_service_id` are **immutable** after creation (sending the same value is accepted). The extraction prompt is mandatory; the create form preloads the default from `backend/system_defaults.yaml` (`memory.default_extraction_prompt`, also `GET /internal/apps/{id}/memories/default-prompt`). The input description, the fact format, the JSON output format and the safety rules are appended by the code (a fixed suffix) and cannot be edited. The current default prompt applies only to **new** memories: existing ones keep their prompt.
 
-Memory silos are hidden: they never appear in silo lists, quotas, tier counters, freeze, exports or "used by", cannot be assigned to an agent and answer 404 by id, like [App Chat](../ai/app-chat.md) temp silos. Migrations: `agmem001` (tables), `agmem002` (per-agent overrides), `agmem003` (`memory_pending_turn.processed_at`).
+Memory silos are hidden: they never appear in silo lists, quotas, tier counters, freeze, exports or "used by", cannot be assigned to an agent and answer 404 by id, like [App Chat](../ai/app-chat.md) temp silos. Migrations: `agmem001` (tables), `agmem002` (per-agent overrides), `agmem003` (`memory_pending_turn.processed_at`), `agmem004` (`Conversation.memory_updated_at`), `agmem005` (`Memory.default_access`, `agent_memories.access`; existing memories end up `read_write` and links `NULL`, so nothing changes; the downgrade drops both columns and their CHECKs).
+
+## Access per link
+
+Each link says what the agent may do with the memory. The memory sets a default, the link may override it.
+
+| Value | Read (R) | Write (W) |
+|---|---|---|
+| `read` | Yes | No |
+| `write` | No | Yes |
+| `read_write` | Yes | Yes |
+
+**Inheritance.** `Memory.default_access` is NOT NULL (default `read_write`). `agent_memories.access` is one of the same values or `NULL` = inherit. Effective access = `access ?? default_access`, recomputed on every turn (`effective_access` in `backend/tools/memory/settings.py`).
+
+**Read (R).** Only memories with effective R get the `recall_<name>` tool and a mention in the prompt hint. A write-only memory can be active without any tool.
+
+**Write (W).** Only links with effective W buffer turns and are extracted. The agent also needs `has_memory`, a conversation that is not excluded and a turn that is not App Chat. A link without W creates no buffer rows and no LLM calls. The playground "Exclude from memory" toggle appears only for agents with `has_memory`, `memory_enabled` and at least one link with W, and the "Memory updated" badge links to the only memory with W (the list if there are several).
+
+**Sub-agents.** Only R counts: a sub-agent gets `recall_*` tools for its own links with R and never records turns, so W has no effect there.
+
+**Without a conversation.** The backend accepts W on agents without `has_memory` but writes nothing. The UI disables an explicit W on those agents and warns about an inherited `write`. This is temporary, until the future spec `memory-stateless-write`.
+
+**Description.** It is required only on links with effective R, also when editing the memory: clearing the memory's description or changing its `default_access` can answer 422 (see [Effective description](#effective-description)).
+
+**Losing W purges the buffer** when the change is saved, in the same transaction as the change, with bounded lock timeouts:
+
+| Change | Rows deleted (pending, paused and context) |
+|---|---|
+| Save an agent with a link that loses W | That link's rows in the agent's conversations, as when unlinking |
+| Change `Memory.default_access` from a value with W to one without | Only the rows of agents that inherit; links with an explicit `access` are untouched |
+
+If the locks cannot be taken the request answers **503 + `Retry-After`** and nothing changes. Gaining W recovers nothing. An extraction racing a change re-checks, before writing facts, that the link exists and has W: when the save-time purge already deleted its rows it logs `memory_gone`; `no_write_access` appears only when the access changed without a purge reaching those rows. Either way the rows are dropped and nothing is written.
+
+**Use cases** (washing-machine after-sales chatbots):
+
+| Memory | Scope | Access |
+|---|---|---|
+| Solutions | `open` | `read` for the customer chatbot, `read_write` for the technicians' assistant |
+| Complaints | `open` | `write` (customers' chatbot only feeds it) |
+| My washing machine | `user` | `read_write` |
+| User profile | `user` | `read` for the specialists, `read_write` for onboarding |
+
+**Write-only caveat.** A sub-agent with its own `read` / `read_write` link to the same memory gives a write-only parent agent a way to read it through that sub-agent's tool. This is by design: the sub-agent's own link decides.
 
 ## Scopes and silo keys
 
@@ -61,22 +104,22 @@ Sub-agents (agent-as-tool) get their own memory tools with the identity of the t
 
 ## Reading
 
-- One `recall_<slug>` tool per active memory, with the [effective description](#effective-description). The name is unique among the agent's tools.
+- One `recall_<slug>` tool per active memory with effective read (`read` / `read_write`, see [Access per link](#access-per-link)), with the [effective description](#effective-description). The name is unique among the agent's tools.
 - The tool looks the silo up per call and runs a similarity search (`recall_k` results). Failures and timeouts (8 s) return "No memories available."; they never fail the turn.
 - `recall_k` (and the extraction cadence below) can be overridden per agent on the link: `NULL` inherits the memory's value.
 - Recalled text is wrapped in a `<memory_notes>` block marked as data and neutralised, so stored facts are not instructions.
 
 ## Writing
 
-- Only agents with **conversation memory** (`has_memory`) and `memory_enabled` record turns; with `has_memory` off the agent can only read.
-- Each completed turn (user text + final answer, no tool traces) adds one buffer row per active memory. Failed, cancelled, step-limited and unanswered approval turns record nothing.
+- Only agents with **conversation memory** (`has_memory`) and `memory_enabled` record turns, and only for links with effective write (`write` / `read_write`); with `has_memory` off the agent can only read.
+- Each completed turn (user text + final answer, no tool traces) adds one buffer row per active memory with effective write. Failed, cancelled, step-limited and unanswered approval turns record nothing.
 - When a memory has at least `write_every_n_turns` completed turns for a conversation, an in-process job extracts facts from the oldest `max(N, 20)` turns. Each memory counts independently.
 - The extraction is serialised per (conversation, memory) with a session-level advisory lease: rows are read and the transaction is committed, the **LLM is called with no open transaction**, embeddings are computed before taking the shared silo lock, and each key group is written in a short transaction that re-checks the memory and the buffer rows. If the call fails, the rows stay and the next trigger includes them. No row locks are held during extraction.
 - Each `User:` line reaches the LLM with the turn's date, `[YYYY-MM-DD]` (the database date, no time or zone). The fixed suffix tells the model to turn relative dates ("tomorrow", "last week") into absolute ones computed from that date.
 - **Context.** After a successful extraction, the 2 newest rows of the batch for each (conversation, memory, silo key) stay in `memory_pending_turn` as context rows (1 if the batch had 1 turn, as with N=1). The next extraction for that key receives them in a `<context>` block, only to understand the conversation: no facts are extracted from them. Context rows do not count toward the N-turn cadence.
 - The fixed suffix (added by the code, not editable) describes the input (conversation and context), the fact format (self-contained, explicit subject, absolute dates, only the current value when the user corrects something), the rule that facts stated only in `<context>` are never output, and the output format and safety rules.
 - Facts are deduplicated by deterministic id (`uuid5` of silo and normalised fact), so a repeated fact is not stored twice. [Consolidation](#consolidation) also compares candidates with similar existing facts.
-- Output is validated strictly (`{"facts": [...]}`), trimmed to the global caps and passed through a deterministic filter that drops secrets, URLs and injection-looking facts. An invalid answer or a provider rejection (400/413/422) drops that batch. Failed paths (`invalid_output`, `provider_rejected`, `memory_gone`, `access_revoked`) delete their batch and keep no new context rows (context rows from an earlier successful extraction stay).
+- Output is validated strictly (`{"facts": [...]}`), trimmed to the global caps and passed through a deterministic filter that drops secrets, URLs and injection-looking facts. An invalid answer or a provider rejection (400/413/422) drops that batch. Failed paths (`invalid_output`, `provider_rejected`, `memory_gone`, `no_write_access`, `access_revoked`) delete their batch and keep no new context rows (context rows from an earlier successful extraction stay).
 - The extraction never delays the answer; if `AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS` jobs run, new triggers are skipped (`saturated`) and the turns wait for the next one.
 - A system AI service used for extraction is billed to the user of the turn.
 
@@ -84,7 +127,7 @@ Limits: `AICT_MEMORY_MAX_FACTS_PER_EXTRACTION` (20), `AICT_MEMORY_MAX_CHARS_PER_
 
 ### Turn buffer
 
-`memory_pending_turn` holds one row per (turn, active memory). Two kinds of rows share the table, told apart by `processed_at`:
+`memory_pending_turn` holds one row per (turn, active memory with write). Two kinds of rows share the table, told apart by `processed_at`:
 
 | `processed_at` | Kind | Meaning |
 |---|---|---|
@@ -126,7 +169,7 @@ A memory **reset does not** delete them (deliberate), and neither does time.
 |---|---|---|
 | Extraction | Transient (timeout, 5xx, network, store down) | Rows stay; the next trigger retries the same batch |
 | Extraction | `invalid_output` (not `{"facts": [...]}`) or `provider_rejected` (400/413/422) | The batch is dropped, no new context rows; existing context rows stay |
-| Extraction | Memory, access or silo gone (`memory_gone`, `access_revoked`) | The group's rows are dropped |
+| Extraction | Memory, link, write access or silo gone (`memory_gone`, `no_write_access`, `access_revoked`) | The group's rows are dropped |
 | Extraction | Retired or missing service (`embedding_retired`, `extraction_llm_retired`, `disabled`) | Nothing is processed; rows stay |
 | Consolidation | Invalid output or 400/413/422 | Every candidate is `add` (`consolidation_invalid`); rows are retired |
 | Consolidation | Transient LLM failure | The extraction fails; rows stay |
@@ -142,6 +185,7 @@ A memory **reset does not** delete them (deliberate), and neither does time.
 - A consolidation LLM timeout is treated as transient: the rows stay and the same batch is retried on every trigger, billing up to 2 LLM calls each time.
 - A context row that makes the provider reject the request (for example a content filter) causes every later batch of that key in that conversation to be dropped.
 - A memory reset keeps the context rows.
+- Write needs a conversation (`has_memory`) until the future spec `memory-stateless-write`. A `write` inherited by an agent without `has_memory` does nothing.
 - There is no per-memory fact cap or eviction.
 - Fact quality depends on the size of the extraction LLM.
 
@@ -201,10 +245,13 @@ The description the model reads on `recall_<name>` is the **effective descriptio
 
 The agent form fills the field with the memory's current description as real, editable text. Saving the unchanged text stores `''` — it keeps inheriting, so a later change of the memory's description reaches the agent too — and clearing the field does the same; typing anything else stores the override.
 
-Two writes answer **422** so a recall tool never ends up with no description:
+The description is required only on links with effective read, since only they get a recall tool. A write-only link needs none.
 
-- Saving an agent with a link whose description is blank when the memory has none.
-- Clearing a memory's description while some agent link relies on it (has no override of its own).
+Writes answer **422** so a recall tool never ends up with no description:
+
+- Saving an agent with a link with effective read whose description is blank when the memory has none.
+- Clearing a memory's description while some link with effective read relies on it (has no override of its own).
+- Changing a memory's `default_access` (same request or alone) so that a link without its own description gets effective read while the memory's description is blank.
 
 If both are blank anyway (two concurrent requests), the tool gets a generic description.
 
@@ -238,7 +285,7 @@ Endpoints: [Internal API](../api/internal-api.md#memories).
 
 ### "Memory updated" badge (playground)
 
-When a playground turn schedules an extraction, its SSE `done` event carries `memory_update: {pending: true, updated_at}` (the conversation's `memory_updated_at` before scheduling). The playground then reads `GET /internal/conversations/{id}` right away and every 3 s for up to 2 minutes; once `memory_updated_at` is newer it shows a small "Memory updated" badge under that answer, linking to the facts tab of the agent's memory (`/apps/{app}/memories/{id}?tab=facts`) or, with several memories, to the memories list. Only an extraction that inserts facts moves the stamp (a replace always inserts); one that stores nothing or only finds duplicates does not. The stamp is written in its own short transaction after the facts (fail-soft: a missed stamp only hides the badge). Limits: the badge is not kept when the history is reloaded, and an extraction slower than 2 minutes shows nothing. The public API does not get the marker.
+When a playground turn schedules an extraction, its SSE `done` event carries `memory_update: {pending: true, updated_at}` (the conversation's `memory_updated_at` before scheduling). The playground then reads `GET /internal/conversations/{id}` right away and every 3 s for up to 2 minutes; once `memory_updated_at` is newer it shows a small "Memory updated" badge under that answer, linking to the facts tab of the agent's memory (`/apps/{app}/memories/{id}?tab=facts`) or, with several memories, to the memories list. Only an extraction that inserts facts moves the stamp (a replace always inserts); one that stores nothing or only finds duplicates does not. The stamp is written in its own short transaction after the facts (fail-soft: a missed stamp only hides the badge). Limits: the badge is not kept when the history is reloaded, and an extraction slower than 2 minutes shows nothing. The marker is emitted by the shared streaming service, so the public `/call/stream` `done` event carries it too (the public API has no endpoint to poll the stamp); see [Privacy and accepted risks](#privacy-and-accepted-risks).
 
 ## Exclusion, agent flag and kill switch
 
@@ -263,7 +310,8 @@ Every path that can answer **503 + `Retry-After: 5`** (retry the same request):
 |---|---|
 | Memory `DELETE` / `reset` | Purge incomplete |
 | App delete, leaving an App, member removal, user deletion (admin) | Memory purge incomplete; nothing else is deleted |
-| Agent create/update that attaches or detaches memories | Lock timeout during the buffer cleanup ("Memory cleanup is busy") |
+| Agent create/update that attaches or detaches memories, or a link that loses write | Lock timeout during the buffer cleanup ("Memory cleanup is busy") |
+| Memory update that changes `default_access` from a value with write to one without | Lock timeout during the purge of the inheriting links' rows; nothing changes |
 | Conversation delete | Lock timeout ("Conversation is busy") |
 
 ## Approvals
@@ -283,6 +331,7 @@ A turn paused for human approval stores its buffer rows with no answer; on resum
 | Delete agent | Associations removed, silos kept |
 | Delete conversation | Its buffer rows removed (context rows included) |
 | Exclude a conversation / unlink an agent | Its buffer rows removed, context rows included |
+| A link loses write (agent save, or `default_access` change for the inheriting links) | Its buffer rows removed, context rows included; gaining write recovers nothing |
 | Delete App | All its memories and silos purged first (503 retry if incomplete) |
 | Delete user | Their `user` silos in all Apps purged, their buffered turns removed; contributions to `open` and `external_id` silos are kept |
 | Member removed / leaves an App | Their `user` silos in that App purged |
@@ -296,6 +345,8 @@ Agent export/import does not include memories.
 - **Public API keys.** Scope does not apply: the `external_id` is the key. Any API key of the App can read any `external_id` it knows, and guessable ids are brute-forceable from a database dump. Use opaque, non-guessable ids. A call without `external_id` on an `open` memory mixes data into the common silo.
 - **Poisoning and injection.** An `open` memory is shared across users, so one user can plant text another user's agent recalls. Combined with side-effecting tools this is a cross-user prompt-injection path: add [human approval](human-approval.md) rules to sensitive tools. The write filter reduces but does not remove the risk.
 - **Replacement in `open` memories.** [Consolidation](#consolidation) can delete existing facts, so a user can cause the replacement (deletion) of facts shared with everyone, not only add new ones.
+- **Mitigation: give `read` to exposed agents.** Poisoning and replacement need write. Agents exposed to third parties (public API, customer chatbots) should link `open` memories with `read`, and only trusted agents (internal assistants) with `write` / `read_write`, see [Access per link](#access-per-link).
+- **Inference through the public stream.** On `/call/stream` the `done.memory_update` marker carries `updated_at`, which moves only when an extraction inserts facts, not when [consolidation](#consolidation) finds a duplicate. A caller of a write-only agent that shares an `open` memory can compare the `updated_at` of consecutive markers to infer, noisily and one bit per extraction, whether a fact was already stored. Accepted; do not link sensitive `open` memories to agents exposed to untrusted callers.
 - **Context rows.** After an extraction, the 2 newest turns per key stay in the buffer until the conversation is deleted, the conversation is excluded or the agent is unlinked. They are only context, never extracted, and their text already exists in the checkpointer: no new exposure.
 - **LangSmith.** Extraction calls are not traced; agent traces of an App's LangSmith project do include recalled memory content.
 - **A client can change `external_id` between turns of one conversation**: the history of the earlier id is visible to the extractor writing for the new one.
@@ -308,7 +359,8 @@ Agent export/import does not include memories.
 
 | Area | Reference |
 |---|---|
-| Memories CRUD, reset, default prompt, facts list/edit/delete | [Internal API](../api/internal-api.md#memories) |
+| Memories CRUD (incl. `default_access`), reset, default prompt, facts list/edit/delete | [Internal API](../api/internal-api.md#memories) |
+| Agent links (`memories[].access`, `available_memories[].default_access`) | [Internal API](../api/internal-api.md#agents) |
 | `memories`, `exclude_from_memory` | [Public API](../api/public-api.md#shared-memory-parameters) |
 | Variables | [Environment Variables](../reference/environment-variables.md#shared-agent-memory) |
 
