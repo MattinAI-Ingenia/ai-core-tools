@@ -23,6 +23,7 @@ class Memory(Base):
         CheckConstraint('write_every_n_turns BETWEEN 1 AND 100', name='ck_memory_write_every_n_turns'),
         CheckConstraint('recall_k BETWEEN 1 AND 20', name='ck_memory_recall_k'),
         CheckConstraint("scope IN ('user','open')", name='ck_memory_scope'),
+        CheckConstraint("default_access IN ('read','write','read_write')", name='ck_memory_default_access'),
     )
 
     memory_id = Column(Integer, primary_key=True)
@@ -39,6 +40,7 @@ class Memory(Base):
     extraction_prompt = Column(Text, nullable=False)
     write_every_n_turns = Column(Integer, nullable=False, default=5, server_default=text('5'))
     recall_k = Column(Integer, nullable=False, default=5, server_default=text('5'))
+    default_access = Column(String(10), nullable=False, default='read_write', server_default='read_write')  # read | write | read_write; inherited by links with access NULL
     create_date = Column(DateTime, default=datetime.now)
     update_date = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
@@ -57,6 +59,8 @@ class AgentMemory(Base):
         CheckConstraint('recall_k IS NULL OR recall_k BETWEEN 1 AND 20', name='ck_agent_memory_recall_k'),
         CheckConstraint('write_every_n_turns IS NULL OR write_every_n_turns BETWEEN 1 AND 100',
                         name='ck_agent_memory_write_every_n_turns'),
+        CheckConstraint("access IS NULL OR access IN ('read','write','read_write')",
+                        name='ck_agent_memory_access'),
     )
     agent_id = Column(Integer, ForeignKey('Agent.agent_id', ondelete='CASCADE'), primary_key=True)
     memory_id = Column(Integer, ForeignKey('Memory.memory_id', ondelete='CASCADE'), primary_key=True, index=True)
@@ -64,6 +68,7 @@ class AgentMemory(Base):
     # Optional per-agent overrides (NULL = inherit the memory's value)
     recall_k = Column(Integer, nullable=True)
     write_every_n_turns = Column(Integer, nullable=True)
+    access = Column(String(10), nullable=True)  # read | write | read_write
 
     agent = relationship('Agent', foreign_keys=[agent_id], back_populates='memory_associations')
     memory = relationship('Memory', foreign_keys=[memory_id], back_populates='agent_associations')
