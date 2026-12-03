@@ -3486,7 +3486,7 @@ class SiloService:
                 + [_embedding_option(s, True) for s in form_data.get('system_embedding_services', [])]
             )
             ai_services = [
-                {"service_id": s.service_id, "name": s.name, "provider": s.provider}
+                {"service_id": s.service_id, "name": s.name, "provider": s.provider, "last_error": s.last_error}
                 for s in form_data.get('ai_services', [])
             ]
             logger.info(f"Found {len(output_parsers)} parsers, {len(embedding_services)} embedding services, {len(ai_services)} AI services")

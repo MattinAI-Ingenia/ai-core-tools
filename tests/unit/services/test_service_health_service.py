@@ -198,6 +198,18 @@ class TestTestedServiceId:
         assert ServiceHealthService.tested_service_id(None, 10, "OpenAI", "m", None) is None
 
 
+class TestOptionFieldsCarryTheFailure:
+    """Every selection dropdown learns from option_fields which services are failing."""
+
+    def test_last_error_is_carried(self):
+        from services.service_lifecycle_service import ServiceLifecycleService
+
+        bad = SimpleNamespace(end_of_service_at=None, deprecation_notice=None, last_error="quota")
+        ok = SimpleNamespace(end_of_service_at=None, deprecation_notice=None)
+        assert ServiceLifecycleService.option_fields(bad, 30)["last_error"] == "quota"
+        assert ServiceLifecycleService.option_fields(ok, 30)["last_error"] is None
+
+
 class TestBuildSiloHealth:
     @staticmethod
     def _silo(**kw):

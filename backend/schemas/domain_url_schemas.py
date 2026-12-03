@@ -2,6 +2,8 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 
+from schemas.service_lifecycle_schemas import ServiceHealthSchema
+
 # ==================== DOMAIN SCHEMAS ====================
 
 class DomainListItemSchema(BaseModel):
@@ -14,6 +16,7 @@ class DomainListItemSchema(BaseModel):
     url_count: int = 0
     silo_id: Optional[int] = None
     vector_db_type: Optional[str] = None
+    silo_health: ServiceHealthSchema = ServiceHealthSchema()
     
     model_config = ConfigDict(from_attributes=True)
 

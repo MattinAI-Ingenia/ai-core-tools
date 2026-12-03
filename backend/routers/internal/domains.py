@@ -7,6 +7,7 @@ import json
 
 # Import services
 from services.domain_service import DomainService
+from services.service_health_service import ServiceHealthService
 from services.domain_export_service import DomainExportService
 from services.domain_import_service import DomainImportService
 from services.crawl_policy_service import CrawlPolicyService
@@ -139,6 +140,7 @@ async def list_domains(
                 url_count=url_count,
                 silo_id=domain.silo_id,
                 vector_db_type=domain_vector_db_type,
+                silo_health=ServiceHealthService.build_silo_health(domain.silo),
             ))
         return result
     except Exception as e:

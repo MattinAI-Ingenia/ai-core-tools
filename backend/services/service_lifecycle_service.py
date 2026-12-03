@@ -186,6 +186,8 @@ class ServiceLifecycleService:
             "end_of_service_at": to_utc(eos),
             "deprecation_notice": getattr(service, "deprecation_notice", None),
             "lifecycle_status": compute_lifecycle_status(eos, warning_days).value,
+            # Last provider failure (AI / embedding services): selectors flag it so nobody picks a broken one blindly.
+            "last_error": getattr(service, "last_error", None),
         }
 
     @staticmethod

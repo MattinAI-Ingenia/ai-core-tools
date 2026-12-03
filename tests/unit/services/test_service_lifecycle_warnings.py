@@ -174,4 +174,4 @@ class TestOptionFields:
 
     def test_option_fields_without_lifecycle(self):
         out = ServiceLifecycleService.option_fields(object(), 30)
-        assert out == {"end_of_service_at": None, "deprecation_notice": None, "lifecycle_status": "active"}
+        assert out == {"end_of_service_at": None, "deprecation_notice": None, "lifecycle_status": "active", "last_error": None}
