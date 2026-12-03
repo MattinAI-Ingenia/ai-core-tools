@@ -71,6 +71,7 @@ from services.agent_cache_service import (
 from utils.logger import get_logger
 from utils.turn_failure_log import chat_failure_summary, log_turn_failure
 from utils.service_lifecycle import ServiceRetiredError, agent_turn_context_kwargs, set_service_call_context
+from utils.service_failure_errors import ServiceCallFailedError
 
 if TYPE_CHECKING:
     from services.internal_chat.resolved_config import ResolvedChatConfig
@@ -571,6 +572,10 @@ class AgentStreamingService:
                                     continue
                                 text = _extract_text(getattr(msg_chunk, "content", None))
                                 if text:
+                                    # Stamp at arrival, not at flush: TTFT measures the model,
+                                    # not how long the buffered preamble was held.
+                                    if first_token_at is None:
+                                        first_token_at = datetime.utcnow()
                                     _token_buf.setdefault(msg_id, []).append(text)
                                 continue
 
@@ -848,6 +853,11 @@ class AgentStreamingService:
             # no SSE error event would ever reach the client.
             _assert_json_serializable(done_data, event_type="done")
             terminal_event_yielded = True
+            # Passive recording: a completed turn proves the agent's LLM works; clears a
+            # recorded failure (no write in the healthy case).
+            from services.service_health_service import ServiceHealthService
+
+            ServiceHealthService.record_agent_success(ctx.fresh_agent if ctx is not None else None)
             yield AgentStreamEvent(
                 "done",
                 done_data,
@@ -908,6 +918,16 @@ class AgentStreamingService:
                 "error",
                 {"message": exc.message, "code": "service_retired"},
                 extra={"error_code": "SERVICE_RETIRED", "error_kind": "service_retired", "detail": exc.message},
+            )
+        except ServiceCallFailedError as exc:
+            # Structural provider failure (dead key, exhausted credits, inconsistent index):
+            # the typed payload carries the repair target so the UI can render the red,
+            # role-gated error. Already logged once where it was raised.
+            metrics_status, metrics_error_code, metrics_error_message = "ERROR", exc.error_code, exc.message
+            terminal_event_yielded = True
+            yield AgentStreamEvent(
+                "error", exc.to_dict(),
+                extra={"error_code": exc.error_code, "error_kind": "service_failure", "detail": exc.message},
             )
         except _AgentStreamSerializationError as exc:
             if turn_config is not None:
@@ -997,6 +1017,23 @@ class AgentStreamingService:
                 logger, "Error in streaming agent chat", exc, chat_turn=turn_config is not None,
                 agent_id=agent_id, conversation_id=ctx.effective_conv_id if ctx is not None else conversation_id,
             )
+            # Passive recording: structural provider failures land on the agent's service
+            # and surface as the typed red error; everything else passes through.
+            from services.service_health_service import ServiceHealthService
+
+            try:
+                ServiceHealthService.record_or_raise_agent_failure(
+                    ctx.fresh_agent if ctx is not None else None, exc,
+                    ai_service=turn_config.ai_service if turn_config is not None else None,
+                )
+            except ServiceCallFailedError as typed:
+                metrics_status, metrics_error_code, metrics_error_message = "ERROR", typed.error_code, typed.message
+                terminal_event_yielded = True
+                yield AgentStreamEvent(
+                    "error", typed.to_dict(),
+                    extra={"error_code": typed.error_code, "error_kind": "service_failure", "detail": typed.message},
+                )
+                return
             metrics_status, metrics_error_code = "ERROR", type(exc).__name__
             metrics_error_message = chat_failure_summary(exc) if turn_config is not None else str(exc)[:2000]
             terminal_event_yielded = True

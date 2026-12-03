@@ -1,4 +1,7 @@
 import React from 'react';
+import { AlertTriangle } from 'lucide-react';
+import type { ServiceOptionLike } from '../../utils/serviceLifecycle';
+import { selectedFailure, ServiceFailureNote } from './ServiceFailureNote';
 import { useTranslation } from 'react-i18next';
 
 interface FormFieldProps {
@@ -346,6 +349,11 @@ interface FormSelectProps {
   disabled?: boolean;
   required?: boolean;
   error?: string;
+  /** The selected option's service is failing: red border plus a warning icon at the right edge (text as tooltip). */
+  warning?: string;
+  /** Service list behind the options: when the selected one has a recorded failure, the select is flagged
+   *  (outline, icon) and a "better not use it" line explains why. Pass the same list the options come from. */
+  serviceOptions?: readonly ServiceOptionLike[] | null;
   helpText?: React.ReactNode;
   title?: string;
   ariaDescribedBy?: string;
@@ -366,6 +374,8 @@ export function FormSelect({
   disabled = false,
   required = false,
   error,
+  warning: warningProp,
+  serviceOptions,
   helpText,
   title,
   ariaDescribedBy,
@@ -373,6 +383,9 @@ export function FormSelect({
   selectClassName = '',
   labelClassName = 'block text-sm font-medium text-fg dark:text-fg-dark mb-1'
 }: Readonly<FormSelectProps>) {
+  const failure = selectedFailure(serviceOptions, value);
+  const warning = warningProp ?? failure ?? undefined;
+  const invalid = !!error || !!warning;
   const helpTextId = helpText && !error ? `${id}-help` : undefined;
   const errorId = error ? `${id}-error` : undefined;
   const describedBy = [ariaDescribedBy, errorId, helpTextId].filter(Boolean).join(' ') || undefined;
@@ -387,6 +400,7 @@ export function FormSelect({
         {required && <span className="text-error dark:text-error-dark ml-1">*</span>}
       </label>
 
+      <div className="relative">
       <select
         id={id}
         name={id}
@@ -395,10 +409,10 @@ export function FormSelect({
         disabled={disabled}
         title={title}
         required={required}
-        aria-invalid={!!error}
+        aria-invalid={invalid}
         aria-describedby={describedBy}
         className={`w-full px-3 py-2 marketplace-filter-select border rounded-lg text-sm bg-surface text-fg dark:bg-surface-dark dark:text-fg-dark focus:outline-none ${
-          error
+          invalid
             ? 'border-error focus:border-error dark:border-error-dark dark:focus:border-error-dark'
             : 'border-line-strong focus:border-accent dark:border-line-strong-dark dark:focus:border-accent'
         } ${
@@ -411,6 +425,15 @@ export function FormSelect({
           </option>
         ))}
       </select>
+      {warning && (
+        <span title={warning} className="absolute inset-y-0 right-8 flex items-center text-error dark:text-error-dark">
+          <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+          <span className="sr-only">{warning}</span>
+        </span>
+      )}
+      </div>
+
+      {!warningProp && <ServiceFailureNote message={failure} />}
 
       {helpText && !error && (
         <p id={helpTextId} className="mt-1 text-xs text-fg-tertiary dark:text-fg-tertiary-dark">{helpText}</p>

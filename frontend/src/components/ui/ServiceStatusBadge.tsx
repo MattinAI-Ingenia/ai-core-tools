@@ -70,7 +70,7 @@ function ServiceStatusBadge({
         <p className="mt-1 text-xs text-error dark:text-error-dark whitespace-normal">
           {lastError}
           {lastErrorAt && (
-          <> {t('serviceStatusBadge.since')} <time dateTime={lastErrorAt}>{formattedLastErrorAt}</time>.</>
+          <span className="block whitespace-nowrap">{t('serviceStatusBadge.since')} <time dateTime={lastErrorAt}>{formattedLastErrorAt}</time>.</span>
           )}
         </p>
       </div>

@@ -764,6 +764,43 @@ class TestGetChatFilterFieldValues:
 class TestCreateOrUpdateAgent:
     """Test AgentService.create_or_update_agent()"""
 
+    def test_partial_patch_does_not_reset_router_or_query_mode(self, mocker):
+        """The public API PATCHes via model_dump(exclude_unset=True): a partial update
+        that never sends is_knowledge_router/lightrag_query_mode must leave them alone."""
+        db = MagicMock()
+        service = AgentService()
+        mocker.patch.object(service, '_validate_referenced_resource_ids', return_value=None)
+        mocker.patch('services.agent_service.AgentRepository')
+        agent = make_agent()
+        agent.is_knowledge_router = sentinel_obj = object()
+        agent.lightrag_query_mode = sentinel_mode = object()
+
+        service._update_normal_agent(db, agent, {'name': 'renamed only'})
+
+        assert agent.is_knowledge_router is sentinel_obj
+        assert agent.lightrag_query_mode is sentinel_mode
+
+    def test_partial_patch_still_sets_router_fields_when_present(self, mocker):
+        db = MagicMock()
+        service = AgentService()
+        mocker.patch.object(service, '_validate_referenced_resource_ids', return_value=None)
+        mocker.patch('services.agent_service.AgentRepository')
+        agent = make_agent()
+        service._update_normal_agent(db, agent, {
+            'name': 'renamed', 'is_knowledge_router': True, 'lightrag_query_mode': 'hybrid',
+        })
+        assert agent.is_knowledge_router is True
+        assert agent.lightrag_query_mode == 'hybrid'
+
+    def test_lightrag_query_mode_rejects_unknown_values(self, mocker):
+        db = MagicMock()
+        service = AgentService()
+        mocker.patch.object(service, '_validate_referenced_resource_ids', return_value=None)
+        mocker.patch('services.agent_service.AgentRepository')
+        agent = make_agent()
+        with pytest.raises(ValueError, match="lightrag_query_mode must be one of"):
+            service._update_normal_agent(db, agent, {'name': 'x', 'lightrag_query_mode': 'warp'})
+
     def test_creates_new_agent_when_id_is_zero(self, mocker):
         """Creating with agent_id=0 creates a new agent."""
         db = MagicMock()
@@ -1473,3 +1510,99 @@ class TestPromptTemplateDefault:
 
         assert AgentService().update_agent_prompt(MagicMock(), 5, 'template', '') is True
         assert agent.prompt_template == '{question}'
+
+
+class TestGetAgentsListServiceHealth:
+    """Agent responses expose the health of the agent's own AI service."""
+
+    def _agents_with_service(self, mocker, ai_services_dict):
+        db = MagicMock()
+        service = AgentService()
+        agent = make_agent(service_id=1)
+        mocker.patch('services.agent_service.AgentRepository.get_by_app_id', return_value=[agent])
+        mocker.patch(
+            'services.agent_service.AgentRepository.get_ai_services_dict_by_app_id',
+            return_value=ai_services_dict,
+        )
+        return service.get_agents_list(db, app_id=1)
+
+    def test_warning_when_the_service_has_a_recorded_error(self, mocker):
+        result = self._agents_with_service(mocker, {1: {
+            "name": "glm", "model_name": "glm-5-3-flash", "provider": "OpenAI",
+            "last_error": "out of credits", "last_error_at": datetime(2026, 11, 30, 10, 0),
+        }})
+        assert result[0].service_health.model_dump() == {
+            "status": "warning", "source": "ai_service",
+            "message": "out of credits", "since": datetime(2026, 11, 30, 10, 0),
+        }
+
+    def test_ok_when_the_service_is_healthy(self, mocker):
+        result = self._agents_with_service(mocker, {1: {
+            "name": "glm", "model_name": "glm-5-3-flash", "provider": "OpenAI",
+            "last_error": None, "last_error_at": None,
+        }})
+        assert result[0].service_health.model_dump() == {"status": "ok", "source": None, "message": None, "since": None}
+
+    def test_ok_when_the_agent_has_no_service(self, mocker):
+        db = MagicMock()
+        service = AgentService()
+        agent = make_agent(service_id=None)
+        mocker.patch('services.agent_service.AgentRepository.get_by_app_id', return_value=[agent])
+        mocker.patch('services.agent_service.AgentRepository.get_ai_services_dict_by_app_id', return_value={})
+        result = service.get_agents_list(db, app_id=1)
+        assert result[0].service_health.model_dump() == {"status": "ok", "source": None, "message": None, "since": None}
+
+
+class TestAgentsListSiloHealth:
+    """The agent list carries its linked silo's health (service-failure warnings)."""
+
+    def _run(self, agents, silos):
+        db = MagicMock()
+        db.query.return_value.options.return_value.filter.return_value.all.return_value = silos
+        with patch('services.agent_service.AgentRepository.get_by_app_id', return_value=agents), \
+                patch('services.agent_service.AgentRepository.get_ai_services_dict_by_app_id', return_value={}), \
+                patch('services.agent_service.ServiceLifecycleService') as lifecycle:
+            lifecycle.build_context.return_value = MagicMock()
+            lifecycle.warnings_for_agent.return_value = []
+            result = AgentService().get_agents_list(db, app_id=1)
+        return result, db.query
+
+    def test_broken_silo_surfaces_on_the_agent(self, mocker):
+        agent = make_agent(agent_id=1, silo_id=37)
+        broken = MagicMock()
+        broken.silo_id = 37
+        broken.last_error = "LightRAG index inconsistent: ..."
+        broken.last_error_at = datetime(2026, 12, 2, 10, 0)
+        result, _ = self._run([agent], [broken])
+        assert result[0].silo_health.status == "warning"
+        assert result[0].silo_health.source == "silo"
+
+    def test_failing_embedding_service_of_the_silo_surfaces_on_the_agent(self, mocker):
+        agent = make_agent(agent_id=1, silo_id=37)
+        silo = MagicMock()
+        silo.silo_id = 37
+        silo.last_error = None
+        silo.embedding_service.last_error = "key revoked"
+        silo.embedding_service.last_error_at = datetime(2026, 12, 2, 10, 0)
+        result, _ = self._run([agent], [silo])
+        assert result[0].silo_health.status == "warning"
+        assert result[0].silo_health.source == "embedding_service"
+
+    def test_no_silo_no_health_entry(self, mocker):
+        agent = make_agent(agent_id=1, silo_id=None)
+        result, _ = self._run([agent], [])
+        assert result[0].silo_health.status == "ok"
+
+    def test_healthy_silo_is_ok(self, mocker):
+        agent = make_agent(agent_id=1, silo_id=37)
+        healthy = MagicMock()
+        healthy.silo_id = 37
+        healthy.last_error = None
+        healthy.last_error_at = None
+        result, _ = self._run([agent], [healthy])
+        assert result[0].silo_health.status == "ok"
+
+    def test_one_batched_query_regardless_of_agent_count(self, mocker):
+        agents = [make_agent(agent_id=i, silo_id=i) for i in range(1, 6)]
+        result, silo_query = self._run(agents, [])
+        assert silo_query.call_count == 1

@@ -237,7 +237,7 @@ if (loading) {
 
         {/* Embedding Service Selection */}
         <div>
-          <FormSelect
+          <FormSelect serviceOptions={embeddingServices}
             label={t('domainFormPage.fields.embeddingService')}
             id="embedding-service"
             value={formData.embedding_service_id || ''}

@@ -432,7 +432,9 @@ class ChatOptionsRepository:
         """
         stmt = (
             select(Silo)
-            .options(joinedload(Silo.embedding_service))
+            # The extract / keywords services ride in the same query: silo health names a failing one.
+            .options(joinedload(Silo.embedding_service), joinedload(Silo.extract_service),
+                     joinedload(Silo.keywords_service))
             .where(
                 Silo.app_id == app_id,
                 Silo.is_frozen.is_(False),

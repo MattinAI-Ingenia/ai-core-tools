@@ -66,6 +66,16 @@ When a user sends a message to an agent with a linked Silo:
 
 The agent can tell the user which document a piece of information came from if the system prompt instructs it to do so.
 
+## Service failure warnings
+
+Services can fail (an expired API key, an unreachable model server...). The platform remembers the last failure of each service and of each LightRAG silo's index, so you can see it at a glance:
+
+- **Silos and Repositories pages**: a silo whose services (embedding, entity extraction, keywords) failed recently — or whose LightRAG index is inconsistent — shows an amber **"Service failure"** badge. The tooltip shows the failure message. Repositories show the badge of their silo.
+- **Agents page**: an agent whose AI service failed recently gets a red dot next to its name (tooltip = failure message) and a red accent on the row.
+- **Chat**: if an agent can't answer because one of its services failed, the error message explains what failed and links to the page where it can be fixed (administrators only).
+
+Services are considered healthy until they fail. A LightRAG silo index is the opposite: it stays marked as broken until it is rebuilt or a query succeeds. Administrators can rebuild a broken LightRAG index from the silo page (**Regenerate vectors**), which re-embeds everything from the silo's knowledge graph — the panel shows an estimated time and cost before starting.
+
 ## Tips
 
 - **Keep documents clean**: Remove headers/footers, page numbers, and boilerplate before uploading for better retrieval quality.

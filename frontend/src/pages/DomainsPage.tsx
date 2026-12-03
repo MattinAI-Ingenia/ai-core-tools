@@ -16,6 +16,8 @@ import { Title } from '../components/ui/Title';
 import BackgroundImage from '../components/ui/BackgroundImage';
 import { ButtonApp } from '../components/ui/ButtonApp';
 import { LoadingState } from '../components/ui/LoadingState';
+import ServiceHealthBadge from '../components/services/ServiceHealthBadge';
+import type { ServiceHealth } from '../types/services';
 import { formatDate as formatYmd } from '../utils/dateFormat';
 
 interface Domain {
@@ -26,6 +28,7 @@ interface Domain {
   created_at: string;
   url_count: number;
   silo_id?: number;
+  silo_health?: ServiceHealth;
 }
 
 function DomainsPage() {
@@ -163,6 +166,7 @@ function DomainsPage() {
                     )}
                   </div>
                   <div className="text-xs text-fg-secondary dark:text-fg-secondary-dark">{domain.description}</div>
+                  <ServiceHealthBadge health={domain.silo_health} className="mt-0.5" />
                 </div>
               </div>
             )

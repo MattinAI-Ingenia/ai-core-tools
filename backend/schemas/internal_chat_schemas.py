@@ -69,6 +69,7 @@ class ChatAIServiceOption(BaseModel):
     lifecycle_status: str
     end_of_service_at: Optional[datetime] = None
     deprecation_notice: Optional[str] = None
+    last_error: Optional[str] = None
 
 
 class ChatSiloOption(BaseModel):
@@ -77,6 +78,9 @@ class ChatSiloOption(BaseModel):
     source_type: SiloSourceType
     source_name: Optional[str] = None
     disabled_reason: Optional[Literal["embedding_service_retired"]] = None
+    # {status, source, message, since} of ServiceHealthService.build_silo_health (a plain dict: this module must
+    # stay free of SQLAlchemy imports, see test_resolved_config_import_is_light).
+    health: dict[str, Any] = Field(default_factory=lambda: {"status": "ok"})
 
 
 class ChatSkillOption(BaseModel):

@@ -133,11 +133,13 @@ async def test_ai_service_connection_with_config(
     from utils.secret_utils import is_masked_key
     from core.export_constants import PLACEHOLDER_API_KEY
     from repositories.ai_service_repository import AIServiceRepository
+    from services.service_health_service import ServiceHealthService
     from tools.aws_bedrock_utils import build_extra_config
 
     try:
         # If user sent a masked placeholder, fall back to the stored key.
         api_key = config.api_key or ""
+        tested_id = None  # the saved service this test speaks for (ran with its stored key, unedited)
         if service_id is not None and (
             not api_key
             or api_key == PLACEHOLDER_API_KEY
@@ -146,6 +148,8 @@ async def test_ai_service_connection_with_config(
             stored = AIServiceRepository.get_by_id_and_app_id(db, service_id, app_id)
             if stored and stored.api_key:
                 api_key = stored.api_key
+                tested_id = ServiceHealthService.tested_service_id(
+                    stored, service_id, config.provider, config.model_name, config.base_url)
 
         # Map schema fields to service fields
         # Note: Do not log or expose api_key in any error messages
@@ -160,7 +164,7 @@ async def test_ai_service_connection_with_config(
                 getattr(config, 'aws_region', None),
             ),
         }
-        result = AIServiceService.test_connection_with_config(service_config)
+        result = AIServiceService.test_connection_with_config(service_config, tested_id)
         
         # Ensure we don't leak sensitive information in successful responses
         if isinstance(result, dict) and 'response' in result:

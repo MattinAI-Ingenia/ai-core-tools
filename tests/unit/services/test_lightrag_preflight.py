@@ -22,13 +22,13 @@ def _silo(extract="llm", embedding="emb", db_type="LIGHTRAG"):
                            indexing_service=None, embedding_service=svc(embedding))
 
 
-def _check(silo, llm=None, embed=None):
+def _check(silo, llm=None, embed=None, embedding_only=False):
     """Run the check with the LLM/embedding calls mocked; ``llm``/``embed`` are side effects."""
     with patch("tools.aiServiceTools.create_llm_from_service") as build, \
             patch("tools.aiServiceTools.get_embedding", side_effect=embed) as embedding, \
             patch("services.silo_service.ServiceHealthService") as health:
         build.return_value.invoke.side_effect = llm
-        ensure_lightrag_services_reachable(silo)
+        ensure_lightrag_services_reachable(silo, embedding_only=embedding_only)
         return build, embedding, health
 
 
@@ -101,3 +101,21 @@ def test_retired_service_propagates_for_the_409_handler():
     with pytest.raises(ServiceRetiredError):
         _check(_silo(), llm=ServiceRetiredError(
             SimpleNamespace(name="llm", end_of_service_at=datetime(2020, 1, 1, tzinfo=timezone.utc)), "ai"))
+
+
+# ---------------------------------------------------------------------------
+# Rebuild preflight: the vector rebuild never calls the extract LLM, so its
+# preflight must probe the embedding service only.
+# ---------------------------------------------------------------------------
+
+def test_embedding_only_skips_the_extract_llm_even_when_it_is_dead():
+    build, embedding, health = _check(_silo(), llm=_AuthError(), embedding_only=True)
+    build.return_value.invoke.assert_not_called()
+    embedding.assert_called_once()
+    assert build.return_value.invoke.call_count == 0
+
+
+def test_embedding_only_still_refuses_a_dead_embedding():
+    with pytest.raises(HTTPException) as exc:
+        _check(_silo(), embed=_AuthError(), embedding_only=True)
+    assert exc.value.status_code == 503

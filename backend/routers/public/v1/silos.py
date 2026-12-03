@@ -5,7 +5,7 @@ import asyncio
 import json
 import os
 
-from services.silo_service import SiloService, LIGHTRAG_UNSUPPORTED_DELETE_DETAIL, DEFAULT_METADATA_VALUES_LIMIT
+from services.silo_service import SiloService, LIGHTRAG_UNSUPPORTED_DELETE_DETAIL, DEFAULT_METADATA_VALUES_LIMIT, silo_allows_embedding_swap
 from services.media_service import MediaService
 from models.media import Media
 
@@ -184,7 +184,8 @@ async def update_silo(
         existing_silo = SiloService.get_silo(silo_id, db)
         if existing_silo:
             assert_vector_db_type_immutable(existing_silo.vector_db_type, raw_body.get('vector_db_type'), "silo")
-            assert_embedding_service_immutable(existing_silo.embedding_service_id, raw_body.get('embedding_service_id'), "silo")
+            if not silo_allows_embedding_swap(existing_silo):
+                assert_embedding_service_immutable(existing_silo.embedding_service_id, raw_body.get('embedding_service_id'), "silo")
 
         silo = SiloService.create_or_update_silo_router(
             app_id=app_id,

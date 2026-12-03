@@ -67,3 +67,66 @@ async def test_retired_mid_stream_after_a_token_yields_one_error_no_done():
     assert not [e for e in events if e.type == "done"]
     assert harness.recorded_kwargs["error_code"] == "SERVICE_RETIRED"
     assert ctx_after["channel"] == "playground" and ctx_after["resource_type"] == "agent"
+
+
+@pytest.mark.asyncio
+async def test_service_call_failed_yields_typed_error_event(monkeypatch):
+    """A typed service failure reaches the client as one error event with the typed payload."""
+    from services.service_health_service import ServiceHealthService
+    from utils.provider_errors import ProviderError, ProviderErrorKind
+    from utils.service_failure_errors import agent_service_failure
+
+    monkeypatch.setattr(
+        ServiceHealthService, "record_failure",
+        staticmethod(lambda model, service, error: None),
+    )
+    agent = SimpleNamespace(
+        agent_id=41, app_id=3, name="experto-fr",
+        ai_service=SimpleNamespace(service_id=24, name="glm", description="glm-5-3-flash"),
+    )
+    err = agent_service_failure(agent, ProviderError(
+        kind=ProviderErrorKind.RATE_LIMIT, message="out of credits", transient=False))
+    create_agent = AsyncMock(side_effect=err)
+
+    events, harness = await _run_events(ctx=_make_ctx(), create_agent_mock=create_agent)
+
+    errors = [e for e in events if e.type == "error"]
+    assert len(errors) == 1 and events[-1] is errors[0]
+    assert errors[0].data == err.to_dict()
+    assert errors[0].extra["error_kind"] == "service_failure"
+    assert harness.recorded_kwargs["error_code"] == "AGENT_SERVICE_FAILED"
+
+
+@pytest.mark.asyncio
+async def test_generic_failure_converted_to_typed_reaches_the_client(monkeypatch):
+    """A generic (non-typed) failure converted by the health recorder inside the broad
+    ``except Exception`` still reaches the client as one typed error event."""
+    from services.service_health_service import ServiceHealthService
+    from utils.provider_errors import ProviderError, ProviderErrorKind
+    from utils.service_failure_errors import agent_service_failure
+
+    monkeypatch.setattr(
+        ServiceHealthService, "record_failure",
+        staticmethod(lambda model, service, error: None),
+    )
+    agent = SimpleNamespace(
+        agent_id=41, app_id=3, name="experto-fr",
+        ai_service=SimpleNamespace(service_id=24, name="glm", description="glm-5-3-flash"),
+    )
+    typed = agent_service_failure(agent, ProviderError(
+        kind=ProviderErrorKind.RATE_LIMIT, message="out of credits", transient=False))
+    # create_agent raises a plain provider error; the recorder converts it to the typed one.
+    create_agent = AsyncMock(side_effect=ProviderError(
+        kind=ProviderErrorKind.RATE_LIMIT, message="out of credits", transient=False))
+    monkeypatch.setattr(
+        ServiceHealthService, "record_or_raise_agent_failure",
+        staticmethod(lambda agent, exc, ai_service=None: (_ for _ in ()).throw(typed)),
+    )
+
+    events, harness = await _run_events(ctx=_make_ctx(), create_agent_mock=create_agent)
+
+    errors = [e for e in events if e.type == "error"]
+    assert len(errors) == 1 and events[-1] is errors[0]
+    assert errors[0].data == typed.to_dict()
+    assert errors[0].extra["error_kind"] == "service_failure"
+    assert harness.recorded_kwargs["error_code"] == "AGENT_SERVICE_FAILED"

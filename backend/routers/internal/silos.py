@@ -13,7 +13,7 @@ import asyncio
 
 from services.silo_service import (
     SiloService, ResourceIndexingError, ensure_not_lightrag, LIGHTRAG_UNSUPPORTED_REINDEX_DETAIL,
-    _end_read_transaction_before_lightrag,
+    _end_read_transaction_before_lightrag, silo_allows_embedding_swap,
 )
 from services.silo_export_service import SiloExportService
 from services.silo_import_service import SiloImportService
@@ -29,7 +29,7 @@ from schemas.import_schemas import ConflictMode, ImportResponseSchema
 from schemas.export_schemas import SiloExportFileSchema
 from .auth_utils import get_current_user_oauth
 from routers.controls.role_authorization import require_min_role, AppRole
-from utils.error_handlers import ValidationError
+from utils.error_handlers import ValidationError, ConflictError, NotFoundError
 from utils.vector_db_immutability import assert_vector_db_type_immutable, assert_embedding_service_immutable
 
 from db.database import get_db
@@ -259,7 +259,8 @@ async def update_silo(
         existing_silo = SiloService.get_silo(silo_id, db)
         if existing_silo:
             assert_vector_db_type_immutable(existing_silo.vector_db_type, raw_body.get('vector_db_type'), "silo")
-            assert_embedding_service_immutable(existing_silo.embedding_service_id, raw_body.get('embedding_service_id'), "silo")
+            if not silo_allows_embedding_swap(existing_silo):
+                assert_embedding_service_immutable(existing_silo.embedding_service_id, raw_body.get('embedding_service_id'), "silo")
 
         silo = SiloService.create_or_update_silo_router(app_id, silo_id, silo_data, db)
         logger.info(f"Silo updated successfully: {silo.silo_id}")
@@ -957,7 +958,8 @@ def download_silo_resource(
         user_id=auth_context.identity.id,
         db=db,
     )
-    return FileResponse(path=file_path, filename=resource.uri, media_type="application/pdf")
+    import mimetypes
+    return FileResponse(path=file_path, filename=resource.uri, media_type=mimetypes.guess_type(resource.uri)[0] or "application/pdf")
 
 
 # ---------------------------------------------------------------------------
@@ -1078,3 +1080,92 @@ async def infer_entity_types_status(
     if not job or job.get("silo_id") != silo_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
     return job
+
+
+# ---------------------------------------------------------------------------
+# LightRAG vector rebuild (service-failure warnings repair path)
+# ---------------------------------------------------------------------------
+
+def _rebuild_app_error(exc) -> HTTPException:
+    """Render a typed AppError with its error_code (the frontend repair flow keys on it)."""
+    return HTTPException(
+        status_code=exc.status_code,
+        detail={"message": exc.message, "error_code": exc.error_code},
+    )
+
+
+@silos_router.get("/{silo_id}/lightrag/rebuild-estimate",
+                  summary="Estimate a LightRAG vector rebuild",
+                  tags=["Silos"])
+async def rebuild_estimate(
+    app_id: int,
+    silo_id: int,
+    auth_context: Annotated[AuthContext, Depends(get_current_user_oauth)],
+    db: Annotated[Session, Depends(get_db)],
+    role: Annotated[AppRole, Depends(require_min_role("administrator"))],
+):
+    """Counts, tokens, seconds and cost of re-embedding the silo's graph and chunks."""
+    from services.lightrag_rebuild_service import LightRagRebuildService
+
+    silo = _validate_silo_app_ownership(silo_id, app_id, db)
+    try:
+        return await asyncio.to_thread(LightRagRebuildService.estimate_rebuild, db, silo)
+    except ServiceRetiredError:
+        raise  # global handler → 409 SERVICE_RETIRED
+    except (ConflictError, NotFoundError) as exc:
+        raise _rebuild_app_error(exc)
+    except HTTPException:
+        raise  # preflight 503/509 with its detail
+    except Exception as exc:
+        logger.exception("Rebuild estimate failed for silo %s: %s", silo_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not estimate the vector rebuild",
+        )
+
+
+@silos_router.post("/{silo_id}/lightrag/rebuild-vectors",
+                   summary="Start a LightRAG vector rebuild",
+                   tags=["Silos"])
+async def rebuild_vectors(
+    app_id: int,
+    silo_id: int,
+    auth_context: Annotated[AuthContext, Depends(get_current_user_oauth)],
+    db: Annotated[Session, Depends(get_db)],
+    role: Annotated[AppRole, Depends(require_min_role("administrator"))],
+):
+    """Start the rebuild in the background (202). Runs once per silo at a time."""
+    from services.lightrag_rebuild_service import LightRagRebuildService
+
+    _validate_silo_app_ownership(silo_id, app_id, db)
+    try:
+        result = await asyncio.to_thread(LightRagRebuildService.start_rebuild, db, silo_id)
+    except ServiceRetiredError:
+        raise
+    except (ConflictError, NotFoundError) as exc:
+        raise _rebuild_app_error(exc)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Starting the rebuild failed for silo %s: %s", silo_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not start the vector rebuild",
+        )
+    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=result)
+
+
+@silos_router.get("/{silo_id}/lightrag/rebuild-status",
+                  summary="LightRAG rebuild progress",
+                  tags=["Silos"])
+async def rebuild_status(
+    app_id: int,
+    silo_id: int,
+    auth_context: Annotated[AuthContext, Depends(get_current_user_oauth)],
+    db: Annotated[Session, Depends(get_db)],
+    role: Annotated[AppRole, Depends(require_min_role("administrator"))],
+):
+    from services.lightrag_rebuild_service import LightRagRebuildService
+
+    silo = _validate_silo_app_ownership(silo_id, app_id, db)
+    return LightRagRebuildService.rebuild_status(db, silo)

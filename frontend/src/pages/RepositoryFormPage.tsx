@@ -399,7 +399,7 @@ const RepositoryFormPage: React.FC = () => {
           {/* Embedding Service (common — used by the auto-created silo, only for new repositories) */}
           {isNewRepository && (
             <div>
-              <FormSelect
+              <FormSelect serviceOptions={embeddingServices}
                 label={t('repositoryFormPage.fields.embeddingService')}
                 id="embedding_service_id"
                 value={formData.embedding_service_id || ''}

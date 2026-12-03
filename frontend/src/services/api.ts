@@ -31,6 +31,7 @@ import type {
   MoveSandboxServiceUsageResult,
   ServiceLifecycleFields,
   ServiceLifecycleWarning,
+  ServiceHealth,
   ServiceUsage,
 } from '../types/services';
 
@@ -163,6 +164,8 @@ export interface AgentRagFixedFilter {
 
 export interface Agent {
   lifecycle_warnings?: ServiceLifecycleWarning[];
+  service_health?: ServiceHealth;
+  silo_health?: ServiceHealth;
   agent_id: number;
   name: string;
   description?: string;
@@ -428,6 +431,7 @@ export interface Silo extends IndexingDetailFields {
   type?: string;
   created_at?: string;
   lifecycle_warnings?: ServiceLifecycleWarning[];
+  health?: ServiceHealth;
   docs_count: number;
   vector_db_type?: string;
   metadata_definition_id?: number;
@@ -439,6 +443,25 @@ export interface Silo extends IndexingDetailFields {
   output_parsers?: Array<{ parser_id: number; name: string }>;
   embedding_services?: Array<{ service_id: number; name: string; provider?: string; is_system?: boolean }>;
   vector_db_options?: VectorDbOption[];
+}
+
+/** LightRAG vector rebuild estimate (backend/services/lightrag_rebuild_service.py). */
+export interface LightragRebuildEstimate {
+  entities: number;
+  relationships: number;
+  chunks: number;
+  estimated_tokens: number;
+  estimated_seconds: number;
+  /** Null when the model has no pricing entry: the UI shows a "unknown cost" note instead. */
+  estimated_cost_usd: number | null;
+}
+
+/** LightRAG vector rebuild progress (backend/services/lightrag_rebuild_service.py). */
+export interface LightragRebuildStatus {
+  running: boolean;
+  progress: { stage: string; done: number; total: number } | null;
+  /** Present when the rebuild ended with a failure; the index may still be broken. */
+  error?: string | null;
 }
 
 /** A single vector-search hit. Mirrors ResultCard's SearchResult shape. */
@@ -467,6 +490,7 @@ export interface RepositoryListItem {
   created_at: string;
   resource_count: number;
   lifecycle_warnings?: ServiceLifecycleWarning[];
+  silo_health?: ServiceHealth;
 }
 
 export interface Media {
@@ -2382,6 +2406,21 @@ class ApiService {
 
   async getSilo(appId: number, siloId: number): Promise<Silo> {
     return this.request(`/internal/apps/${appId}/silos/${siloId}`);
+  }
+
+  /** LightRAG vector rebuild (service-failure warnings repair path; ADMINISTRATOR+). */
+  async getLightragRebuildEstimate(appId: number, siloId: number): Promise<LightragRebuildEstimate> {
+    return this.request(`/internal/apps/${appId}/silos/${siloId}/lightrag/rebuild-estimate`);
+  }
+
+  async startLightragRebuild(appId: number, siloId: number): Promise<{ already_running: boolean }> {
+    return this.request(`/internal/apps/${appId}/silos/${siloId}/lightrag/rebuild-vectors`, {
+      method: 'POST',
+    });
+  }
+
+  async getLightragRebuildStatus(appId: number, siloId: number): Promise<LightragRebuildStatus> {
+    return this.request(`/internal/apps/${appId}/silos/${siloId}/lightrag/rebuild-status`);
   }
 
   async getSiloOptions(appId: number): Promise<Pick<Silo, 'vector_db_options' | 'embedding_services' | 'output_parsers'>> {

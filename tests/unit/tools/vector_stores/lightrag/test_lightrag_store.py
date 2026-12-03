@@ -1006,3 +1006,149 @@ def test_has_legacy_documents_false_when_no_row(store):
     conn.execute.return_value.first.return_value = None
 
     assert store.has_legacy_documents("silo_1", 7, "a.pdf") is False
+
+
+# ---------------------------------------------------------------------------
+# Service-health recording on retrieval (spec: passive detection)
+# ---------------------------------------------------------------------------
+
+
+def _quota_429(message="429 - {'error': {'code': 'credit_balance_exhausted'}}"):
+    exc = Exception(message)
+    exc.status_code = 429
+    return exc
+
+
+def _record_failure_patch(monkeypatch):
+    from services.service_health_service import ServiceHealthService
+
+    calls = []
+    monkeypatch.setattr(
+        ServiceHealthService, "record_failure",
+        staticmethod(lambda model, service, error: calls.append((model, service, error))),
+    )
+    return calls
+
+
+def test_query_failure_records_service_failure(store, monkeypatch):
+    """A structural retrieval failure records the failure on the silo's query-time services."""
+    import pytest as _pytest
+
+    from utils.service_failure_errors import ServiceCallFailedError
+
+    calls = _record_failure_patch(monkeypatch)
+    with _pytest.raises(ServiceCallFailedError):
+        store._record_retrieval_failure("silo_66", _quota_429())
+    models = sorted({model.__name__ for model, _, _ in calls})
+    assert models == ["AIService", "EmbeddingService"]
+
+
+def test_query_failure_skips_non_provider_errors(store, monkeypatch):
+    """Our own bugs (no provider status) are not blamed on the service."""
+    calls = _record_failure_patch(monkeypatch)
+    store._record_retrieval_failure("silo_66", ValueError("bad input"))
+    assert calls == []
+
+
+def test_query_success_clears_service_failure(store, monkeypatch):
+    """A successful retrieval clears a previously recorded failure."""
+    from services.service_health_service import ServiceHealthService
+
+    clears = []
+    monkeypatch.setattr(
+        ServiceHealthService, "record_success",
+        staticmethod(lambda model, service: clears.append((model, service))),
+    )
+    store._record_retrieval_success("silo_66")
+    models = sorted({model.__name__ for model, _ in clears})
+    assert models == ["AIService", "EmbeddingService"]
+
+
+def test_vector_storage_empty_sets_silo_error(store, monkeypatch):
+    """A LightRAG VectorStorageEmptyError marks the silo itself and raises the typed error."""
+    import pytest as _pytest
+
+    from db.database import SessionLocal
+    from lightrag.exceptions import VectorStorageEmptyError
+    from utils.service_failure_errors import ServiceCallFailedError
+
+    session = MagicMock()
+    monkeypatch.setattr("db.database.SessionLocal", MagicMock(return_value=session))
+    with _pytest.raises(ServiceCallFailedError) as exc_info:
+        store._record_retrieval_failure("silo_66", VectorStorageEmptyError(vdb_name="entities"))
+    assert exc_info.value.error_code == "SILO_INDEX_INCONSISTENT"
+    update_kwargs = session.query.return_value.filter.return_value.update.call_args.args[0]
+    assert update_kwargs["last_error"]  # carries the inconsistency summary
+    assert "last_error_at" in update_kwargs
+
+
+def test_query_failure_transient_does_not_raise_typed(store, monkeypatch):
+    """A transient rate-limit records nothing and raises nothing: graceful path keeps it."""
+    calls = _record_failure_patch(monkeypatch)
+    exc = Exception("429 - rate limit reached, try again later")
+    exc.status_code = 429
+    assert store._record_retrieval_failure("silo_66", exc) is None
+
+
+def test_typed_silo_failures_carry_the_app_id_for_the_repair_link(store, monkeypatch):
+    """Both silo typed errors resolve the silo's app_id so the chat can render the repair link."""
+    import pytest as _pytest
+
+    from db.database import SessionLocal
+    from lightrag.exceptions import VectorStorageEmptyError
+    from utils.service_failure_errors import ServiceCallFailedError
+
+    session = MagicMock()
+    session.query.return_value.filter.return_value.first.return_value = (7,)
+    monkeypatch.setattr("db.database.SessionLocal", MagicMock(return_value=session))
+
+    with _pytest.raises(ServiceCallFailedError) as exc_info:
+        store._record_retrieval_failure("silo_66", _quota_429())
+    assert exc_info.value.app_id == 7
+    assert exc_info.value.target_id == 66
+
+    with _pytest.raises(ServiceCallFailedError) as exc_info:
+        store._record_retrieval_failure("silo_66", VectorStorageEmptyError(vdb_name="entities"))
+    assert exc_info.value.app_id == 7
+
+
+# ---------------------------------------------------------------------------
+# aretrieve_graph_context records failures (playground search path)
+# ---------------------------------------------------------------------------
+
+
+async def test_graph_context_query_records_vector_storage_empty(store, monkeypatch):
+    """The playground graph search records VectorStorageEmptyError like the retriever does."""
+    from lightrag.exceptions import VectorStorageEmptyError
+    from utils.service_failure_errors import ServiceCallFailedError
+
+    store._aget_rag_instance = AsyncMock(side_effect=VectorStorageEmptyError(vdb_name="entities"))
+    monkeypatch.setattr("db.database.SessionLocal", MagicMock(return_value=MagicMock()))
+    with pytest.raises(ServiceCallFailedError) as exc_info:
+        await store.aretrieve_graph_context("silo_66", "query", "mix", 4)
+    assert exc_info.value.error_code == "SILO_INDEX_INCONSISTENT"
+
+
+async def test_graph_context_query_records_provider_failure(store):
+    """A provider failure inside the graph search is recorded, not swallowed."""
+    from utils.service_failure_errors import ServiceCallFailedError
+
+    exc = _quota_429()
+    store._aget_rag_instance = AsyncMock(return_value=MagicMock())
+    store._arun_on_collection_loop = AsyncMock(side_effect=exc)
+    with pytest.raises(ServiceCallFailedError):
+        await store.aretrieve_graph_context("silo_66", "query", "mix", 4)
+
+
+async def test_graph_context_query_success_records_success(store, monkeypatch):
+    """A successful graph search keeps the existing success recording (clears errors)."""
+    rag = MagicMock()
+    rag.aquery_llm = AsyncMock(return_value=SimpleNamespace(raw_data={}))
+    store._aget_rag_instance = AsyncMock(return_value=rag)
+    store._arun_on_collection_loop = AsyncMock(return_value=SimpleNamespace(raw_data={}))
+    clears = []
+    monkeypatch.setattr(
+        store, "_record_retrieval_success", lambda collection: clears.append(collection)
+    )
+    await store.aretrieve_graph_context("silo_66", "query", "mix", 4)
+    assert clears == ["silo_66"]

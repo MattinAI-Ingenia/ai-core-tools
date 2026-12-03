@@ -17,6 +17,7 @@ from tools.knowledge_router import (
 )
 from tools.aiServiceTools import get_llm, get_output_parser
 from utils.service_lifecycle import ServiceRetiredError
+from utils.service_failure_errors import ServiceCallFailedError
 from tools.ai.fileTools import fetch_file_in_base64
 from tools.ai.workspaceTools import create_download_url_tool
 from typing import Any, Optional, Dict, List, Sequence, Tuple, Type, Union
@@ -2212,13 +2213,25 @@ class IACTTool(BaseTool):
             formatted_prompt = self._format_tool_query(query)
             messages = [HumanMessage(content=formatted_prompt)]
             result = self.react_agent.invoke({"messages": messages})
+            from services.service_health_service import ServiceHealthService
+
+            ServiceHealthService.record_agent_success(self.agent)
             return self._extract_result(result)
         except ServiceRetiredError as e:
+            error = e
+            raise
+        except ServiceCallFailedError as e:
             error = e
             raise
         except Exception as e:
             error = e
             logger.error(f"Error executing agent tool {self.name}: {str(e)}")
+            from services.service_health_service import ServiceHealthService
+
+            try:
+                ServiceHealthService.record_or_raise_agent_failure(self.agent, e)
+            except ServiceCallFailedError:
+                raise
             return f"Error executing agent tool: {str(e)}"
         finally:
             self._record_metrics(query, started_at, result, error)
@@ -2498,13 +2511,24 @@ class IACTTool(BaseTool):
             # Only completed runs count as usage (#309): errors return below and
             # cancellations propagate before reaching this line.
             _schedule_tool_agent_usage(self.agent.agent_id)
+            from services.service_health_service import ServiceHealthService
+
+            ServiceHealthService.record_agent_success(self.agent)
             if self.citation_offset is None:
                 return text
             return text, graph_artifact(graph)
         except ServiceRetiredError:
             raise
+        except ServiceCallFailedError:
+            raise
         except Exception as e:
             logger.error(f"Error executing agent tool {self.name} (async): {str(e)}")
+            from services.service_health_service import ServiceHealthService
+
+            try:
+                ServiceHealthService.record_or_raise_agent_failure(self.agent, e)
+            except ServiceCallFailedError:
+                raise
             if self.citation_offset is None:
                 return f"Error executing agent tool: {str(e)}"
             # Router mode: this text is shown to the end user as the answer

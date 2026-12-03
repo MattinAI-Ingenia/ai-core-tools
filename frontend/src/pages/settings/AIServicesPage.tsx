@@ -79,7 +79,7 @@ function AIServicesPage() {
     forceReload,
   } = useServicesManager<AIService>(appId, api as any, cache as any, { entity: t('aiServicesPage.entity') });
 
-  const { testAction, modal: connectionTestModal } = useServiceConnectionTest('AI');
+  const { testAction, modal: connectionTestModal } = useServiceConnectionTest('AI', () => void forceReload());
   const [showImportModal, setShowImportModal] = useState(false);
   const [exportingServiceId, setExportingServiceId] = useState<number | null>(null);
   const [usageService, setUsageService] = useState<{

@@ -16,6 +16,9 @@ from repositories.repository_repository import RepositoryRepository
 from repositories.resource_repository import ResourceRepository
 from repositories.embedding_service_repository import EmbeddingServiceRepository
 from schemas.repository_schemas import RepositoryListItemSchema, RepositoryDetailSchema, CreateUpdateRepositorySchema, CreateRepositorySchema, UpdateRepositorySchema
+from schemas.service_lifecycle_schemas import ServiceHealthSchema
+from services.service_health_service import ServiceHealthService
+from models.ai_service import AIService
 from utils.vector_db_immutability import assert_vector_db_type_immutable, assert_embedding_service_immutable
 from datetime import datetime
 from utils.logger import get_logger
@@ -194,9 +197,13 @@ class RepositoryService:
             Updated Repository instance
         """
         if repository.silo and embedding_service_id:
-            assert_embedding_service_immutable(
-                repository.silo.embedding_service_id, embedding_service_id, "repository"
-            )
+            # A LightRAG silo may swap its embedding service (the vector rebuild re-embeds everything).
+            from services.silo_service import silo_allows_embedding_swap  # noqa: WPS433
+
+            if not silo_allows_embedding_swap(repository.silo):
+                assert_embedding_service_immutable(
+                    repository.silo.embedding_service_id, embedding_service_id, "repository"
+                )
             if repository.silo.embedding_service_id != embedding_service_id:
                 new_embedding = EmbeddingServiceRepository.get_by_id(db, embedding_service_id)
                 SiloService.ensure_embedding_service_owned(new_embedding, repository.app_id)
@@ -306,14 +313,41 @@ class RepositoryService:
         # Dependency warnings (via each repository's silo): one lookup context for the whole list.
         lifecycle_ctx = ServiceLifecycleService.build_context(db, app_id)
 
+        # Silo health (service-failure warnings): one batch query per service role for the whole list.
+        silos = [repo.silo for repo in repositories if repo.silo is not None]
+        embedding_ids = {s.embedding_service_id for s in silos if s.embedding_service_id}
+        ai_ids = {
+            sid
+            for s in silos
+            for sid in (s.extract_service_id, s.keywords_service_id)
+            if sid
+        }
+        embedding_map = {
+            s.service_id: s
+            for s in db.query(EmbeddingService).filter(EmbeddingService.service_id.in_(embedding_ids))
+        } if embedding_ids else {}
+        ai_map = {
+            s.service_id: s
+            for s in db.query(AIService).filter(AIService.service_id.in_(ai_ids))
+        } if ai_ids else {}
+
         result = []
         for repo in repositories:
             resource_count = ResourceRepository.count_by_repository_id(db, repo.repository_id)
-            
+
             if repo.silo and getattr(repo.silo, 'vector_db_type', None):
                 repo_vector_db_type = repo.silo.vector_db_type
             else:
                 repo_vector_db_type = 'PGVECTOR'
+
+            silo = repo.silo
+            silo_health = ServiceHealthService.build_health(
+                ("embedding_service", embedding_map.get(silo.embedding_service_id)),
+                ("extract_service", ai_map.get(silo.extract_service_id)),
+                ("keywords_service", ai_map.get(silo.keywords_service_id)),
+                silo_error=silo.last_error,
+                silo_error_at=silo.last_error_at,
+            ) if silo is not None else ServiceHealthSchema()
 
             result.append(RepositoryListItemSchema(
                 repository_id=repo.repository_id,
@@ -326,8 +360,9 @@ class RepositoryService:
                 lifecycle_warnings=ServiceLifecycleService.warnings_for_silo(
                     repo.silo.silo_id if repo.silo else None, lifecycle_ctx
                 ),
+                silo_health=silo_health,
             ))
-        
+
         return result
 
     @staticmethod

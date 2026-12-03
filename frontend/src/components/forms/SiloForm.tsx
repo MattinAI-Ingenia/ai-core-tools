@@ -1,6 +1,6 @@
 import Alert from '../ui/Alert';
 import { FormActions } from '../ui/FormActions';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, type ReactNode } from 'react';
 import { useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Info } from 'lucide-react';
@@ -13,7 +13,8 @@ import {
 import { LightRAGModelHints } from './LightRAGModelHints';
 import { LightRAGAdvancedSettings, sanitizeEntityTypesList } from './LightRAGAdvancedSettings';
 import { ServiceOptionStatus, serviceStatusId } from '../ui/ServiceOptionStatus';
-import { selectableServiceOptions, serviceOptionLabel, type ServiceOptionLike } from '../../utils/serviceLifecycle';
+import { selectableServiceOptions, serviceOptionLabel, withFailingMark, type ServiceOptionLike } from '../../utils/serviceLifecycle';
+import { selectedFailure, ServiceFailureNote } from '../ui/ServiceFailureNote';
 import { MediaServicesFields } from './MediaServicesFields';
 import { FormField, FormSelect } from '../ui/FormField';
 import CardApp from '../ui/CardApp';
@@ -67,6 +68,7 @@ interface Silo extends IndexingDetailFields {
 interface AIServiceOption {
   service_id: number;
   name: string;
+  last_error?: string | null;
   provider?: string;
   is_system?: boolean;
   description?: string;
@@ -108,9 +110,11 @@ interface SiloFormProps {
   silo?: Silo;
   onSubmit: (data: SiloFormData) => Promise<void>;
   onCancel: () => void;
+  /** Rendered right above the Update/Cancel buttons (e.g. the vector repair panel). */
+  children?: ReactNode;
 }
 
-function SiloForm({ silo, onSubmit, onCancel}: Readonly<SiloFormProps>) {
+function SiloForm({ silo, onSubmit, onCancel, children }: Readonly<SiloFormProps>) {
   const { t } = useTranslation('common');
   const { appId } = useParams();
   const [formData, setFormData] = useState<SiloFormData>({
@@ -317,12 +321,17 @@ function SiloForm({ silo, onSubmit, onCancel}: Readonly<SiloFormProps>) {
       const indexingPayload = indexing && !isLightRAG ? toIndexingPayload(indexing) : {};
       const payload = isEditing
         // type is omitted on update so the backend keeps it (DOMAIN, SHAREPOINT and REPO silos are edited here too)
-        ? (({ vector_db_type: _vdb, embedding_service_id: _esi, type: _type, lightrag_language: _lang,
+        ? (({ vector_db_type: _vdb, type: _type, lightrag_language: _lang,
               lightrag_entity_extract_max_gleaning: _gleaning,
               lightrag_max_source_ids_per_entity: _maxEnt,
               lightrag_max_source_ids_per_relation: _maxRel,
               lightrag_entity_types: _entityTypes,
-              vlm_service_id: _vsi, ...rest }) => rest)(normalized)
+              vlm_service_id: _vsi, ...rest }) => {
+          // A LightRAG silo may swap its embedding service (the vector rebuild re-embeds
+          // everything); every other type keeps the field immutable, so it is not sent.
+          if (!isLightRAG) delete (rest as Record<string, unknown>).embedding_service_id;
+          return rest;
+        })(normalized)
         : { ...normalized, vector_db_type: normalized.vector_db_type!.toUpperCase() };
       await onSubmit({ ...payload, ...indexingPayload });
     } catch (err) {
@@ -379,7 +388,7 @@ function SiloForm({ silo, onSubmit, onCancel}: Readonly<SiloFormProps>) {
 
             {/* Embedding Service */}
             <div>
-              <FormSelect
+              <FormSelect serviceOptions={embeddingServices}
                 label={t('siloFormPage.fields.embeddingService')}
                 id="embedding_service_id"
                 value={formData.embedding_service_id?.toString() || ''}
@@ -393,16 +402,31 @@ function SiloForm({ silo, onSubmit, onCancel}: Readonly<SiloFormProps>) {
                       service.is_system ? `[${t('siloFormPage.system')}]` : '',
                       service.name,
                       service.provider ? `(${service.provider})` : '',
+                      // Mark the service the silo was created with so the user can go back to it.
+                      (isEditing && service.service_id === silo?.embedding_service_id) ? `· ${t('siloFormPage.embeddingOriginal')}` : '',
                     ].filter(Boolean).join(' ')),
                   })),
                 ]}
-                disabled={isSubmitting || isEditing}
+                disabled={isSubmitting || (isEditing && !isLightRAG)}
                 ariaDescribedBy={serviceStatusId(embeddingServices, formData.embedding_service_id, 'embedding_service_id')}
               />
               <ServiceOptionStatus selectId="embedding_service_id" options={embeddingServices} selectedId={formData.embedding_service_id} />
+              {isEditing && isLightRAG && formData.embedding_service_id === silo?.embedding_service_id && (
+                <p className="mt-1 text-xs text-fg-tertiary dark:text-fg-tertiary-dark">
+                  {t('siloFormPage.embeddingOriginalLabel')}{' '}
+                  <span className="font-semibold">
+                    {embeddingServices.find(s => s.service_id === silo?.embedding_service_id)?.name}
+                  </span>
+                </p>
+              )}
+              {isEditing && isLightRAG && !!formData.embedding_service_id && formData.embedding_service_id !== silo?.embedding_service_id && (
+                <div className="mt-2 rounded-md border border-amber-400/60 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-200">
+                  {t('siloFormPage.embeddingSwapWarning')}
+                </div>
+              )}
               {isEditing ? (
                 <p className="mt-1 text-xs text-accent dark:text-accent-dark">
-                  {t('siloFormPage.help.embeddingServiceImmutable')}
+                  {isLightRAG ? t('siloFormPage.help.embeddingServiceSwappable') : t('siloFormPage.help.embeddingServiceImmutable')}
                 </p>
               ) : (
                 <p className="mt-1 text-xs text-fg-tertiary dark:text-fg-tertiary-dark">
@@ -481,6 +505,7 @@ function SiloForm({ silo, onSubmit, onCancel}: Readonly<SiloFormProps>) {
                   const modelName = getServiceModelName(value);
                   const warning = role !== 'vlm' ? getRoleWarning(role, modelName) : null;
                   const blockingError = role === 'vlm' ? vlmBlockingError(modelName) : null;
+                  const failure = selectedFailure(aiServices, value);
                   return (
                     <div key={field}>
                       <label htmlFor={field} className="block text-sm font-medium text-fg dark:text-fg-dark mb-2">
@@ -492,16 +517,17 @@ function SiloForm({ silo, onSubmit, onCancel}: Readonly<SiloFormProps>) {
                         value={value?.toString() || ''}
                         onChange={handleChange}
                         required={required}
-                        className="w-full px-3 py-2 border border-line rounded-lg bg-surface text-fg focus:outline-none focus:ring-2 focus:ring-focus disabled:bg-surface-hover disabled:text-fg-tertiary dark:border-line-dark dark:bg-surface-dark dark:text-fg-dark"
+                        className={`w-full px-3 py-2 border ${failure ? 'border-error dark:border-error-dark' : 'border-line dark:border-line-dark'} rounded-lg bg-surface text-fg focus:outline-none focus:ring-2 focus:ring-focus disabled:bg-surface-hover disabled:text-fg-tertiary dark:bg-surface-dark dark:text-fg-dark`}
                         disabled={isSubmitting || (isEditing && role === 'vlm')}
                       >
                         <option value="">{placeholder}</option>
                         {aiServices.map((service: AIServiceOption) => (
                           <option key={service.service_id} value={service.service_id}>
-                            {service.is_system ? t('lightrag.serviceRoles.systemService', { name: service.name }) : service.name}{service.provider ? ` (${service.provider})` : ''}
+                            {withFailingMark(`${service.is_system ? t('lightrag.serviceRoles.systemService', { name: service.name }) : service.name}${service.provider ? ` (${service.provider})` : ''}`, !!service.last_error)}
                           </option>
                         ))}
                       </select>
+                      <ServiceFailureNote message={failure} />
                       <p className="mt-1 text-sm text-fg-tertiary dark:text-fg-tertiary-dark">{helper}</p>
                       {isEditing && role === 'vlm' && (
                         <p className="mt-1 text-sm text-amber-600 flex items-center gap-1">
@@ -589,6 +615,8 @@ function SiloForm({ silo, onSubmit, onCancel}: Readonly<SiloFormProps>) {
           {error && (
             <Alert type="error" message={error} />
           )}
+
+          {children}
 
           {/* Action Buttons */}
           <FormActions

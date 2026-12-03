@@ -1,7 +1,7 @@
 """Dynamic pricing module for LLM and embedding services.
 
-Fetches pricing from official provider APIs and caches in the database.
-Provides fallback to hardcoded defaults if fetch fails.
+Reads a curated static pricing list (per provider) and caches it in the database;
+hardcoded defaults as fallback when a provider is missing.
 """
 
 from .cache_manager import PricingCacheManager

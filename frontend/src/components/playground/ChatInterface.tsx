@@ -38,11 +38,14 @@ import { LoadingState } from '../ui/LoadingState';
 import ButtonApp from '../ui/ButtonApp';
 import { SegmentedTabs } from '../ui/SegmentedTabs';
 import { ChatTransportError, createAgentPlaygroundTransport } from './chatTransport';
-import type { ChatMessageModel, ChatTransport, TransportFile, TransportHistoryMessage } from './chatTransport';
+import type { ChatMessageModel, ChatTransport, TransportFile, TransportHistoryMessage, ServiceFailurePayload, ChatTransportErrorCode } from './chatTransport';
+import { Link } from 'react-router-dom';
 
 type Message = ChatMessageModel & {
   /** LightRAG retrieval payload of this answer (fork feature; App Chat turns do not carry one). */
   lightragGraph?: LightRAGGraphData | null;
+  /** A structural service failure the backend reported for this failed send (drives the repair link). */
+  serviceFailure?: ServiceFailurePayload;
 };
 
 /**
@@ -89,6 +92,8 @@ interface ChatInterfaceBaseProps {
   sendBlockedReason?: string;
   /** Moves focus to the composer whenever this number changes (and on mount when it is above 0). */
   focusComposerSignal?: number;
+  /** True when the user can ADMINISTRATOR+ (App Chat): structural service failures then show a repair link. */
+  canRepair?: boolean;
   /**
    * Chat only: called when a turn started by an instance that has since been replaced (the user moved to
    * another conversation) finishes. The turn still completes and is stored server-side, but no other parent
@@ -106,6 +111,11 @@ type ChatInterfaceProps = ChatInterfaceBaseProps & (
   | { agentId?: number; transport: ChatTransport }
 );
 
+/** Structural service failures are the only coded errors whose backend cause the user must see verbatim. */
+const SERVICE_FAILURE_CODES: readonly ChatTransportErrorCode[] = [
+  'agentServiceFailed', 'siloServiceFailed', 'siloIndexInconsistent',
+];
+
 function ChatInterface({
   appId,
   agentId,
@@ -113,6 +123,7 @@ function ChatInterface({
   renderMessageMeta,
   sendBlockedReason,
   focusComposerSignal,
+  canRepair,
   onDetachedTurnFinished,
   agentName,
   conversationId,
@@ -609,9 +620,27 @@ function ChatInterface({
     );
   };
 
+  /** Structural service failures are the only coded errors whose backend cause the user must see verbatim. */
+  const serviceFailureFromError = (error: unknown): ServiceFailurePayload | undefined => {
+    const candidates = [error, error instanceof Error ? error.cause : undefined];
+    for (const candidate of candidates) {
+      if (
+        candidate instanceof ChatTransportError
+        && SERVICE_FAILURE_CODES.includes(candidate.code)
+        && candidate.serviceFailure
+      ) {
+        return candidate.serviceFailure;
+      }
+    }
+    return undefined;
+  };
+
   const describeSendError = (error: unknown): string => {
     // The streaming hook wraps whatever the transport threw; the original stays in `cause`.
     const cause = error instanceof Error ? error.cause : undefined;
+    // A structural service failure shows the backend's own cause (it names the failing service)...
+    const failure = serviceFailureFromError(error);
+    if (failure?.message) return `${failure.message} — ${t('serviceFailure.contactIt')}`;
     if (error instanceof ChatTransportError) return t(`appChat.transportErrors.${error.code}`);
     if (cause instanceof ChatTransportError) return t(`appChat.transportErrors.${cause.code}`);
     return error instanceof Error ? error.message : t('agentPlayground.chat.sendMessageFailed');
@@ -696,6 +725,7 @@ function ChatInterface({
         content: describeSendError(error),
         timestamp: new Date(),
         elapsedMs: error instanceof StreamingChatError ? error.elapsedMs : responseElapsedMs,
+        serviceFailure: serviceFailureFromError(error),
       };
       setMessages((prev) => [...prev, errorMsg]);
       // The composer was disabled during the turn, so focus fell to <body>: ask for it back (see the effect below).
@@ -1266,6 +1296,24 @@ function ChatInterface({
                               </span>
                             </div>
                             <p className="text-sm">{message.content}</p>
+                            {message.serviceFailure && canRepair && (() => {
+                              const failure = message.serviceFailure;
+                              // The payload carries the App too, so the link is valid wherever the chat lives.
+                              const href = failure.app_id && failure.target_id
+                                && (failure.code === 'siloServiceFailed' || failure.code === 'siloIndexInconsistent')
+                                ? `/apps/${failure.app_id}/silos/${failure.target_id}`
+                                : failure.app_id && failure.target_id && failure.code === 'agentServiceFailed'
+                                  ? `/apps/${failure.app_id}/agents/${failure.target_id}`
+                                  : null;
+                              return href ? (
+                                <Link
+                                  to={href}
+                                  className="mt-2 inline-flex items-center gap-1 text-sm font-medium underline hover:opacity-80"
+                                >
+                                  {t('serviceFailure.repairLink')}
+                                </Link>
+                              ) : null;
+                            })()}
                           </div>
                           <div className="mt-1">
                             <span className="text-[11.5px] text-fg-secondary dark:text-fg-secondary-dark">

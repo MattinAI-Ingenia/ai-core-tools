@@ -21,8 +21,9 @@ import Alert from '../components/ui/Alert';
 import ButtonLink from '../components/ui/ButtonLink';
 import BackgroundImage from '../components/ui/BackgroundImage';
 import { LoadingState } from '../components/ui/LoadingState';
-import type { ServiceLifecycleWarning } from '../types/services';
+import type { ServiceHealth, ServiceLifecycleWarning } from '../types/services';
 import ServiceLifecycleAlert from '../components/services/ServiceLifecycleAlert';
+import ServiceHealthBadge from '../components/services/ServiceHealthBadge';
 import { formatDate as formatYmd } from '../utils/dateFormat';
 
 // ...existing code...
@@ -35,6 +36,7 @@ interface Silo {
   docs_count: number;
   vector_db_type?: string;
   lifecycle_warnings?: ServiceLifecycleWarning[];
+  health?: ServiceHealth;
 }
 
 function SilosPage() {
@@ -286,6 +288,7 @@ function SilosPage() {
                       )}
                     </div>
                     <ServiceLifecycleAlert warnings={silo.lifecycle_warnings} variant="compact" className="mt-0.5" />
+                    <ServiceHealthBadge health={silo.health} className="mt-0.5" />
                   </div>
                 </div>
               )

@@ -16,7 +16,9 @@ import { useConfirm } from '../contexts/ConfirmContext';
 import { useApiMutation } from '../hooks/useApiMutation';
 import { errorMessage } from '../constants/messages';
 import type { AgentMCPUsage } from '../core/types';
-import type { ServiceLifecycleWarning } from '../types/services';
+import type { ServiceHealth, ServiceLifecycleWarning } from '../types/services';
+import ServiceHealthBadge from '../components/services/ServiceHealthBadge';
+import { healthDetail } from '../components/services/serviceHealthSource';
 import ServiceLifecycleAlert from '../components/services/ServiceLifecycleAlert';
 import Title from '../components/ui/Title';
 import LoadingState from '../components/ui/LoadingState';
@@ -35,7 +37,7 @@ interface Agent {
   type: string;
   is_tool: boolean;
   a2a_enabled?: boolean;
-  created_at: string;
+  created_at: string | null;
   last_used_date: string | null;
   request_count: number;
   description?: string;
@@ -51,7 +53,13 @@ interface Agent {
     model: string;
   } | null;
   lifecycle_warnings?: ServiceLifecycleWarning[];
+  service_health?: ServiceHealth;
+  silo_health?: ServiceHealth;
 }
+
+// The failing dependency to flag on a row: the agent's own services first, then its silo.
+const failingHealth = (agent: Agent): ServiceHealth | undefined =>
+  [agent.service_health, agent.silo_health].find((h) => h?.status === 'warning' && h.message);
 
 // Define the App type
 interface App {
@@ -247,7 +255,9 @@ function AgentsPage() {
     void loadData();
   };
 
-  const formatDate = (dateString: string) => {
+  // Agents created outside the app (import, SQL) can have no creation date: show a dash, not 1970.
+  const formatDate = (dateString: string | null | undefined) => {
+    if (!dateString) return '—';
     return formatYmd(dateString);
   };
 
@@ -335,6 +345,7 @@ function AgentsPage() {
         data={agents}
         stickyEdgeColumns
         keyExtractor={(agent) => agent.agent_id.toString()}
+        rowClassName={(agent) => `hover:bg-surface-tint dark:hover:bg-surface-tint-dark${failingHealth(agent) ? ' border-l-4 border-l-red-600 dark:border-l-red-400' : ''}`}
         columns={[
           {
             header: t('agentsPage.columns.agent'),
@@ -359,6 +370,14 @@ function AgentsPage() {
                     ) : (
                       <span className="text-sm font-medium text-fg dark:text-fg-dark">
                         {agent.name}
+                      </span>
+                    )}
+                    {failingHealth(agent) && (
+                      <span
+                        className="inline-block w-2 h-2 rounded-full bg-red-600 dark:bg-red-400 shrink-0 ml-2"
+                        title={healthDetail(t, failingHealth(agent)!)}
+                      >
+                        <span className="sr-only">{healthDetail(t, failingHealth(agent)!)}</span>
                       </span>
                     )}
                   </div>
@@ -436,6 +455,15 @@ function AgentsPage() {
           {
             header: t('agentsPage.columns.status'),
             render: (agent) => {
+              // A proven service failure is the row's status: it overrides the
+              // green Active pill, same as the silos/repositories lists. A broken
+              // linked silo shows the same badge (its backend message in the tooltip).
+              if (agent.service_health?.status === 'warning' && agent.service_health.message) {
+                return <ServiceHealthBadge health={agent.service_health} />;
+              }
+              if (agent.silo_health?.status === 'warning' && agent.silo_health.message) {
+                return <ServiceHealthBadge health={agent.silo_health} />;
+              }
               const status = agentRowStatus(agent);
               const inoperative = status.kind === 'inoperative';
               return (

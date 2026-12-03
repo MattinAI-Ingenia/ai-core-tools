@@ -332,7 +332,7 @@ class TestSiloServiceMediaWiring:
                 patch("repositories.ai_service_repository.AIServiceRepository.get_system_services",
                       return_value=[system_service]):
             options = SiloService.media_ai_service_options(3, MagicMock(), warning_days=30)
-        no_lifecycle = {"end_of_service_at": None, "deprecation_notice": None, "lifecycle_status": "active"}
+        no_lifecycle = {"end_of_service_at": None, "deprecation_notice": None, "lifecycle_status": "active", "last_error": None}
         assert options == [
             {"service_id": 1, "name": "whisper", "provider": "openai", "supports_video": False, **no_lifecycle},
             {"service_id": 2, "name": "gemini", "provider": "google", "supports_video": True, **no_lifecycle},

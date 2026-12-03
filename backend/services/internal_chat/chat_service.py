@@ -58,6 +58,7 @@ from services.internal_chat.resolved_config import ResolvedChatConfig
 from services.internal_chat.selection_resolver import ChatSelectionResolver
 from services.internal_chat.system_prompt import get_internal_chat_system_prompt
 from services.internal_chat.turn_info import build_turn_info, match_turns_to_messages, snapshot_ids
+from services.service_health_service import ServiceHealthService
 from services.service_lifecycle_service import ServiceLifecycleService
 from tools.stream_guard import AGENT_RUN_TIMEOUT_SECONDS
 from utils.logger import get_logger
@@ -257,7 +258,7 @@ class InternalChatService:
                 provider=getattr(s.provider, "value", s.provider),
                 model_name=s.description,
                 is_system=s.app_id is None,
-                **ServiceLifecycleService.option_fields(s, warning_days),
+                **ServiceLifecycleService.option_fields(s, warning_days),  # includes last_error
             )
             for s in all_ai_services
             if not is_retired(s)
@@ -275,6 +276,7 @@ class InternalChatService:
                     source_type=source_type,
                     source_name=source_name,
                     disabled_reason="embedding_service_retired" if is_retired(silo.embedding_service) else None,
+                    health=ServiceHealthService.build_silo_health(silo),
                 )
             )
 

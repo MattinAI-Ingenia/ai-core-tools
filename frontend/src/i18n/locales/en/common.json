@@ -25,6 +25,45 @@
     "label": "System",
     "tooltip": "Platform service managed by the system administrators"
   },
+  "serviceFailure": {
+    "contactIt": "Please contact your administrator.",
+    "repairLink": "Review the configuration",
+    "badge": "Service failure",
+    "embeddingFixLink": "Fix the embedding service",
+    "sourceAiService": "AI service",
+    "sourceEmbeddingService": "Embedding service",
+    "sourceKnowledgeBase": "Knowledge base",
+    "badgeTooltip": "{{source}}: {{message}}",
+    "avoidUsing": "This service is failing, so it is better not to use it until it is fixed. Reason: {{message}}",
+    "configWarningTitle": "{{source}} is failing"
+  },
+  "siloRebuild": {
+    "title": "Regenerate vectors",
+    "description": "Rebuilds this silo's vector index from its knowledge graph when the index is inconsistent (for example after a storage failure). It uses the silo's embedding service.",
+    "entities": "Entities",
+    "relationships": "Relationships",
+    "chunks": "Chunks",
+    "tokens": "Estimated tokens",
+    "time": "Estimated time",
+    "cost": "Estimated cost",
+    "costUnknown": "Unavailable for this model",
+    "estimateFailed": "Could not calculate the estimate.",
+    "startButton": "Regenerate now",
+    "confirmTitle": "Regenerate vectors?",
+    "confirmMessage": "The current vectors are dropped and everything is re-embedded from the knowledge graph. This consumes embedding tokens, and queries will fail until it finishes.",
+    "startFailed": "Could not start the regeneration.",
+    "running": "Regenerating vectors…",
+    "progress": "{{stage}}: batch {{done}} of {{total}}",
+    "stage_entities": "Entities",
+    "stage_relationships": "Relationships",
+    "stage_chunks": "Chunks",
+    "minutes_one": "~{{count}} min",
+    "minutes_other": "~{{count}} min",
+    "seconds_one": "~{{count}} s",
+    "seconds_other": "~{{count}} s",
+    "done": "Vectors regenerated successfully.",
+    "statusUnavailable": "Could not check the rebuild status for a while. It keeps trying; if this persists, refresh the page."
+  },
   "readOnlyBanner": {
     "title": "Read-only mode:",
     "description": "Only users with the {{minRole}} role can modify these settings. You have {{userRole}} access."
@@ -681,10 +720,22 @@
       },
       "whenFound": "When found",
       "strategies": {
-        "redact": { "label": "Redact", "hint": "Replace with [REDACTED_EMAIL]" },
-        "mask": { "label": "Mask", "hint": "Keep the last characters, e.g. ****-1234" },
-        "hash": { "label": "Hash", "hint": "Replace with a stable hash" },
-        "block": { "label": "Block", "hint": "Stop the run when personal data is found" }
+        "redact": {
+          "label": "Redact",
+          "hint": "Replace with [REDACTED_EMAIL]"
+        },
+        "mask": {
+          "label": "Mask",
+          "hint": "Keep the last characters, e.g. ****-1234"
+        },
+        "hash": {
+          "label": "Hash",
+          "hint": "Replace with a stable hash"
+        },
+        "block": {
+          "label": "Block",
+          "hint": "Stop the run when personal data is found"
+        }
       },
       "applyTo": "Apply to",
       "userMessages": "User messages",
@@ -1642,8 +1693,12 @@
         "title": "Delete file",
         "message": "Are you sure you want to delete \"{{name}}\"? This action cannot be undone."
       },
-      "createFolder": { "title": "Create folder" },
-      "renameFolder": { "title": "Rename folder" },
+      "createFolder": {
+        "title": "Create folder"
+      },
+      "renameFolder": {
+        "title": "Rename folder"
+      },
       "deleteFolder": {
         "title": "Delete folder",
         "message": "Are you sure you want to delete the folder \"{{name}}\"? This will also delete all files and subfolders inside it."
@@ -1652,13 +1707,21 @@
         "title": "Delete media",
         "message": "Are you sure you want to delete \"{{name}}\"? This action cannot be undone."
       },
-      "moveFolder": { "title": "Move folder" },
-      "moveMedia": { "title": "Move media" },
-      "moveFile": { "title": "Move file" },
+      "moveFolder": {
+        "title": "Move folder"
+      },
+      "moveMedia": {
+        "title": "Move media"
+      },
+      "moveFile": {
+        "title": "Move file"
+      },
       "moveTo": "Move \"{{name}}\" to:",
       "folderName": "Folder name",
       "folderNamePlaceholder": "Enter folder name",
-      "uploadMedia": { "title": "Upload media" }
+      "uploadMedia": {
+        "title": "Upload media"
+      }
     },
     "upload": {
       "file": "File upload",
@@ -3312,7 +3375,8 @@
       "embeddingServiceRequired": "Required: Choose the embedding service for vector generation.",
       "vectorDatabaseImmutable": "The vector database cannot be changed after a silo is created.",
       "configureVectorDatabase": "No vector databases available. Configure a silo backend before proceeding.",
-      "vectorDatabaseRequired": "Required: Select the storage engine that will persist vectors for this silo."
+      "vectorDatabaseRequired": "Required: Select the storage engine that will persist vectors for this silo.",
+      "embeddingServiceSwappable": "On a LightRAG silo you can change the embedding service: save, then regenerate the vectors to re-embed everything with the new model."
     },
     "media": {
       "title": "Video and audio",
@@ -3364,7 +3428,12 @@
       "description": "Custom silos are vector storage containers that enable semantic search and retrieval. They store document embeddings and allow AI agents to find relevant information quickly.",
       "embeddingService": "Required for converting text to vectors.",
       "metadataDefinition": "Optional structured data for filtering and organization."
-    }
+    },
+    "embeddingOriginal": "original",
+    "embeddingSwapWarning": "You changed the embedding service but have not saved it yet. \"Regenerate vectors\" uses the saved embedding service, not this selection: click \"Update silo\" first, then regenerate. Regenerating re-embeds the whole silo (embedding tokens, see the panel's estimate); until then, queries keep using the old embeddings.",
+    "embeddingOriginalLabel": "Original:",
+    "vectorStateMissingTitle": "The vectors don't match the graph",
+    "vectorStateMissingBody": "The graph has {{entities}} entities, {{relations}} relations and {{chunks}} chunks, but the vector storage only holds {{vecEntities}}/{{vecRelations}}/{{vecChunks}}. Regenerate the vectors to restore search."
   },
   "silosPage": {
     "title": "Silos",
@@ -4672,7 +4741,12 @@
     "waitingForResult": "waiting for result…",
     "waitingForApproval": "waiting for your approval…",
     "completed": "Completed",
-    "labels": { "code": "Code", "input": "Input", "output": "Output", "reason": "Reason" }
+    "labels": {
+      "code": "Code",
+      "input": "Input",
+      "output": "Output",
+      "reason": "Reason"
+    }
   },
   "playgroundMedia": {
     "title": "Upload Media",
@@ -5227,7 +5301,10 @@
       "serviceRetired": "The selected model has reached end of service. Choose another model and try again.",
       "conversationBusy": "This conversation is still answering a previous message. Wait for it to finish and try again. Your message was kept in the box.",
       "stepLimitReached": "The assistant ran out of steps before finishing. Your conversation and any files created so far were kept: write \"continue\" to let it carry on.",
-      "tooManyFiles": "Too many files in one message. Send fewer files at a time."
+      "tooManyFiles": "Too many files in one message. Send fewer files at a time.",
+      "agentServiceFailed": "The agent's AI service failed. The failure was recorded; try again later or review the service configuration.",
+      "siloServiceFailed": "The RAG silo's service failed. The failure was recorded; try again later or review the silo configuration.",
+      "siloIndexInconsistent": "The silo's vector index is inconsistent. An administrator can regenerate the vectors from the silo page."
     }
   },
   "systemOne": {

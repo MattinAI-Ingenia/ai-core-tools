@@ -1237,12 +1237,14 @@ async def test_system_ai_service_connection_with_config(
     """Test a system AI service connection (OMNIADMIN). Falls back to the stored key when api_key is empty or masked."""
     from services.ai_service_service import AIServiceService
     from repositories.ai_service_repository import AIServiceRepository
+    from services.service_health_service import ServiceHealthService
     from utils.secret_utils import is_masked_key
     from core.export_constants import PLACEHOLDER_API_KEY
     from tools.aws_bedrock_utils import build_extra_config
 
     try:
         api_key = config.api_key or ""
+        tested_id = None  # the saved service this test speaks for (ran with its stored key, unedited)
         if service_id is not None and (
             not api_key
             or api_key == PLACEHOLDER_API_KEY
@@ -1252,6 +1254,8 @@ async def test_system_ai_service_connection_with_config(
             # Only use stored key for system services (app_id IS NULL) — never leak an app-scoped key.
             if stored and stored.app_id is None and stored.api_key:
                 api_key = stored.api_key
+                tested_id = ServiceHealthService.tested_service_id(
+                    stored, service_id, config.provider, config.model_name, config.base_url)
 
         service_config = {
             "provider": config.provider,
@@ -1264,7 +1268,7 @@ async def test_system_ai_service_connection_with_config(
                 getattr(config, "aws_region", None),
             ),
         }
-        result = AIServiceService.test_connection_with_config(service_config)
+        result = AIServiceService.test_connection_with_config(service_config, tested_id)
         if isinstance(result, dict) and len(str(result.get("response", ""))) > 500:
             result["response"] = str(result["response"])[:500] + "... (truncated)"
         return result
@@ -1711,12 +1715,14 @@ async def test_system_embedding_service_connection_with_config(
     """Test a system embedding service connection (OMNIADMIN). Falls back to the stored key when api_key is empty or masked."""
     from services.embedding_service_service import EmbeddingServiceService
     from repositories.embedding_service_repository import EmbeddingServiceRepository
+    from services.service_health_service import ServiceHealthService
     from utils.secret_utils import is_masked_key
     from core.export_constants import PLACEHOLDER_API_KEY
     from tools.aws_bedrock_utils import build_extra_config
 
     try:
         api_key = config.api_key or ""
+        tested_id = None  # the saved service this test speaks for (ran with its stored key, unedited)
         if service_id is not None and (
             not api_key
             or api_key == PLACEHOLDER_API_KEY
@@ -1725,6 +1731,8 @@ async def test_system_embedding_service_connection_with_config(
             stored = EmbeddingServiceRepository.get_by_id(db, service_id)
             if stored and stored.app_id is None and stored.api_key:
                 api_key = stored.api_key
+                tested_id = ServiceHealthService.tested_service_id(
+                    stored, service_id, config.provider, config.model_name, config.base_url)
 
         service_config = {
             "provider": config.provider,
@@ -1737,7 +1745,7 @@ async def test_system_embedding_service_connection_with_config(
                 getattr(config, "aws_region", None),
             ),
         }
-        return EmbeddingServiceService.test_connection_with_config(service_config)
+        return EmbeddingServiceService.test_connection_with_config(service_config, tested_id)
     except HTTPException:
         raise
     except Exception as e:

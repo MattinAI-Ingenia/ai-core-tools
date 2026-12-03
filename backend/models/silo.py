@@ -107,6 +107,18 @@ class Silo(Base):
     use_agent_as_query = Column(Boolean, default=False, nullable=False, server_default='false')
 
     is_frozen = Column(Boolean, default=False, nullable=False)
+
+    # Service-failure health (mirrors ServiceHealthMixin): the last structural failure of
+    # the silo itself (e.g. inconsistent LightRAG index), cleared on the next successful
+    # query. Service failures of its services live on the services, not here.
+    last_error = Column(Text, nullable=True)
+    last_error_at = Column(DateTime, nullable=True)
+
+    # In-flight vector rebuild (LightRagRebuildService): 'running' blocks concurrent
+    # rebuilds across workers; rebuild_progress holds a {stage, done, total} JSON string.
+    rebuild_state = Column(String(16), nullable=True)
+    rebuild_progress = Column(Text, nullable=True)
+
     agents = relationship('Agent', lazy=True)
     repository = relationship('Repository', back_populates='silo')
     domain = relationship('Domain', back_populates='silo') 

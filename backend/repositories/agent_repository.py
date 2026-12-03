@@ -301,7 +301,8 @@ class AgentRepository:
         """Get AI services as a dictionary for quick lookup"""
         ai_services = AgentRepository.get_ai_services_by_app_id(db, app_id)
         return {
-            s.service_id: {"name": s.name, "model_name": s.description, "provider": s.provider}
+            s.service_id: {"name": s.name, "model_name": s.description, "provider": s.provider,
+                           "last_error": s.last_error, "last_error_at": s.last_error_at}
             for s in ai_services
         }
 
@@ -408,7 +409,7 @@ class AgentRepository:
                 "is_system": s.app_id is None,
                 "end_of_service_at": to_utc(s.end_of_service_at),
                 "deprecation_notice": s.deprecation_notice,
-                "is_system": s.app_id is None,
+                "last_error": s.last_error,
             }
             for s in ai_services
         ]
@@ -427,7 +428,17 @@ class AgentRepository:
 
         # Get silos
         silos = AgentRepository.get_silos_by_app_id(db, app_id)
-        silos_list = [{"silo_id": s.silo_id, "name": s.name, "vector_db_type": s.vector_db_type} for s in silos]
+        from services.service_health_service import ServiceHealthService  # noqa: WPS433
+
+        silos_list = [
+            {
+                "silo_id": s.silo_id,
+                "name": s.name,
+                "vector_db_type": s.vector_db_type,
+                "health": ServiceHealthService.build_silo_health(s),
+            }
+            for s in silos
+        ]
         
         # Get output parsers
         output_parsers = AgentRepository.get_output_parsers_by_app_id(db, app_id)

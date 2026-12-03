@@ -43,6 +43,6 @@ class PricingCatalog(Base):
     def __repr__(self):
         return (
             f"<PricingCatalog({self.model_name}, {self.provider}, "
-            f"in=${self.input_price_usd_per_1m}, out=${self.output_price_usd_per_1m}, "
-            f"emb=${self.embedding_price_usd_per_1m})>"
+            f"in=${self.input_price_per_1m}, out=${self.output_price_per_1m}, "
+            f"emb=${self.embedding_price_per_1m})>"
         )

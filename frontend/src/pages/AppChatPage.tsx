@@ -530,6 +530,7 @@ function AppChatView({ appId }: Readonly<AppChatViewProps>) {
             renderMessageMeta={renderMessageMeta}
             sendBlockedReason={sendBlockedReason}
             focusComposerSignal={view.focus}
+            canRepair={canConfigureApp}
           />
         </div>
       </div>

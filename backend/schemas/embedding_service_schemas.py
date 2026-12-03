@@ -84,6 +84,7 @@ class EmbeddingServiceOptionSchema(BaseModel):
     end_of_service_at: Optional[datetime] = None
     deprecation_notice: Optional[str] = None
     lifecycle_status: Literal["active", "deprecated", "retired"] = "active"
+    last_error: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

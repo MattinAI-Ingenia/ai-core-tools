@@ -11,6 +11,7 @@ from models.media import Media
 from models.silo import Silo
 from models.resource import Resource, RESOURCE_STATUS_ERROR, RESOURCE_STATUS_INDEXED
 from models.embedding_service import EmbeddingService
+from models.ai_service import AIService
 from models.output_parser import OutputParser
 from db.database import SessionLocal
 from db.database import db as db_obj
@@ -404,13 +405,26 @@ def lightrag_silo_lock(silo_id: int, action: str):
 LIGHTRAG_PREFLIGHT_TIMEOUT_SECONDS = 30
 
 
-def ensure_lightrag_services_reachable(silo: Optional[Silo]) -> None:
+def silo_allows_embedding_swap(silo: Optional[Silo]) -> bool:
+    """True when the silo's embedding service may be swapped after creation.
+
+    Only LightRAG: the vector rebuild (its repair path) re-embeds everything from the
+    knowledge graph. Every other vector_db_type keeps the strict immutability rule,
+    because the embedding model fixes the dimensions of all indexed vectors.
+    """
+    return _resolve_vector_db_type(silo) == 'LIGHTRAG'
+
+
+def ensure_lightrag_services_reachable(silo: Optional[Silo], embedding_only: bool = False) -> None:
     """Before a LightRAG ingest or delete, make one test call to the silo's extract LLM and one
     to its embedding service, so a revoked key, an exhausted quota or a vanished model is
     reported up front (503 naming the service) instead of freezing the run halfway.
 
     A failure whose fix is on the service (key, quota) is also stored on it (``last_error``),
     which the repository page shows. A retired service raises ``ServiceRetiredError`` (409).
+
+    ``embedding_only`` (the vector rebuild) skips the extract LLM: the rebuild re-embeds
+    chunks already extracted, so it never calls that LLM.
     """
     if silo is None or _resolve_vector_db_type(silo) != 'LIGHTRAG':
         return
@@ -418,13 +432,17 @@ def ensure_lightrag_services_reachable(silo: Optional[Silo]) -> None:
     from models.ai_service import AIService  # noqa: PLC0415
     from tools.aiServiceTools import create_llm_from_service, get_embedding  # noqa: PLC0415
 
-    checks = (
-        (AIService, silo.extract_service or silo.indexing_service, "Extract AI service",
-         lambda s: create_llm_from_service(s, temperature=0).invoke("Hello"),
-         " Select another Extract AI service in the repository settings or fix this one."),
-        (EmbeddingService, silo.embedding_service, "Embedding service",
-         lambda s: get_embedding("ping", s), ""),
-    )
+    checks = []
+    if not embedding_only:
+        checks.append((
+            AIService, silo.extract_service or silo.indexing_service, "Extract AI service",
+            lambda s: create_llm_from_service(s, temperature=0).invoke("Hello"),
+            " Select another Extract AI service in the repository settings or fix this one.",
+        ))
+    checks.append((
+        EmbeddingService, silo.embedding_service, "Embedding service",
+        lambda s: get_embedding("ping", s), "",
+    ))
     for model, service, role, call, hint in checks:
         if service is None:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1323,9 +1341,13 @@ class SiloService:
                 assert_vector_db_type_immutable(
                     silo.vector_db_type, requested_vector_db_type, "silo"
                 )
-                assert_embedding_service_immutable(
-                    silo.embedding_service_id, silo_data.get('embedding_service_id'), "silo"
-                )
+                # A LightRAG silo may swap its embedding service: the vector rebuild
+                # (its repair path) re-embeds everything from the graph. Every other
+                # vector_db_type keeps the pre-existing immutability rule.
+                if not silo_allows_embedding_swap(silo):
+                    assert_embedding_service_immutable(
+                        silo.embedding_service_id, silo_data.get('embedding_service_id'), "silo"
+                    )
             else:
                 # Enforce per-app silo limit before creation (SaaS mode only)
                 app_id = silo_data.get('app_id')
@@ -1446,11 +1468,16 @@ class SiloService:
                 if silo_type == SiloType.REPO:
                     silo.metadata_definition_id = 0
 
-            # Assign the embedding service on creation, or when an existing silo
-            # still has none (None → value is allowed). Changing an already-set
-            # service is blocked by assert_embedding_service_immutable above.
-            if silo_data.get('embedding_service_id') and silo.embedding_service_id is None:
-                new_embedding = SiloRepository.get_embedding_service_by_id(silo_data['embedding_service_id'], session)
+            # Assign the embedding service on creation, when an existing silo still has none
+            # (None → value is allowed), or on a LightRAG silo when the caller swaps it — that
+            # change is only safe because the vector rebuild re-embeds everything from the
+            # graph, so the silo is flagged for regeneration until the rebuild succeeds.
+            requested_embedding_id = silo_data.get('embedding_service_id')
+            if requested_embedding_id and (
+                silo.embedding_service_id is None
+                or requested_embedding_id != silo.embedding_service_id
+            ):
+                new_embedding = SiloRepository.get_embedding_service_by_id(requested_embedding_id, session)
                 SiloService.ensure_embedding_service_owned(new_embedding, int(silo_data['app_id']))
                 try:
                     ensure_assignable(
@@ -1458,7 +1485,18 @@ class SiloService:
                     )
                 except RetiredServiceAssignmentError as exc:
                     raise ValidationError(str(exc)) from exc
-                silo.embedding_service_id = silo_data['embedding_service_id']
+                if silo.embedding_service_id is not None:
+                    # Only reachable for LightRAG (immutability is enforced above otherwise).
+                    if silo.rebuild_state == 'running':
+                        raise ValidationError(
+                            "Cannot change the embedding service while a vector rebuild is running."
+                        )
+                    silo.last_error = (
+                        "Embedding service changed: regenerate the vectors to use the new one."
+                    )
+                    from datetime import datetime  # noqa: WPS433
+                    silo.last_error_at = datetime.now()
+                silo.embedding_service_id = requested_embedding_id
             
             # Handle metadata definition (output parser) - explicitly handle None to clear it
             parser_key = (
@@ -3411,11 +3449,28 @@ class SiloService:
         # Dependency warnings: one lookup context for the whole list, never per silo.
         lifecycle_ctx = ServiceLifecycleService.build_context(db, app_id)
 
+        # Health: one query per service role for the whole list, never per silo.
+        embedding_ids = {s.embedding_service_id for s in silos if s.embedding_service_id}
+        ai_ids = {
+            sid
+            for s in silos
+            for sid in (s.extract_service_id, s.keywords_service_id)
+            if sid
+        }
+        embedding_map = {
+            s.service_id: s
+            for s in db.query(EmbeddingService).filter(EmbeddingService.service_id.in_(embedding_ids))
+        } if embedding_ids else {}
+        ai_map = {
+            s.service_id: s
+            for s in db.query(AIService).filter(AIService.service_id.in_(ai_ids))
+        } if ai_ids else {}
+
         result = []
         for silo in silos:
             # Get document count
             docs_count = SiloService.count_docs_in_silo(silo.silo_id, db)
-            
+
             result.append(SiloListItemSchema(
                 silo_id=silo.silo_id,
                 name=silo.name,
@@ -3425,6 +3480,13 @@ class SiloService:
                 docs_count=docs_count,
                 vector_db_type=silo.vector_db_type,
                 lifecycle_warnings=ServiceLifecycleService.warnings_for_silo(silo.silo_id, lifecycle_ctx),
+                health=ServiceHealthService.build_health(
+                    ("embedding_service", embedding_map.get(silo.embedding_service_id)),
+                    ("extract_service", ai_map.get(silo.extract_service_id)),
+                    ("keywords_service", ai_map.get(silo.keywords_service_id)),
+                    silo_error=silo.last_error,
+                    silo_error_at=silo.last_error_at,
+                ),
             ))
         
         return result
@@ -3501,7 +3563,7 @@ class SiloService:
                 + [_embedding_option(s, True) for s in form_data.get('system_embedding_services', [])]
             )
             ai_services = [
-                {"service_id": s.service_id, "name": s.name, "provider": s.provider}
+                {"service_id": s.service_id, "name": s.name, "provider": s.provider, "last_error": s.last_error}
                 for s in form_data.get('ai_services', [])
             ]
             logger.info(f"Found {len(output_parsers)} parsers, {len(embedding_services)} embedding services, {len(ai_services)} AI services")
@@ -3534,6 +3596,20 @@ class SiloService:
             logger.info(f"Creating SiloDetailSchema for silo {silo_id}")
             vector_db_type = _resolve_vector_db_type(silo)
             vector_db_options = VectorStoreFactory.get_available_type_options()
+            # Live LightRAG vector-consistency probe (fail-open): cheap counts, no rag instance.
+            vector_state = None
+            vector_counts = None
+            if (getattr(silo, "vector_db_type", None) or "").upper() == "LIGHTRAG":
+                try:
+                    from services.lightrag_rebuild_service import LightRagRebuildService  # noqa: WPS433
+
+                    consistency = LightRagRebuildService.check_vector_consistency(silo, db)
+                    if consistency:
+                        vector_state = consistency["state"]
+                        vector_counts = {"expected": consistency["expected"], "actual": consistency["actual"]}
+                except Exception as exc:
+                    logger.warning("Vector-consistency probe failed for silo %s: %s", silo_id, exc)
+
             return SiloDetailSchema(
                 silo_id=silo.silo_id,
                 name=silo.name,
@@ -3572,6 +3648,15 @@ class SiloService:
                 # Metadata definition fields for playground
                 metadata_fields=metadata_fields,
                 lifecycle_warnings=ServiceLifecycleService.warnings_for_silo(silo.silo_id, lifecycle_ctx),
+                health=ServiceHealthService.build_health(
+                    ("embedding_service", silo.embedding_service),
+                    ("extract_service", getattr(silo, "extract_service", None)),
+                    ("keywords_service", getattr(silo, "keywords_service", None)),
+                    silo_error=silo.last_error,
+                    silo_error_at=silo.last_error_at,
+                ),
+                vector_state=vector_state,
+                vector_counts=vector_counts,
             )
         except Exception as e:
             logger.error(f"Error creating SiloDetailSchema: {str(e)}")
@@ -3712,15 +3797,14 @@ class SiloService:
     ) -> Optional[Dict[str, Any]]:
         """
         Search for documents in a silo using semantic search with optional metadata filtering.
+
+        LightRAG query modes are routed by the routers themselves (they await
+        ``_search_via_lightrag_retriever``); the ``lightrag_query_mode`` argument is
+        accepted for signature compatibility and intentionally ignored here.
         """
         silo = SiloService.get_silo(silo_id, db)
         if not silo:
             return None
-
-        if lightrag_query_mode is not None:
-            return SiloService._search_via_lightrag_retriever(
-                silo, query, lightrag_query_mode, limit, filter_metadata
-            )
 
         results = SiloService.find_docs_in_collection(
             silo_id,

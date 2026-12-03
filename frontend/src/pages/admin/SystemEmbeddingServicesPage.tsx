@@ -65,7 +65,7 @@ const SystemEmbeddingServicesPage: React.FC = () => {
   const [showForm, setShowForm] = useState(false);
   const [usageService, setUsageService] = useState<{ id: number; name: string } | null>(null);
   const [editingService, setEditingService] = useState<SystemEmbeddingService | null>(null);
-  const { testAction, modal: connectionTestModal } = useServiceConnectionTest('embedding');
+  const { testAction, modal: connectionTestModal } = useServiceConnectionTest('embedding', () => void fetchServices());
 
   const fetchServices = useCallback(async () => {
     try {

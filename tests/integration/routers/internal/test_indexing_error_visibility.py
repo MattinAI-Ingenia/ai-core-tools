@@ -94,8 +94,13 @@ def _upload(client, headers, app_id, repo_id, store):
         # until the response is built (the upload must answer success while the
         # rows are still 'pending', like production), then launch it while the
         # mocks below are still live, and join before the mocks are undone.
+        # LightRAG's shared-Postgres-loop thread (created inside the indexing
+        # thread) must start on schedule or its ready event never fires.
         def start(self):
-            deferred.append(self)
+            if getattr(self._target, "__name__", None) == "_run_and_unlock":
+                deferred.append(self)
+            else:
+                super().start()
 
         def launch(self):
             super().start()
@@ -108,10 +113,11 @@ def _upload(client, headers, app_id, repo_id, store):
             headers=headers,
             files=[("files", ("cv.txt", b"hello", "text/plain"))],
         )
-        for t in deferred:
-            t.launch()
-        for t in deferred:
-            t.join(timeout=30)
+        i = 0
+        while i < len(deferred):  # a launched thread may defer another one
+            deferred[i].launch()
+            deferred[i].join(timeout=30)
+            i += 1
     return resp
 
 

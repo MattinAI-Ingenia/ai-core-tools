@@ -84,7 +84,7 @@ function EmbeddingServicesPage() {
   const [usageService, setUsageService] = useState<{ id: number; name: string } | null>(null);
   const [exportingServiceId, setExportingServiceId] = useState<number | null>(null);
   const [notification, setNotification] = useState<{message: string; type: 'success' | 'error'} | null>(null);
-  const { testAction, modal: connectionTestModal } = useServiceConnectionTest('embedding');
+  const { testAction, modal: connectionTestModal } = useServiceConnectionTest('embedding', () => void forceReload());
 
   async function testConnection(serviceId: number) {
     if (!appId) throw new Error(t('embeddingServicesPage.appIdNotFound'));

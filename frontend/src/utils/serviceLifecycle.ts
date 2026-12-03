@@ -44,6 +44,8 @@ export interface ServiceOptionLike {
   readonly lifecycle_status?: LifecycleStatus;
   readonly end_of_service_at?: string | null;
   readonly deprecation_notice?: string | null;
+  /** Last recorded provider failure; the option shows a warning mark while set. */
+  readonly last_error?: string | null;
 }
 
 /**
@@ -61,13 +63,21 @@ export function selectableServiceOptions<T extends ServiceOptionLike>(
 
 /** Option text: `label` (default the service name) plus "(retired)" / "(ends <date>)" when applicable. */
 export function serviceOptionLabel(option: ServiceOptionLike, label: string = option.name): string {
+  // A native <option> cannot be styled or right-aligned: the failure mark is a trailing glyph.
+  let text = label;
   if (option.lifecycle_status === 'retired') {
-    return `${label} ${SERVICE_LIFECYCLE_STRINGS.optionRetired}`;
+    text = `${label} ${SERVICE_LIFECYCLE_STRINGS.optionRetired}`;
+  } else if (option.lifecycle_status === 'deprecated' && option.end_of_service_at) {
+    text = `${label} ${SERVICE_LIFECYCLE_STRINGS.optionEnds(formatEndOfServiceDate(option.end_of_service_at))}`;
   }
-  if (option.lifecycle_status === 'deprecated' && option.end_of_service_at) {
-    return `${label} ${SERVICE_LIFECYCLE_STRINGS.optionEnds(formatEndOfServiceDate(option.end_of_service_at))}`;
-  }
-  return label;
+  return withFailingMark(text, !!option.last_error);
+}
+
+const FAILING_MARK = '⚠';
+
+/** `label ⚠` when `failing` (the one place the failure glyph is appended). */
+export function withFailingMark(label: string, failing: boolean): string {
+  return failing ? `${label} ${FAILING_MARK}` : label;
 }
 
 /** True when the picked day is today or earlier (UTC), i.e. saving retires the service now. */

@@ -1696,7 +1696,10 @@ class ResourceService:
                 file/row step failed and the row still exists, 404 if the row is gone.
             ServiceRetiredError: if the silo's service is retired (mapped to 409 SERVICE_RETIRED).
         """
-        ensure_lightrag_services_reachable(resource.repository.silo)
+        # Deleting vectors never calls the extraction LLM: only the embedding service is
+        # needed to build the instance. Requiring a healthy extract LLM to clean up would
+        # make an unrepairable silo undeletable file-by-file.
+        ensure_lightrag_services_reachable(resource.repository.silo, embedding_only=True)
         with lightrag_silo_lock(silo_id, f"delete resource {resource.resource_id}"):
             # Legacy docs would survive a res{N} delete while the API says success.
             if SiloService.has_legacy_lightrag_documents(resource):

@@ -7,6 +7,7 @@ import json
 
 # Import services
 from services.domain_service import DomainService
+from services.service_health_service import ServiceHealthService
 from services.domain_export_service import DomainExportService
 from services.domain_import_service import DomainImportService
 from services.crawl_policy_service import CrawlPolicyService
@@ -139,6 +140,7 @@ async def list_domains(
                 url_count=url_count,
                 silo_id=domain.silo_id,
                 vector_db_type=domain_vector_db_type,
+                silo_health=ServiceHealthService.build_silo_health(domain.silo),
             ))
         return result
     except Exception as e:
@@ -236,7 +238,11 @@ async def update_domain(
         existing_domain = DomainService.get_domain(domain_id, db)
         if existing_domain and existing_domain.silo:
             assert_vector_db_type_immutable(existing_domain.silo.vector_db_type, raw_body.get('vector_db_type'), "domain")
-            assert_embedding_service_immutable(existing_domain.silo.embedding_service_id, raw_body.get('embedding_service_id'), "domain")
+            # A LightRAG silo may swap its embedding service (the vector rebuild re-embeds everything).
+            from services.silo_service import silo_allows_embedding_swap  # noqa: WPS433
+
+            if not silo_allows_embedding_swap(existing_domain.silo):
+                assert_embedding_service_immutable(existing_domain.silo.embedding_service_id, raw_body.get('embedding_service_id'), "domain")
 
         data = {
             'domain_id': domain_id,

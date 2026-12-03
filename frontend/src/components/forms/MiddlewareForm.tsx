@@ -340,7 +340,7 @@ function MiddlewareForm({ middleware, appId, onSubmit, onCancel, onDirtyChange }
 
   const serviceSelect = (id: string, label: string, value: string, savedValue: unknown, onChange: (v: string) => void) => (
     <>
-      <FormSelect
+      <FormSelect serviceOptions={aiServices}
         id={id}
         label={label}
         value={value}

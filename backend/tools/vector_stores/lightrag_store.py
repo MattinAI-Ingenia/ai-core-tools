@@ -1924,6 +1924,70 @@ def _clamp_docs_to_token_budget(docs: List[Document], max_total_tokens: Optional
             doc.page_content = enc.decode(tokens[:max_total_tokens])
 
 
+def _is_vector_storage_empty(exc: BaseException) -> bool:
+    """True for LightRAG 1.5.8's empty-vector gate (graph alive, vectors gone)."""
+    try:
+        from lightrag.exceptions import VectorStorageEmptyError
+    except ImportError:  # pragma: no cover - lightrag always present when this runs
+        return False
+    return isinstance(exc, VectorStorageEmptyError)
+
+
+def _set_silo_error(silo_id: int, message: str) -> None:
+    """Record a silo-level failure (own short session: the caller may be mid-rollback)."""
+    from datetime import datetime
+
+    from db.database import SessionLocal  # noqa: WPS433
+    from models.silo import Silo  # noqa: WPS433
+
+    db = SessionLocal()
+    try:
+        db.query(Silo).filter(Silo.silo_id == silo_id).update(
+            {"last_error": message, "last_error_at": datetime.now()},
+            synchronize_session=False,
+        )
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Could not record failure on Silo %s: %s", silo_id, exc)
+    finally:
+        db.close()
+
+
+def _silo_app_id(silo_id: int):
+    """The silo's app id, for repair links in typed errors (None when it cannot be read)."""
+    from db.database import SessionLocal  # noqa: WPS433
+    from models.silo import Silo  # noqa: WPS433
+
+    db = SessionLocal()
+    try:
+        row = db.query(Silo.app_id).filter(Silo.silo_id == silo_id).first()
+        return row[0] if row else None
+    except Exception as exc:
+        logger.warning("Could not read Silo %s app_id: %s", silo_id, exc)
+        return None
+    finally:
+        db.close()
+
+
+def _clear_silo_error_if_set(silo_id: int) -> None:
+    """Clear a silo-level failure after a successful query (write only when set)."""
+    from db.database import SessionLocal  # noqa: WPS433
+    from models.silo import Silo  # noqa: WPS433
+
+    db = SessionLocal()
+    try:
+        db.query(Silo).filter(Silo.silo_id == silo_id, Silo.last_error.isnot(None)).update(
+            {"last_error": None, "last_error_at": None}, synchronize_session=False
+        )
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Could not clear failure on Silo %s: %s", silo_id, exc)
+    finally:
+        db.close()
+
+
 class LightRAGRetriever(BaseRetriever):
     """LangChain retriever backed by a LightRAG instance.
 
@@ -1982,16 +2046,20 @@ class LightRAGRetriever(BaseRetriever):
         *,
         run_manager: Optional[CallbackManagerForRetrieverRun] = None,
     ) -> List[Document]:
-        rag = self.store._get_rag_instance(self.collection_name)
-        param = self._query_param()
-        # aquery_llm returns a dict with both the context string
-        # (llm_response.content) and the structured graph data (data.*).
-        # The legacy aquery() wrapper discards raw_data, so we can't use it.
-        # Dispatched onto this collection's OWN dedicated loop (not the
-        # generic _run_async) — see _CollectionEventLoop.
-        response = self.store._run_on_collection_loop(
-            self.collection_name, rag.aquery_llm(query, param=param)
-        )
+        try:
+            rag = self.store._get_rag_instance(self.collection_name)
+            param = self._query_param()
+            # aquery_llm returns a dict with both the context string
+            # (llm_response.content) and the structured graph data (data.*).
+            # The legacy aquery() wrapper discards raw_data, so we can't use it.
+            # Dispatched onto this collection's OWN dedicated loop (not the
+            # generic _run_async) — see _CollectionEventLoop.
+            response = self.store._run_on_collection_loop(
+                self.collection_name, rag.aquery_llm(query, param=param)
+            )
+        except Exception as exc:
+            self.store._record_retrieval_failure(self.collection_name, exc)
+            raise
         if page_marks_enabled():
             annotate_page_marks(response, self.collection_name)
         docs = _wrap_query_response(
@@ -2003,6 +2071,7 @@ class LightRAGRetriever(BaseRetriever):
         )
         _clamp_docs_to_token_budget(docs, self.max_total_tokens)
         logger.debug("[LightRAG retriever] query=%r mode=%s top_k=%d → %d doc(s)", query, self.query_mode, self.top_k, len(docs))
+        self.store._record_retrieval_success(self.collection_name)
         return docs
 
     async def _aget_relevant_documents(
@@ -2011,17 +2080,21 @@ class LightRAGRetriever(BaseRetriever):
         *,
         run_manager: Optional[AsyncCallbackManagerForRetrieverRun] = None,
     ) -> List[Document]:
-        # _aget_rag_instance builds/caches this collection's rag instance (and
-        # its dedicated loop) without blocking this coroutine's own loop.
-        rag = await self.store._aget_rag_instance(self.collection_name)
-        param = self._query_param()
-        # aquery_llm returns both context (llm_response.content) and graph
-        # data (data.*); the legacy aquery() wrapper discards raw_data.
-        # Dispatched onto this collection's OWN dedicated loop (not this
-        # coroutine's own loop) — see _CollectionEventLoop.
-        response = await self.store._arun_on_collection_loop(
-            self.collection_name, rag.aquery_llm(query, param=param)
-        )
+        try:
+            # _aget_rag_instance builds/caches this collection's rag instance (and
+            # its dedicated loop) without blocking this coroutine's own loop.
+            rag = await self.store._aget_rag_instance(self.collection_name)
+            param = self._query_param()
+            # aquery_llm returns both context (llm_response.content) and graph
+            # data (data.*); the legacy aquery() wrapper discards raw_data.
+            # Dispatched onto this collection's OWN dedicated loop (not this
+            # coroutine's own loop) — see _CollectionEventLoop.
+            response = await self.store._arun_on_collection_loop(
+                self.collection_name, rag.aquery_llm(query, param=param)
+            )
+        except Exception as exc:
+            self.store._record_retrieval_failure(self.collection_name, exc)
+            raise
         if page_marks_enabled():
             await asyncio.to_thread(annotate_page_marks, response, self.collection_name)
         docs = _wrap_query_response(
@@ -2035,6 +2108,7 @@ class LightRAGRetriever(BaseRetriever):
         )
         _clamp_docs_to_token_budget(docs, self.max_total_tokens)
         logger.debug("[LightRAG retriever] query=%r mode=%s top_k=%d → %d doc(s)", query, self.query_mode, self.top_k, len(docs))
+        self.store._record_retrieval_success(self.collection_name)
         return docs
 
 
@@ -2408,6 +2482,55 @@ class LightRAGStore(VectorStoreInterface):
         """Async twin of ``_run_on_collection_loop`` — schedules *coro* on the
         collection's dedicated loop without blocking the caller's own loop."""
         return await self._get_or_create_collection_loop(collection_name).arun(coro)
+
+    def _record_retrieval_failure(self, collection_name: str, exc: Exception) -> None:
+        """Passive service-health recording for a failed retrieval (no probing).
+
+        Coarse by design: the provider exception does not reveal which role failed, so
+        every query-time service of the silo is marked; a healthy one clears itself on
+        its next success. ``concerns_service`` keeps our own bugs off the services.
+        """
+        silo_id = _silo_id_from_collection(collection_name)
+        if not silo_id:
+            return
+        app_id = _silo_app_id(silo_id)
+        if _is_vector_storage_empty(exc):
+            _set_silo_error(silo_id, f"LightRAG index inconsistent: {exc}")
+            from utils.service_failure_errors import silo_index_inconsistent  # noqa: WPS433
+
+            raise silo_index_inconsistent(silo_id, str(exc), app_id=app_id) from exc
+        from models.ai_service import AIService  # noqa: WPS433
+        from models.embedding_service import EmbeddingService  # noqa: WPS433
+        from services.service_health_service import ServiceHealthService  # noqa: WPS433
+        from utils.provider_errors import classify_provider_error  # noqa: WPS433
+
+        err = classify_provider_error(exc, "Knowledge index (LightRAG)")
+        if not err.concerns_service or err.is_transient:
+            return
+        ServiceHealthService.record_failure(AIService, self.extract_service, err)
+        ServiceHealthService.record_failure(AIService, self.keywords_service, err)
+        ServiceHealthService.record_failure(EmbeddingService, self.embedding_service, err)
+        if not err.is_transient:
+            from utils.service_failure_errors import silo_service_failure  # noqa: WPS433
+
+            raise silo_service_failure(
+                silo_id, err, service_name=getattr(self.extract_service, "description", None),
+                app_id=app_id,
+            ) from exc
+
+    def _record_retrieval_success(self, collection_name: str) -> None:
+        """Clear silo/service failures after a successful retrieval (writes only when set)."""
+        silo_id = _silo_id_from_collection(collection_name)
+        if not silo_id:
+            return
+        from models.ai_service import AIService  # noqa: WPS433
+        from models.embedding_service import EmbeddingService  # noqa: WPS433
+        from services.service_health_service import ServiceHealthService  # noqa: WPS433
+
+        ServiceHealthService.record_success(AIService, self.extract_service)
+        ServiceHealthService.record_success(AIService, self.keywords_service)
+        ServiceHealthService.record_success(EmbeddingService, self.embedding_service)
+        _clear_silo_error_if_set(silo_id)
 
     def _get_rag_instance(self, collection_name: str, rebuilding_vector_storage: bool = False):
         """Return a cached ``LightRAG`` instance for *collection_name*.
@@ -3000,7 +3123,9 @@ class LightRAGStore(VectorStoreInterface):
         # Now drop the cached instance and tear down its dedicated loop/thread
         # (unchanged behaviour: only the strict wipe below keeps the instance).
         self._rag_instances.pop(collection_name, None)
-        self._init_locks.pop(collection_name, None)
+        # Keep _init_locks: popping it while a concurrent builder holds the lock lets a
+        # fresh build race the wipe (deleted silo resurrected). The lock dict is bounded
+        # by silo count, so not popping costs nothing.
         if self._fingerprint is not None:
             _SHARED_RUNTIME.fingerprints.pop(collection_name, None)
         collection_loop = self._collection_loops.pop(collection_name, None)
@@ -3448,11 +3573,16 @@ class LightRAGStore(VectorStoreInterface):
         """
         from lightrag.base import QueryParam  # noqa: WPS433
 
-        rag = await self._aget_rag_instance(collection_name)
-        param = QueryParam(mode=mode, top_k=top_k, only_need_context=True)
-        response = await self._arun_on_collection_loop(
-            collection_name, rag.aquery_llm(query, param=param)
-        )
+        try:
+            rag = await self._aget_rag_instance(collection_name)
+            param = QueryParam(mode=mode, top_k=top_k, only_need_context=True)
+            response = await self._arun_on_collection_loop(
+                collection_name, rag.aquery_llm(query, param=param)
+            )
+        except Exception as exc:
+            self._record_retrieval_failure(collection_name, exc)
+            raise
+        self._record_retrieval_success(collection_name)
 
         if isinstance(response, dict):
             raw_data = response

@@ -1,12 +1,12 @@
-from typing import Union, List, Dict, Any, Optional, Set, Tuple
+from typing import Union, List, Dict, Any, Optional, Set, Tuple, get_args
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 import config
 from models.agent import Agent, AgentSkill, DEFAULT_AGENT_TEMPERATURE, DEFAULT_MEMORY_SUMMARIZE_THRESHOLD, DEFAULT_PROMPT_TEMPLATE
 from models.ocr_agent import OCRAgent
 from models.skill import Skill
 from models.system_one_agent import SystemOneAgent
-from schemas.agent_schemas import AgentListItemSchema, AgentDetailSchema
+from schemas.agent_schemas import AgentListItemSchema, AgentDetailSchema, LightRAGQueryMode
 from repositories.agent_repository import AgentRepository
 from repositories.skill_repository import SkillRepository
 from services.metadata_values_cache_service import MetadataValuesCacheService
@@ -15,6 +15,7 @@ from models.middleware import AgentMiddleware, MiddlewareType
 from repositories.app_repository import AppRepository
 from services.a2a_server.lifecycle_service import schedule_owner_purge
 from services.service_lifecycle_service import ServiceLifecycleService
+from services.service_health_service import ServiceHealthService
 from utils import a2a_config
 from repositories.system_one_service_repository import SystemOneServiceRepository
 from schemas.system_one_schemas import DEFAULT_MAX_STATE_CHARS, MAX_STATE_CHARS_ERROR, MIN_MAX_STATE_CHARS, QuestionList, questions_error_message
@@ -23,6 +24,7 @@ from utils.logger import get_logger
 from types import SimpleNamespace
 
 logger = get_logger(__name__)
+
 
 LIGHTRAG_ROUTER_SKILL_NAME = "LightRAG Query Router"
 
@@ -263,6 +265,19 @@ class AgentService:
         # Dependency warnings: one lookup context for the whole list, never per agent.
         lifecycle_ctx = ServiceLifecycleService.build_context(db, app_id, all_agents=True)
 
+        # Silo health for the whole list in one batched query (never per agent).
+        silo_ids = {agent.silo_id for agent in agents if getattr(agent, "silo_id", None)}
+        silos_by_id = {}
+        if silo_ids:
+            from models.silo import Silo  # noqa: WPS433
+
+            silos_by_id = {
+                s.silo_id: s
+                for s in db.query(Silo).options(joinedload(Silo.embedding_service), joinedload(Silo.extract_service),
+                         joinedload(Silo.keywords_service))
+                .filter(Silo.silo_id.in_(silo_ids)).all()
+            }
+
         result = []
         for agent in agents:
             # Get AI service details if agent has one
@@ -296,6 +311,8 @@ class AgentService:
                 lifecycle_warnings=ServiceLifecycleService.warnings_for_agent(
                     lifecycle_ctx.agent_refs.get(agent.agent_id), lifecycle_ctx
                 ),
+                service_health=ServiceHealthService.build_health(("ai_service", ai_service_info)),
+                silo_health=ServiceHealthService.build_silo_health(silos_by_id.get(getattr(agent, "silo_id", None))),
             ))
 
         return result
@@ -381,6 +398,9 @@ class AgentService:
 
         return AgentDetailSchema(
             agent_id=agent.agent_id,
+            service_health=ServiceHealthService.build_health(
+                ("ai_service", getattr(agent, "ai_service", None)),
+            ),
             name=agent.name or "",
             description=getattr(agent, 'description', '') or "",
             system_prompt=getattr(agent, 'system_prompt', '') or "",
@@ -1170,7 +1190,11 @@ class AgentService:
 
         enable_ci_value = data.get('enable_code_interpreter', False)
         agent.enable_code_interpreter = bool(enable_ci_value)
-        agent.is_knowledge_router = bool(data.get('is_knowledge_router', False))
+        # Gated on presence (like skill_router_enabled below): the public API route builds
+        # its update dict via model_dump(exclude_unset=True), so a partial update must leave
+        # these untouched instead of silently resetting them.
+        if 'is_knowledge_router' in data:
+            agent.is_knowledge_router = bool(data['is_knowledge_router'])
 
         # Gated on presence (unlike the sibling enable_code_interpreter field above): the
         # public API route builds its update dict via model_dump(exclude_unset=True), so
@@ -1200,7 +1224,15 @@ class AgentService:
             agent.vision_system_prompt = data.get('vision_system_prompt')
             agent.text_system_prompt = data.get('text_system_prompt')
 
-        agent.lightrag_query_mode = data.get('lightrag_query_mode')
+        # Same presence gate: a partial public PATCH must not reset the query mode.
+        # Free-string values would only fail at query time, so validate at save time.
+        if 'lightrag_query_mode' in data:
+            value = data['lightrag_query_mode']
+            if value is not None and value not in get_args(LightRAGQueryMode):
+                raise ValueError(
+                    f"lightrag_query_mode must be one of: {', '.join(get_args(LightRAGQueryMode))}"
+                )
+            agent.lightrag_query_mode = value
 
         # Media processing configuration (playground media upload). Only touch
         # each field when its key is present in the payload, so callers that

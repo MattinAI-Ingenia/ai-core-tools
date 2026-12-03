@@ -25,6 +25,45 @@
     "label": "Sistema",
     "tooltip": "Servicio de plataforma gestionado por los administradores del sistema"
   },
+  "serviceFailure": {
+    "contactIt": "Contacta con tu administrador.",
+    "repairLink": "Revisar la configuración",
+    "badge": "Fallo de servicio",
+    "embeddingFixLink": "Arreglar el servicio de embeddings",
+    "sourceAiService": "Servicio de IA",
+    "sourceEmbeddingService": "Servicio de embeddings",
+    "sourceKnowledgeBase": "Base de conocimiento",
+    "badgeTooltip": "{{source}}: {{message}}",
+    "avoidUsing": "Este servicio está fallando; mejor no usarlo hasta que se arregle. Motivo: {{message}}",
+    "configWarningTitle": "{{source}} está fallando"
+  },
+  "siloRebuild": {
+    "title": "Regenerar vectores",
+    "description": "Reconstruye el índice de vectores de este silo a partir de su grafo de conocimiento cuando el índice es inconsistente (por ejemplo tras un fallo de almacenamiento). Usa el servicio de embeddings del silo.",
+    "entities": "Entidades",
+    "relationships": "Relaciones",
+    "chunks": "Chunks",
+    "tokens": "Tokens estimados",
+    "time": "Tiempo estimado",
+    "cost": "Coste estimado",
+    "costUnknown": "No disponible para este modelo",
+    "estimateFailed": "No se pudo calcular la estimación.",
+    "startButton": "Regenerar ahora",
+    "confirmTitle": "¿Regenerar los vectores?",
+    "confirmMessage": "Los vectores actuales se eliminan y todo se vuelve a calcular a partir del grafo de conocimiento. Consume tokens de embeddings y las búsquedas fallarán hasta que termine.",
+    "startFailed": "No se pudo iniciar la regeneración.",
+    "running": "Regenerando vectores…",
+    "progress": "{{stage}}: lote {{done}} de {{total}}",
+    "stage_entities": "Entidades",
+    "stage_relationships": "Relaciones",
+    "stage_chunks": "Chunks",
+    "minutes_one": "~{{count}} min",
+    "minutes_other": "~{{count}} min",
+    "seconds_one": "~{{count}} s",
+    "seconds_other": "~{{count}} s",
+    "done": "Vectores regenerados correctamente.",
+    "statusUnavailable": "No se pudo comprobar el estado de la regeneración durante un rato. Sigue intentándolo; si persiste, recarga la página."
+  },
   "readOnlyBanner": {
     "title": "Modo de solo lectura:",
     "description": "Solo los usuarios con el rol de {{minRole}} pueden modificar esta configuración. Tienes acceso de {{userRole}}."
@@ -681,10 +720,22 @@
       },
       "whenFound": "Al encontrar datos",
       "strategies": {
-        "redact": { "label": "Redactar", "hint": "Sustituir por [REDACTED_EMAIL]" },
-        "mask": { "label": "Enmascarar", "hint": "Conservar los últimos caracteres, p. ej., ****-1234" },
-        "hash": { "label": "Aplicar hash", "hint": "Sustituir por un hash estable" },
-        "block": { "label": "Bloquear", "hint": "Detener la ejecución al encontrar datos personales" }
+        "redact": {
+          "label": "Redactar",
+          "hint": "Sustituir por [REDACTED_EMAIL]"
+        },
+        "mask": {
+          "label": "Enmascarar",
+          "hint": "Conservar los últimos caracteres, p. ej., ****-1234"
+        },
+        "hash": {
+          "label": "Aplicar hash",
+          "hint": "Sustituir por un hash estable"
+        },
+        "block": {
+          "label": "Bloquear",
+          "hint": "Detener la ejecución al encontrar datos personales"
+        }
       },
       "applyTo": "Aplicar a",
       "userMessages": "Mensajes de usuario",
@@ -1642,8 +1693,12 @@
         "title": "Eliminar archivo",
         "message": "¿Seguro que quieres eliminar \"{{name}}\"? Esta acción no se puede deshacer."
       },
-      "createFolder": { "title": "Crear carpeta" },
-      "renameFolder": { "title": "Cambiar nombre de carpeta" },
+      "createFolder": {
+        "title": "Crear carpeta"
+      },
+      "renameFolder": {
+        "title": "Cambiar nombre de carpeta"
+      },
       "deleteFolder": {
         "title": "Eliminar carpeta",
         "message": "¿Seguro que quieres eliminar la carpeta \"{{name}}\"? También se eliminarán todos los archivos y subcarpetas que contiene."
@@ -1652,13 +1707,21 @@
         "title": "Eliminar contenido multimedia",
         "message": "¿Seguro que quieres eliminar \"{{name}}\"? Esta acción no se puede deshacer."
       },
-      "moveFolder": { "title": "Mover carpeta" },
-      "moveMedia": { "title": "Mover contenido multimedia" },
-      "moveFile": { "title": "Mover archivo" },
+      "moveFolder": {
+        "title": "Mover carpeta"
+      },
+      "moveMedia": {
+        "title": "Mover contenido multimedia"
+      },
+      "moveFile": {
+        "title": "Mover archivo"
+      },
       "moveTo": "Mover \"{{name}}\" a:",
       "folderName": "Nombre de la carpeta",
       "folderNamePlaceholder": "Introduce el nombre de la carpeta",
-      "uploadMedia": { "title": "Subir contenido multimedia" }
+      "uploadMedia": {
+        "title": "Subir contenido multimedia"
+      }
     },
     "upload": {
       "file": "Subir archivo",
@@ -3312,7 +3375,8 @@
       "embeddingServiceRequired": "Obligatorio: selecciona el servicio de embeddings para generar vectores.",
       "vectorDatabaseImmutable": "La base de datos vectorial no se puede cambiar después de crear el silo.",
       "configureVectorDatabase": "No hay bases de datos vectoriales disponibles. Configura un backend para silos antes de continuar.",
-      "vectorDatabaseRequired": "Obligatorio: selecciona el motor de almacenamiento que guardará los vectores de este silo."
+      "vectorDatabaseRequired": "Obligatorio: selecciona el motor de almacenamiento que guardará los vectores de este silo.",
+      "embeddingServiceSwappable": "En un silo LightRAG puedes cambiar el servicio de embeddings: guarda y después regenera los vectores para reindexar todo con el nuevo modelo."
     },
     "media": {
       "title": "Vídeo y audio",
@@ -3364,7 +3428,12 @@
       "description": "Los silos personalizados son contenedores de almacenamiento vectorial que permiten buscar y recuperar información semánticamente. Guardan embeddings de documentos para que los agentes de IA encuentren información relevante con rapidez.",
       "embeddingService": "Obligatorio para convertir texto en vectores.",
       "metadataDefinition": "Datos estructurados opcionales para filtrar y organizar."
-    }
+    },
+    "embeddingOriginal": "original",
+    "embeddingSwapWarning": "Has cambiado el servicio de embeddings pero aún no lo has guardado. «Regenerar vectores» usa el servicio de embeddings guardado, no esta selección: pulsa primero «Actualizar silo» y después regenera. Regenerar re-incrusta todo el silo (tokens de embeddings, mira la estimación del panel); hasta entonces las consultas siguen usando los embeddings antiguos.",
+    "embeddingOriginalLabel": "Original:",
+    "vectorStateMissingTitle": "Los vectores no coinciden con el grafo",
+    "vectorStateMissingBody": "El grafo tiene {{entities}} entidades, {{relations}} relaciones y {{chunks}} fragmentos, pero el almacén de vectores solo conserva {{vecEntities}}/{{vecRelations}}/{{vecChunks}}. Regenera los vectores para restaurar la búsqueda."
   },
   "silosPage": {
     "title": "Silos",
@@ -4672,7 +4741,12 @@
     "waitingForResult": "esperando el resultado…",
     "waitingForApproval": "esperando tu aprobación…",
     "completed": "Completada",
-    "labels": { "code": "Código", "input": "Entrada", "output": "Salida", "reason": "Motivo" }
+    "labels": {
+      "code": "Código",
+      "input": "Entrada",
+      "output": "Salida",
+      "reason": "Motivo"
+    }
   },
   "playgroundMedia": {
     "title": "Subir contenido multimedia",
@@ -5227,7 +5301,10 @@
       "serviceRetired": "El modelo seleccionado ha llegado a su fin de servicio. Elige otro modelo e inténtalo de nuevo.",
       "conversationBusy": "Esta conversación sigue respondiendo a un mensaje anterior. Espera a que termine e inténtalo de nuevo. Tu mensaje se ha conservado en el cuadro de texto.",
       "stepLimitReached": "El asistente se quedó sin pasos antes de terminar. Tu conversación y los archivos creados hasta ahora se han conservado: escribe «continúa» para que siga.",
-      "tooManyFiles": "Demasiados archivos en un mensaje. Envía menos archivos cada vez."
+      "tooManyFiles": "Demasiados archivos en un mensaje. Envía menos archivos cada vez.",
+      "agentServiceFailed": "El servicio de IA del agente falló. Se registró el fallo; inténtalo más tarde o revisa la configuración del servicio.",
+      "siloServiceFailed": "El servicio del silo RAG falló. Se registró el fallo; inténtalo más tarde o revisa la configuración del silo.",
+      "siloIndexInconsistent": "El índice vectorial del silo es inconsistente. Un administrador puede regenerar los vectores desde la página del silo."
     }
   },
   "systemOne": {
