@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
+import os
 import re
 import shutil
 import threading
@@ -418,10 +420,10 @@ _FULL_DOC_ID_RESOURCE_RE = re.compile(r"^res(\d+)(?:-p\d+)?$")
 
 # Trailing "(p. N)" already baked into an old-shape file_path label — used by
 # _page_label to avoid double-appending the page when rebuilding the label.
-_PAGE_SUFFIX_RE = re.compile(r"\s\(p\. \d+\)$")
+_PAGE_SUFFIX_RE = re.compile(r"\s\(p\. \d+(?:-\d+)?\)$")
 
 
-def _page_label(file_path: str, page: Optional[int]) -> str:
+def _page_label(file_path: str, page: Optional[int], page_end: Optional[int] = None) -> str:
     """Human-readable source label with the page appended, idempotently.
 
     Returns *file_path* unchanged when there is no page to add, when it
@@ -434,7 +436,145 @@ def _page_label(file_path: str, page: Optional[int]) -> str:
     """
     if page is None or not file_path or file_path == "unknown_source" or _PAGE_SUFFIX_RE.search(file_path):
         return file_path
+    if page_end and page_end != page:
+        return f"{file_path} (p. {page}-{page_end})"
     return f"{file_path} (p. {page})"
+
+
+# --- Page marks inside the chunk text the LLM reads (LIGHTRAG_PAGE_MARKS) ----
+# A chunk's id carries the page where it STARTS; a chunk that crosses a page
+# boundary is then cited with the wrong page. The full marked text is kept in
+# lightrag_doc_full, so at query time we find each cited chunk inside it, add
+# "[p.N]" at every page boundary inside the chunk, and swap that text into
+# LightRAG's context string (one JSON object per line, see
+# lightrag.utils.render_chunks_context_text).
+def page_marks_enabled() -> bool:
+    return os.getenv("LIGHTRAG_PAGE_MARKS", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def mark_chunk_pages(clean: str, starts: List[Tuple[int, int]], content: str) -> Optional[Tuple[int, int, str]]:
+    """``(first_page, last_page, marked_content)`` for *content* inside *clean*.
+
+    ``clean``/``starts`` come from ``strip_page_markers``. ``None`` when the
+    chunk text is not found. ``marked_content`` is *content* itself when no page
+    boundary falls inside it.
+    """
+    start = clean.find(content) if content else -1
+    if start < 0:
+        return None
+    end = start + len(content)
+    offsets = [o for o, _ in starts]
+    first = starts[bisect_right(offsets, start) - 1][1]
+    inside = [(o, p) for o, p in starts if start < o < end]
+    marked = content
+    for offset, page in reversed(inside):
+        cut = offset - start
+        marked = f"{marked[:cut]}\n[p.{page}]\n{marked[cut:]}"
+    return first, (inside[-1][1] if inside else first), marked
+
+
+def _load_marked_doc(workspace: str, doc_id: str) -> Optional[Tuple[str, List[Tuple[int, int]]]]:
+    from db.database import SessionLocal  # noqa: WPS433
+    from sqlalchemy import text  # noqa: WPS433
+
+    db = SessionLocal()
+    try:
+        row = db.execute(
+            text("SELECT content FROM lightrag_doc_full WHERE workspace = :ws AND id = :id"),
+            {"ws": workspace, "id": doc_id},
+        ).first()
+    finally:
+        db.close()
+    if not row or not row[0]:
+        return None
+    clean, starts = strip_page_markers(row[0])
+    return (clean, starts) if starts else None
+
+
+def annotate_page_marks(response: Any, workspace: str) -> None:
+    """Mutate an ``aquery_llm`` response: ``[p.N]`` marks in the context, ``page_end`` on chunks.
+
+    Best effort: any failure leaves the response untouched.
+    """
+    try:
+        if not isinstance(response, dict):
+            return
+        llm = response.get("llm_response")
+        chunks = (response.get("data") or {}).get("chunks") if isinstance(response.get("data"), dict) else None
+        if not isinstance(llm, dict) or not chunks or not llm.get("content"):
+            return
+        context, docs = llm["content"], {}
+        for chunk in chunks:
+            match = CHUNK_ID_RESOURCE_PAGE_RE.match(chunk.get("chunk_id") or chunk.get("id") or "")
+            content = chunk.get("content") or ""
+            if not (match and match.group(2) and content):
+                continue
+            doc_id = f"res{match.group(1)}"
+            if doc_id not in docs:
+                docs[doc_id] = _load_marked_doc(workspace, doc_id)
+            if not docs[doc_id]:
+                continue
+            result = mark_chunk_pages(*docs[doc_id], content)
+            if not result:
+                continue
+            first, last, marked = result
+            if last == first:
+                continue
+            old = json.dumps(content, ensure_ascii=False)[1:-1]
+            if old in context:
+                context = context.replace(old, json.dumps(marked, ensure_ascii=False)[1:-1], 1)
+                chunk["page_end"] = last
+        llm["content"] = context
+        logger.info("[LightRAG] page marks: %d of %d chunk(s) crossed a page", sum(1 for c in chunks if c.get("page_end")), len(chunks))
+    except Exception:  # noqa: BLE001 — never break retrieval for a label
+        logger.warning("[LightRAG] page marks skipped", exc_info=True)
+
+
+def _needle_regex(texts) -> Optional["re.Pattern"]:
+    """Regex matching any of *texts* the way the literal coverage search does:
+    separators (spaces, hyphens, line breaks) match any run of them, and the
+    match starts at a word start."""
+    parts = []
+    for text in texts:
+        tokens = [t for t in re.split(r"[\s\-]+", text or "") if t]
+        if tokens:
+            parts.append("[\\s-]+".join(re.escape(t) for t in tokens))
+    return re.compile(r"(?<!\w)(?:" + "|".join(parts) + ")", re.IGNORECASE) if parts else None
+
+
+def refine_snippet_pages(grouped: Dict[Any, list], workspace: str, needles, excerpts=None) -> Dict[Any, list]:
+    """Coverage snippets carry the page where their chunk STARTS; return them with
+    the page where the searched text (or, for semantic hits, the shown window)
+    actually is. (label, content, page, chunk_id) tuples in, same shape out.
+    Best effort: a snippet whose text is not found keeps its page."""
+    needles = [needles] if isinstance(needles, str) else list(needles or [])
+    needle_re = _needle_regex(needles)
+    excerpts, docs, out = excerpts or {}, {}, {}
+    for resource_id, snippets in grouped.items():
+        refined = []
+        for snippet in snippets:
+            label, content, page, chunk_id = snippet[:4]
+            try:
+                if page is not None and chunk_id and content:
+                    if resource_id not in docs:
+                        docs[resource_id] = _load_marked_doc(workspace, f"res{resource_id}")
+                    window = (excerpts.get(chunk_id) or excerpts.get(label) or "").strip("\u2026 ")[:60]
+                    doc = docs[resource_id]
+                    for pattern in (needle_re, _needle_regex([window])):
+                        match = pattern.search(content) if pattern else None
+                        base = doc[0].find(content) if doc else -1
+                        if match and base >= 0:
+                            offsets = [o for o, _ in doc[1]]
+                            new_page = doc[1][bisect_right(offsets, base + match.start()) - 1][1]
+                            if new_page != page:
+                                label = _page_label(_PAGE_SUFFIX_RE.sub("", label), new_page)
+                                page = new_page
+                            break
+            except Exception:  # noqa: BLE001 - a label must never break coverage
+                logger.warning("[LightRAG] coverage page refine skipped", exc_info=True)
+            refined.append((label, content, page, chunk_id) + tuple(snippet[4:]))
+        out[resource_id] = refined
+    return out
 
 
 def _group_chunk_rows(
@@ -1851,6 +1991,8 @@ class LightRAGRetriever(BaseRetriever):
         response = self.store._run_on_collection_loop(
             self.collection_name, rag.aquery_llm(query, param=param)
         )
+        if page_marks_enabled():
+            annotate_page_marks(response, self.collection_name)
         docs = _wrap_query_response(
             response,
             self.query_mode,
@@ -1879,6 +2021,8 @@ class LightRAGRetriever(BaseRetriever):
         response = await self.store._arun_on_collection_loop(
             self.collection_name, rag.aquery_llm(query, param=param)
         )
+        if page_marks_enabled():
+            await asyncio.to_thread(annotate_page_marks, response, self.collection_name)
         docs = _wrap_query_response(
             response,
             self.query_mode,
@@ -2090,12 +2234,15 @@ def _normalize_lightrag_graph(raw_data: dict, name_map: Optional[Dict[str, str]]
             "content": c.get("content") or c.get("text") or "",
             "file_path": c.get("file_path", ""),
         }
+        page_end = c.get("page_end")
         match = CHUNK_ID_RESOURCE_PAGE_RE.match(chunk_id)
         if match:
             entry["resource_id"] = int(match.group(1))
             if match.group(2):
                 entry["page"] = int(match.group(2))
-                entry["file_path"] = _page_label(entry["file_path"], entry["page"])
+                entry["file_path"] = _page_label(entry["file_path"], entry["page"], page_end)
+                if page_end:
+                    entry["page_end"] = page_end
         chunks.append(entry)
 
     return {

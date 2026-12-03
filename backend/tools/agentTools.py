@@ -231,6 +231,7 @@ def _create_coverage_tool(
             try:
                 from services.silo_service import SiloService
                 from db.database import SessionLocal
+                from tools.vector_stores.lightrag_store import page_marks_enabled
 
                 resolved_doc_filter = None
                 if doc:
@@ -285,6 +286,12 @@ def _create_coverage_tool(
                         semantic_chunks_fn=_semantic_chunks,
                         rerank_fn=_build_rerank_func(),
                         excerpts_out=excerpts,
+                    )
+
+                if grouped and term and page_marks_enabled():
+                    from tools.vector_stores.lightrag_store import refine_snippet_pages
+                    grouped = await asyncio.to_thread(
+                        refine_snippet_pages, grouped, f"silo_{silo_id}", search_term, excerpts,
                     )
 
                 if not grouped:
@@ -2937,6 +2944,12 @@ _SEARCH_ERROR_MSG = "The knowledge base search failed; try rephrasing or removin
 # turn with several retrieval calls (e.g. multi-silo) still resolves correctly.
 _CITATION_EXCERPT_CHARS = 240
 
+_PAGE_MARK_NOTE = (
+    "Some source texts contain [p.N] markers: the text after a marker is on page N. "
+    "When you state a page, use the page of the marker just before the text you used "
+    "(a source labelled 'p. 3-4' spans both pages)."
+)
+
 _CITATION_INSTRUCTION = (
     "The knowledge base returned the numbered sources below. When a sentence in "
     "your answer uses information from a source, append an inline citation "
@@ -2999,10 +3012,12 @@ def _append_lightrag_citation_sources(
     """
     counter = offset if offset is not None else [0]
     lines: List[str] = []
+    has_marks = False
     for doc in docs:
         raw = (doc.metadata or {}).get("lightrag_raw_data") or {}
         data = raw.get("data") or {}
         for chunk in (data.get("chunks") or []):
+            has_marks = has_marks or bool(chunk.get("page_end"))
             counter[0] += 1
             src = chunk.get("file_path") or "Unknown source"
             if labels and chunk.get("resource_id") in labels:
@@ -3012,7 +3027,8 @@ def _append_lightrag_citation_sources(
     if not lines:
         return content
     content = _strip_lightrag_references(content)
-    return f"{content}\n\n{_CITATION_INSTRUCTION}\n\n" + "\n".join(lines)
+    note = f" {_PAGE_MARK_NOTE}" if has_marks else ""
+    return f"{content}\n\n{_CITATION_INSTRUCTION}{note}\n\n" + "\n".join(lines)
 
 
 def _format_docs_with_metadata(docs: List[Document]) -> str:
