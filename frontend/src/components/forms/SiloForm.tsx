@@ -1,6 +1,6 @@
 import Alert from '../ui/Alert';
 import { FormActions } from '../ui/FormActions';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, type ReactNode } from 'react';
 import { useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Info } from 'lucide-react';
@@ -102,9 +102,11 @@ interface SiloFormProps {
   silo?: Silo;
   onSubmit: (data: SiloFormData) => Promise<void>;
   onCancel: () => void;
+  /** Rendered right above the Update/Cancel buttons (e.g. the vector repair panel). */
+  children?: ReactNode;
 }
 
-function SiloForm({ silo, onSubmit, onCancel}: Readonly<SiloFormProps>) {
+function SiloForm({ silo, onSubmit, onCancel, children }: Readonly<SiloFormProps>) {
   const { t } = useTranslation('common');
   const { appId } = useParams();
   const [formData, setFormData] = useState<SiloFormData>({
@@ -579,6 +581,8 @@ function SiloForm({ silo, onSubmit, onCancel}: Readonly<SiloFormProps>) {
           {error && (
             <Alert type="error" message={error} />
           )}
+
+          {children}
 
           {/* Action Buttons */}
           <FormActions

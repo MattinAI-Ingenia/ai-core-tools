@@ -253,15 +253,16 @@ function SiloFormPage() {
         silo={silo || undefined}
         onSubmit={handleSubmit}
         onCancel={handleCancel}
-      />
-
-      {isEditing && !needsRepair && appId && silo?.vector_db_type === 'LIGHTRAG' && siloId && (
-        <SiloRebuildPanel
-          appId={Number.parseInt(appId, 10)}
-          siloId={Number.parseInt(siloId, 10)}
-          onComplete={() => void loadSilo(Number.parseInt(siloId, 10))}
-        />
-      )}
+      >
+        {/* Healthy silo: the repair panel is an advanced action, right above Update/Cancel. */}
+        {isEditing && !needsRepair && appId && silo?.vector_db_type === 'LIGHTRAG' && siloId && (
+          <SiloRebuildPanel
+            appId={Number.parseInt(appId, 10)}
+            siloId={Number.parseInt(siloId, 10)}
+            onComplete={() => void loadSilo(Number.parseInt(siloId, 10))}
+          />
+        )}
+      </SiloForm>
     </div>
   );
 }
