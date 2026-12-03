@@ -63,17 +63,21 @@ export function selectableServiceOptions<T extends ServiceOptionLike>(
 /** Option text: `label` (default the service name) plus "(retired)" / "(ends <date>)" when applicable. */
 export function serviceOptionLabel(option: ServiceOptionLike, label: string = option.name): string {
   // A native <option> cannot be styled or right-aligned: the failure mark is a trailing glyph.
-  const failing = option.last_error ? ` ${FAILING_MARK}` : '';
+  let text = label;
   if (option.lifecycle_status === 'retired') {
-    return `${label} ${SERVICE_LIFECYCLE_STRINGS.optionRetired}${failing}`;
+    text = `${label} ${SERVICE_LIFECYCLE_STRINGS.optionRetired}`;
+  } else if (option.lifecycle_status === 'deprecated' && option.end_of_service_at) {
+    text = `${label} ${SERVICE_LIFECYCLE_STRINGS.optionEnds(formatEndOfServiceDate(option.end_of_service_at))}`;
   }
-  if (option.lifecycle_status === 'deprecated' && option.end_of_service_at) {
-    return `${label} ${SERVICE_LIFECYCLE_STRINGS.optionEnds(formatEndOfServiceDate(option.end_of_service_at))}${failing}`;
-  }
-  return `${label}${failing}`;
+  return withFailingMark(text, !!option.last_error);
 }
 
-export const FAILING_MARK = '⚠';
+const FAILING_MARK = '⚠';
+
+/** `label ⚠` when `failing` (the one place the failure glyph is appended). */
+export function withFailingMark(label: string, failing: boolean): string {
+  return failing ? `${label} ${FAILING_MARK}` : label;
+}
 
 /** True when the picked day is today or earlier (UTC), i.e. saving retires the service now. */
 export function isDateInputRetiredNow(value: string): boolean {

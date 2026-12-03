@@ -13,7 +13,7 @@ import { Badge,ProviderBadge } from '../components/ui/Badge';
 import { TagInput } from '../components/ui/TagInput';
 import { Tabs } from '../components/ui/Tabs';
 import { ServiceOptionStatus, serviceStatusId } from '../components/ui/ServiceOptionStatus';
-import { FAILING_MARK, selectableServiceOptions, serviceOptionLabel, type ServiceOptionLike } from '../utils/serviceLifecycle';
+import { selectableServiceOptions, serviceOptionLabel, withFailingMark, type ServiceOptionLike } from '../utils/serviceLifecycle';
 import type { TabItem } from '../components/ui/Tabs';
 import RagConfigSection from '../components/forms/RagConfigSection';
 import type { RagConfigValue, RagFixedFilter, RagKMode, RagSearchType } from '../components/forms/RagConfigSection';
@@ -1298,7 +1298,7 @@ function AgentFormPage() {
                             { value: '', label: t('agentFormPage.configuration.selectKnowledgeBase') },
                             ...(agent?.silos.map((silo) => ({
                               value: silo.silo_id,
-                              label: silo.health?.status === 'warning' ? `${silo.name} ${FAILING_MARK}` : silo.name,
+                              label: withFailingMark(silo.name, silo.health?.status === 'warning'),
                             })) ?? []),
                           ]}
                         />

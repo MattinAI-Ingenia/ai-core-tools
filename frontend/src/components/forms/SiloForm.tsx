@@ -13,7 +13,7 @@ import {
 import { LightRAGModelHints } from './LightRAGModelHints';
 import { LightRAGAdvancedSettings, sanitizeEntityTypesList } from './LightRAGAdvancedSettings';
 import { ServiceOptionStatus, serviceStatusId } from '../ui/ServiceOptionStatus';
-import { FAILING_MARK, selectableServiceOptions, serviceOptionLabel, type ServiceOptionLike } from '../../utils/serviceLifecycle';
+import { selectableServiceOptions, serviceOptionLabel, withFailingMark, type ServiceOptionLike } from '../../utils/serviceLifecycle';
 import { selectedFailure, ServiceFailureNote } from '../ui/ServiceFailureNote';
 import { MediaServicesFields } from './MediaServicesFields';
 import { FormField, FormSelect } from '../ui/FormField';
@@ -503,7 +503,7 @@ function SiloForm({ silo, onSubmit, onCancel, children }: Readonly<SiloFormProps
                         <option value="">{placeholder}</option>
                         {aiServices.map((service: AIServiceOption) => (
                           <option key={service.service_id} value={service.service_id}>
-                            {service.is_system ? t('lightrag.serviceRoles.systemService', { name: service.name }) : service.name}{service.provider ? ` (${service.provider})` : ''}{service.last_error ? ` ${FAILING_MARK}` : ''}
+                            {withFailingMark(`${service.is_system ? t('lightrag.serviceRoles.systemService', { name: service.name }) : service.name}${service.provider ? ` (${service.provider})` : ''}`, !!service.last_error)}
                           </option>
                         ))}
                       </select>

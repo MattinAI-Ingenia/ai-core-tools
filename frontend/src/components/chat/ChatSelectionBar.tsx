@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Bot, BookOpen, Plug, Zap } from 'lucide-react';
 
 import { CompactSelectPopover, type CompactSelectOption } from '../ui/CompactSelectPopover';
-import { FAILING_MARK, serviceOptionLabel } from '../../utils/serviceLifecycle';
+import { serviceOptionLabel, withFailingMark } from '../../utils/serviceLifecycle';
 import type { LifecycleStatus } from '../../types/services';
 import type { ChatOptions, ChatSelection } from '../../types/appChat';
 import type { ChatSelectionAction } from './chatSelection';
@@ -57,7 +57,7 @@ function ChatSelectionBarComponent({ options, selection, dispatch, disabled = fa
         const failing = silo.health?.status === 'warning' ? silo.health.message : undefined;
         return {
           value: String(silo.silo_id),
-          label: failing ? `${name} ${FAILING_MARK}` : name,
+          label: withFailingMark(name, failing),
           description: failing ?? (silo.source_name && silo.source_name !== name ? silo.source_name : undefined),
           group: t(`appChat.sourceTypes.${silo.source_type}`),
           disabled: !!silo.disabled_reason,

@@ -16,8 +16,7 @@ import Alert from '../components/ui/Alert';
 import ButtonApp from '../components/ui/ButtonApp';
 import BackgroundImage from '../components/ui/BackgroundImage';
 import { LoadingState } from '../components/ui/LoadingState';
-import type { ServiceLifecycleWarning } from '../types/services';
-import type { ServiceHealth } from '../types/services';
+import type { ServiceHealth, ServiceLifecycleWarning } from '../types/services';
 import ServiceLifecycleAlert from '../components/services/ServiceLifecycleAlert';
 import ServiceHealthBadge from '../components/services/ServiceHealthBadge';
 
