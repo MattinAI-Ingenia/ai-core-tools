@@ -17,8 +17,9 @@ from db.database import SessionLocal
 from models.memory import Memory
 from repositories.ai_service_repository import AIServiceRepository
 from repositories.embedding_service_repository import EmbeddingServiceRepository
+from repositories.internal_chat_repository import set_local_timeouts
 from repositories.memory_repository import MemoryRepository
-from tools.memory.settings import effective_description
+from tools.memory.settings import can_read, can_write, effective_access, effective_description
 from schemas.memory_schemas import (
     MemoryAgentRefSchema,
     MemoryCreateSchema,
@@ -116,8 +117,9 @@ class MemoryService:
     def _detail(db: Session, memory: Memory) -> MemoryDetailSchema:
         """Detail with explicit queries (never the lazy ``silos`` / ``agent_associations`` relationships)."""
         silos = MemoryRepository.count_silos_for_memory(db, memory.memory_id, memory.app_id)
-        agents = [MemoryAgentRefSchema(agent_id=i, name=n)
-                  for i, n in MemoryRepository.list_agents_for_memory(db, memory.memory_id, memory.app_id)]
+        agents = [MemoryAgentRefSchema(agent_id=i, name=n, access=a,
+                                       effective_access=effective_access(a, memory.default_access))
+                  for i, n, a in MemoryRepository.list_agents_for_memory(db, memory.memory_id, memory.app_id)]
         detail = MemoryDetailSchema.model_validate(memory)
         detail.silo_count = silos
         detail.agent_count = len(agents)
@@ -344,7 +346,10 @@ class MemoryService:
             ValidationError: scope / vector_db_type / embedding_service_id differ from the current value,
                 or the AI service is missing, foreign or newly selected while retired.
             MemoryConflictError: name already used.
-            MemoryDescriptionRequiredError: blank description while a link relies on it.
+            MemoryDescriptionRequiredError: blank description while a link without its own description has
+                effective read.
+            OperationalError: the purge of the inheriting links timed out, nothing changed; it becomes 503 +
+                ``Retry-After`` through the global handler in ``main.py``.
         """
         memory = MemoryRepository.get_by_id_and_app_id(db, memory_id, app_id)
         if memory is None:
@@ -361,10 +366,15 @@ class MemoryService:
         for field in ('scope', 'vector_db_type', 'embedding_service_id'):
             changes.pop(field, None)
 
-        if 'description' in changes and not effective_description(changes['description'], None) \
-                and MemoryRepository.has_links_without_override(db, memory_id):
-            raise MemoryDescriptionRequiredError(
-                "The memory description is used by agents without their own description")
+        new_default = changes.get('default_access') or memory.default_access
+        if 'description' in changes or 'default_access' in changes:
+            new_description = changes['description'] if 'description' in changes else memory.description
+            if not effective_description(new_description, None) and any(
+                    can_read(effective_access(a, new_default))
+                    for a in MemoryRepository.list_link_access_without_override(db, memory_id)):
+                raise MemoryDescriptionRequiredError(
+                    "The memory description is used by agents without their own description")
+        lost_write = can_write(memory.default_access) and not can_write(new_default)  # before setattr
 
         if changes.get('ai_service_id') is not None:
             MemoryService._check_ai_service(db, app_id, changes['ai_service_id'], memory.ai_service_id)
@@ -376,6 +386,9 @@ class MemoryService:
             if value is not None or field in ('description', 'ai_service_id'):
                 setattr(memory, field, value)
         try:
+            if lost_write:  # same transaction as the change, bounded like the unlink purge
+                set_local_timeouts(db, 2000, 5000)
+                MemoryRepository.delete_pending_for_inheriting_links(db, memory_id)
             MemoryRepository.update(db, memory)
             return MemoryService._detail(db, memory)
         except IntegrityError as exc:

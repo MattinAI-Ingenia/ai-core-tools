@@ -27,6 +27,21 @@ def effective_description(link_description: Optional[str], memory_description: O
     return ((link_description or "").strip() or (memory_description or "").strip())[:MAX_TOOL_DESCRIPTION_CHARS]
 
 
+def effective_access(link_access: Optional[str], default_access: str) -> str:
+    """Effective access of an agent-memory link: its own ``access``, else (NULL = inherit) the memory's ``default_access``."""
+    return link_access or default_access
+
+
+def can_read(access: str) -> bool:
+    """``read`` / ``read_write``: the agent gets the memory's ``recall_*`` tool."""
+    return access in ("read", "read_write")
+
+
+def can_write(access: str) -> bool:
+    """``write`` / ``read_write``: the agent's turns are buffered and extracted (it also needs ``has_memory``)."""
+    return access in ("write", "read_write")
+
+
 def _env_int(name: str, default: int) -> int:
     """Integer >= 1 from env; invalid or missing -> default (WARNING when invalid)."""
     raw = os.getenv(name)
