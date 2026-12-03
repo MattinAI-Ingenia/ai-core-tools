@@ -702,7 +702,9 @@ class MemoryRepository:
             db.query(MemoryPendingTurn).filter(MemoryPendingTurn.id.in_(ids)).delete(synchronize_session=False)
 
     @staticmethod
-    def association_exists(db: Session, agent_id: int, memory_id: int) -> bool:
-        """True while the memory is still associated with the agent."""
-        return db.query(AgentMemory.memory_id).filter(
-            AgentMemory.agent_id == agent_id, AgentMemory.memory_id == memory_id).first() is not None
+    def get_link_access(db: Session, agent_id: int, memory_id: int) -> Optional[Tuple[Optional[str], str]]:
+        """``(link access, memory default_access)`` of an agent-memory link (one query), or None when unlinked."""
+        row = db.query(AgentMemory.access, Memory.default_access).join(
+            Memory, Memory.memory_id == AgentMemory.memory_id).filter(
+            AgentMemory.agent_id == agent_id, AgentMemory.memory_id == memory_id).first()
+        return None if row is None else (row[0], row[1])

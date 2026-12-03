@@ -5,6 +5,10 @@
 It never creates silos and does no vector I/O: a recall tool looks the silo up on each call and answers "no
 memories" when it is not materialised. The silo key is bound to each tool at build time; the LLM never chooses it.
 
+Each active memory carries the effective access of its agent link (``access``; NULL on the link inherits
+``Memory.default_access``). Only memories with effective read get ``recall_<slug>`` and appear in the prompt hint;
+those with effective write are the ones the turn buffer of the write path uses.
+
 Logs carry only ids, durations and a closed ``reason`` set: never queries, facts, external ids or hashes.
 """
 import asyncio
@@ -25,7 +29,8 @@ from repositories.memory_repository import MemoryRepository
 from services.memory_silo_service import MemorySiloService, SiloKey
 from services.silo_service import SiloService
 from tools.memory.settings import (
-    MEMORY_RESOLVE_TIMEOUT_S, RECALL_TIMEOUT_S, effective_description, max_chars_per_fact, memory_feature_enabled,
+    MEMORY_RESOLVE_TIMEOUT_S, RECALL_TIMEOUT_S, can_read, effective_access, effective_description, max_chars_per_fact,
+    memory_feature_enabled,
 )
 from utils.logger import get_logger
 from utils.service_lifecycle import is_retired
@@ -49,6 +54,7 @@ class ResolvedMemory:
     key: SiloKey
     app_id: int
     write_every_n_turns: int = 1  # effective extraction cadence (link override, else the memory's)
+    access: str = "read_write"  # effective access (link override, else the memory's default_access): read gates the recall tool, write the turn buffer
 
 
 class RecallInput(BaseModel):
@@ -122,7 +128,8 @@ def resolve_active_memories(
                 recall_k=assoc.recall_k if assoc.recall_k is not None else memory.recall_k,
                 key=key, app_id=app_id,
                 write_every_n_turns=(assoc.write_every_n_turns if assoc.write_every_n_turns is not None
-                                     else memory.write_every_n_turns)))
+                                     else memory.write_every_n_turns),
+                access=effective_access(assoc.access, memory.default_access)))
         except Exception as exc:  # fail-soft: one broken memory must not break the turn
             logger.warning("memory %s inactive this turn: %s", memory.memory_id, type(exc).__name__)
             _log_inactive("error", agent_id, memory.memory_id)
@@ -287,7 +294,7 @@ def build_recall_tool(resolved: ResolvedMemory, tool_name: Optional[str] = None,
 
 
 def build_recall_tools(resolved: List[ResolvedMemory], taken_names: Iterable[str] = ()) -> List[StructuredTool]:
-    """One recall tool per active memory, names unique over ``taken_names`` (other tools) and each other."""
+    """One recall tool per given memory, names unique over ``taken_names`` (other tools) and each other."""
     return [build_recall_tool(r, n) for r, n in zip(resolved, _tool_names(resolved, taken_names))]
 
 
@@ -306,17 +313,20 @@ def memory_prompt_hint(tools: List[StructuredTool]) -> str:
 
 def attach_recall_tools(tools: List[Any], memories: Optional[List[ResolvedMemory]]) -> str:
     """Append one recall tool per active memory to ``tools`` (names unique over what is already there, so call
-    this AFTER every other tool is assembled) and return the system-prompt hint ("" when none)."""
-    if not memories:
+    this AFTER every other tool is assembled) and return the system-prompt hint ("" when none). Only memories with
+    effective read get a tool."""
+    readable = [m for m in memories or [] if can_read(m.access)]
+    if not readable:
         return ""
-    new = build_recall_tools(memories, taken_names=[getattr(t, "name", None) for t in tools])
+    new = build_recall_tools(readable, taken_names=[getattr(t, "name", None) for t in tools])
     tools.extend(new)
     return memory_prompt_hint(new)
 
 
 async def attach_subagent_memory(tools: List[Any], agent: Any, user_context: Optional[Dict[str, Any]]) -> str:
     """Resolve and attach a sub-agent's memory tools with the turn's identity. Fails closed: without the parent's
-    ``app_id`` in the context the sub-agent's App cannot be checked, so memory stays off."""
+    ``app_id`` in the context the sub-agent's App cannot be checked, so memory stays off. Sub-agents get only their
+    ``recall_*`` tools of memories with effective read (FR-10) and never record turns."""
     parent_app_id = (user_context or {}).get("app_id")
     if parent_app_id is None:
         return ""

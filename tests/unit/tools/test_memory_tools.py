@@ -19,15 +19,16 @@ def _public(ext=None):
     return {"memory_identity": {"external_ids": ext or {}, "exclude": None}}
 
 
-def _memory(memory_id=3, name="Prefs", scope="user", retired=False, description=None):
+def _memory(memory_id=3, name="Prefs", scope="user", retired=False, description=None, default_access="read_write"):
     svc = SimpleNamespace(end_of_service_at=None)
     return SimpleNamespace(memory_id=memory_id, name=name, scope=scope, recall_k=4, write_every_n_turns=5,
-                           embedding_service=svc, description=description)
+                           embedding_service=svc, description=description, default_access=default_access)
 
 
-def _assoc(description="d", recall_k=None, write_every_n_turns=None):
+def _assoc(description="d", recall_k=None, write_every_n_turns=None, access=None):
     """The AgentMemory side of one association row (overrides None = inherit the memory's)."""
-    return SimpleNamespace(description=description, recall_k=recall_k, write_every_n_turns=write_every_n_turns)
+    return SimpleNamespace(description=description, recall_k=recall_k, write_every_n_turns=write_every_n_turns,
+                           access=access)
 
 
 @pytest.fixture
