@@ -22,6 +22,7 @@ import HelpRow from '../components/ui/HelpRow';
 import BackgroundImage from '../components/ui/BackgroundImage';
 import SiloGraphView from '../components/silo/SiloGraphView';
 import { SegmentedTabs } from '../components/ui/SegmentedTabs';
+import { formatDate as formatYmd, formatTime as formatHm } from '../utils/dateFormat';
 
 interface PlaygroundSectionProps {
   readonly title: string;
@@ -258,6 +259,17 @@ function SiloPlaygroundPage() {
             <li>• {t('siloPlayground.tipDifferentPhrasing')}</li>
             <li>• {t('siloPlayground.tipRelevance')}</li>
         </ul>
+          {isLightRAG && (
+            <>
+              <p className="mt-3 font-medium text-fg dark:text-fg-dark">{t('lightrag.siloPlaygroundPage.graphHelpTitle')}</p>
+              <ul className="mt-1 space-y-1">
+                <li>• {t('lightrag.siloPlaygroundPage.graphHelpOpen')}</li>
+                <li>• {t('lightrag.siloPlaygroundPage.graphHelpExplore')}</li>
+                <li>• {t('lightrag.siloPlaygroundPage.graphHelpDetails')}</li>
+                <li>• {t('lightrag.siloPlaygroundPage.graphHelpSearch')}</li>
+              </ul>
+            </>
+          )}
       </HelpRow>
 
       <ServiceLifecycleAlert warnings={silo.lifecycle_warnings} variant="full" className="max-h-48 overflow-y-auto" />
@@ -302,7 +314,7 @@ function SiloPlaygroundPage() {
           <div>
             <h3 className="text-xs text-bronze-dark uppercase tracking-wider mb-1">{t('siloPlayground.created')}</h3>
             <p className="text-md font-semibold text-fg dark:text-fg-dark">
-              {silo.created_at ? new Date(silo.created_at).toLocaleDateString(i18n.resolvedLanguage) : t('siloPlayground.unknown')}
+              {silo.created_at ? formatYmd(silo.created_at) : t('siloPlayground.unknown')}
             </p>
           </div>
         </div>
@@ -493,7 +505,7 @@ function SiloPlaygroundPage() {
                       {entry.query || t('siloPlayground.emptyQuery')}
                     </button>
                     <span className="shrink-0 text-xs text-fg-tertiary dark:text-fg-tertiary-dark">
-                      {new Date(entry.timestamp).toLocaleTimeString(i18n.resolvedLanguage)}
+                      {formatHm(entry.timestamp)}
                     </span>
                     <button
                       type="button"

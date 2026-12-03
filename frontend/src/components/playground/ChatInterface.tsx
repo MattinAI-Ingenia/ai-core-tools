@@ -5,7 +5,8 @@ import { ArrowRight, Bot, MessageCircle, RefreshCw, Square, Timer } from 'lucide
 import { apiService } from '../../services/api';
 import { StreamingChatError, useStreamingChat, type StreamFnOptions } from '../../hooks/useStreamingChat';
 import { formatDuration } from '../../utils/duration';
-import { formatClockTime, prefersReducedMotion } from '../../utils/clockTime';
+import { prefersReducedMotion } from '../../utils/clockTime';
+import { formatTime } from '../../utils/dateFormat';
 import { useConfirm } from '../../contexts/ConfirmContext';
 import Alert from '../ui/Alert';
 import MessageContent from './MessageContent';
@@ -137,7 +138,7 @@ function ChatInterface({
   cardHeightClassName = 'sm:h-[calc(100vh-20rem)]',
   wide = false,
 }: Readonly<ChatInterfaceProps>) {
-  const { t, i18n } = useTranslation('common');
+  const { t } = useTranslation('common');
   const userContext = useOptionalUser();
   const user = userContext?.user;
   const avatarUrl = userContext?.avatarUrl ?? null;
@@ -1259,7 +1260,7 @@ function ChatInterface({
                           </div>
                           <div className="text-right mt-1">
                             <span className="text-[11.5px] text-fg-secondary dark:text-fg-secondary-dark">
-                              {formatClockTime(message.timestamp, i18n.language)}
+                              {formatTime(message.timestamp)}
                             </span>
                           </div>
                         </div>
@@ -1316,7 +1317,7 @@ function ChatInterface({
                           </div>
                           <div className="mt-1">
                             <span className="text-[11.5px] text-fg-secondary dark:text-fg-secondary-dark">
-                              {formatClockTime(message.timestamp, i18n.language)}
+                              {formatTime(message.timestamp)}
                             </span>
                             {message.elapsedMs !== undefined && (
                               <span className="ml-2 inline-flex items-center gap-1 text-[11.5px] tabular-nums text-fg-secondary dark:text-fg-secondary-dark">
@@ -1416,7 +1417,7 @@ function ChatInterface({
                           )}
                           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
                             <span className="text-[11.5px] text-fg-secondary dark:text-fg-secondary-dark">
-                              {formatClockTime(message.timestamp, i18n.language)}
+                              {formatTime(message.timestamp)}
                             </span>
                             {message.elapsedMs !== undefined && (
                               <span className="inline-flex items-center gap-1 text-[11.5px] tabular-nums text-fg-secondary dark:text-fg-secondary-dark">

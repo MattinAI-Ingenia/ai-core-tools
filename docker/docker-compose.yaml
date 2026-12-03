@@ -140,6 +140,8 @@ services:
       LIGHTRAG_RERANK_URL: ${LIGHTRAG_RERANK_URL:-}
       LIGHTRAG_RERANK_MODEL: ${LIGHTRAG_RERANK_MODEL:-BAAI/bge-reranker-v2-m3}
       LIGHTRAG_RERANK_API_KEY: ${LIGHTRAG_RERANK_API_KEY:-}
+      # Page of cited text inside chunks that cross a page (docs/dependencies/lightrag.md §13.5)
+      LIGHTRAG_PAGE_MARKS: ${LIGHTRAG_PAGE_MARKS:-true}
 
       # Agent turns and human approvals (see .env.example)
       AICT_AGENT_RUN_TIMEOUT_SECONDS: ${AICT_AGENT_RUN_TIMEOUT_SECONDS:-600}

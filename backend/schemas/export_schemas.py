@@ -133,6 +133,11 @@ class ExportSiloSchema(BaseModel):
     lightrag_entity_types: Optional[str] = None
     lightrag_entity_types_mode: Optional[str] = None
     source_label_fields: Optional[str] = None
+    # Indexing settings (absent in exports made before they existed -> defaults on import)
+    chunk_size: Optional[int] = None
+    chunk_overlap: Optional[int] = None
+    pdf_loader: Optional[str] = None
+    pdf_loader_options: Optional[Dict[str, Any]] = None
     # Exclude: vectors, embeddings (heavy data), collection_name (auto-generated)
 
 

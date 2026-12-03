@@ -3202,24 +3202,20 @@
       "queued": "Ilaran"
     },
     "results": {
+      "openResults": "Ireki emaitzak",
+      "newerRun": "Berriagoa",
+      "olderRun": "Zaharragoa",
+      "historyLabel": "Exekuzioen historia",
+      "copyOutput": "Kopiatu",
+      "copied": "Txostena arbelean kopiatu da",
+      "copyFailed": "Ezin izan da txostena kopiatu",
+      "savePdf": "Gorde PDF gisa",
       "conversation": "Elkarrizketa",
       "runs": "Exekuzioak",
       "retention_one": "Azken {{count}} exekuzioa gordetzen da",
       "retention_other": "Azken {{count}} exekuzioak gordetzen dira",
       "loading": "Exekuzioak kargatzen…",
       "empty": "Oraindik ez dago exekuziorik.",
-      "outputLoading": "Emaitza kargatzen…",
-      "outputEmpty": "Oraindik ez dago erantzunik.",
-      "outputLoadFailed": "Ezin izan da emaitza kargatu.",
-      "taskFallback": "Programatutako zeregina",
-      "conversationSubtitle": "Elkarrizketa jarraituaren erantzunak",
-      "runSubtitle": "Exekuzioaren emaitza",
-      "backToTask": "Itzuli zereginera",
-      "responses_one": "{{count}} erantzun",
-      "responses_other": "{{count}} erantzun",
-      "lastResponse": "· azkena {{date}}",
-      "failedCount_one": "{{count}} huts egin du",
-      "failedCount_other": "{{count}} huts egin dute",
       "imageMarker": "[irudia]",
       "fileCount_one": "{{count}} fitxategi",
       "fileCount_other": "{{count}} fitxategi",
@@ -3228,7 +3224,6 @@
       "noOutput": "Agenteak ez du testurik itzuli.",
       "notFinished": "Exekuzioa ez da amaitu oraindik.",
       "generatedFiles": "Sortutako fitxategiak",
-      "noGeneratedFiles": "Exekuzio honek ez du fitxategirik sortu.",
       "outputDeliveries": {
         "title": "Irteera-jakinarazpenak",
         "confirmUnknownRetry": "Baliteke Teamsek txartel hau jaso izana. Berriro bidaltzeak bikoiztu bat argitaratu lezake. Jarraitu nahi duzu?",
@@ -3392,6 +3387,41 @@
       "videoAnalysisService": "Bideo-analisi zerbitzua (Gemini)",
       "noVideoAnalysis": "Bat ere ez (analisi bisualik ez)",
       "videoAnalysisHelp": "Aukerakoa. Bideoan ikusten denaren deskribapena gehitzen dio transkribatutako zati bakoitzari."
+    },
+    "indexing": {
+      "title": "Indexazioa",
+      "chunkSize": "Zatiaren tamaina (karaktereak)",
+      "chunkSizeHelp": "Indexatutako zati bakoitzaren gehieneko luzera, {{min}} eta {{max}} artean. Zati handiek testuinguru gehiago ematen dute emaitza bakoitzeko; 512 tokenera mugatutako embedding ereduekin, ez gainditu 2000 inguru.",
+      "chunkOverlap": "Zatien arteko gainjartzea (karaktereak)",
+      "chunkOverlapHelp": "Ondoz ondoko zatien artean errepikatzen den testua, ideia bat erdibitu ez dadin. Gehienez, zatiaren tamainaren erdia.",
+      "pdfLoader": "PDF loader-a",
+      "pdfLoaders": {
+        "pymupdf": {
+          "label": "Azkarra (PyMuPDF)",
+          "description": "Orri bakoitzeko testu laua, 0,01 s inguru orriko. Zatiek ez dituzte orriak gurutzatzen eta ez dute atalari buruzko informaziorik."
+        },
+        "pymupdf4llm": {
+          "label": "Egituratua (pymupdf4llm)",
+          "description": "Izenburuak, taulak eta zutabe anitzeko orrien irakurketa-ordena gordetzen ditu, eta zati bakoitza bere atalarekin etiketatzen du. 0,5 s inguru orriko."
+        }
+      },
+      "loaderOptions": {
+        "section_prefix": {
+          "label": "Gehitu atala zati bakoitzari",
+          "help": "Zati bakoitza bere atalen bidearekin hasten da, adibidez [1 Plana > 1.2 Faseak], bilaketak izenburua ere kontuan har dezan."
+        },
+        "remove_headers_footers": {
+          "label": "Kendu orriburuak eta orri-oinak",
+          "help": "Orri guztien goialdean eta behealdean errepikatzen den testua kentzen du."
+        }
+      },
+      "appliesToNewContentRepository": "Aldaketak hemendik aurrera igotzen edo berriro indexatzen diren dokumentuei aplikatzen zaizkie. Dagoeneko indexatuta daudenek beren zatiak gordetzen dituzte berriro indexatu arte.",
+      "appliesToNewContentSilo": "Aldaketak hemendik aurrera indexatzen den edukiari aplikatzen zaizkio. Dagoeneko indexatuta dagoen edukiak bere zatiak gordetzen ditu berriro indexatu arte.",
+      "validation": {
+        "chunkSizeRange": "Idatzi {{min}} eta {{max}} arteko zenbaki oso bat.",
+        "chunkOverlapRange": "Idatzi 0 eta {{max}} arteko zenbaki oso bat.",
+        "invalid": "Berrikusi indexazio-ezarpenak."
+      }
     },
     "about": {
       "title": "Silo pertsonalizatuei buruz",
@@ -3626,6 +3656,7 @@
       "paused": "Geldituta"
     },
     "actions": {
+      "viewResults": "Ikusi emaitzak",
       "trigger": "Ekintzak",
       "forTask": "{{name}} zereginaren ekintzak",
       "edit": "Editatu zeregina",
@@ -5701,7 +5732,12 @@
       "searchMode": "Bilaketa modua"
     },
     "siloPlaygroundPage": {
-      "knowledgeGraphTab": "Ezagutza-grafoa"
+      "knowledgeGraphTab": "Ezagutza-grafoa",
+      "graphHelpTitle": "Ezagutza-grafoa",
+      "graphHelpOpen": "Ireki «Ezagutza-grafoa» fitxa dokumentuetatik ateratako entitateak eta haien arteko erlazioak ikusteko.",
+      "graphHelpExplore": "Idatzi «Iragazi entitateak…» eremuan bat aurkitzeko, eta erabili «Margotu motaren arabera» eta «Nodoak» kontrola nodo gehiago edo gutxiago erakusteko.",
+      "graphHelpDetails": "Sakatu nodo bat haren deskribapena, loturak eta iturburu dokumentuak ikusteko. «Zabaldu auzokideak» aukerak erlazionatutako entitateak gehitzen ditu, eta iturburu bakoitzak PDFa bere orrian irekitzen du.",
+      "graphHelpSearch": "«Bilatu» atalean, Local, Global, Hybrid eta Mix moduek grafoa ere erabiltzen dute eta emaitzen atzeko entitateak erakusten dituzte; Vector moduak testu-zatietan bakarrik bilatzen du."
     },
     "chatInterface": {
       "citedSources": "Aipatutako iturriak",

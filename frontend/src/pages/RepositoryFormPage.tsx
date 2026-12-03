@@ -20,6 +20,15 @@ import { LightRAGAdvancedSettings, sanitizeEntityTypesList } from '../components
 import { ServiceOptionStatus, serviceStatusId } from '../components/ui/ServiceOptionStatus';
 import { selectableServiceOptions, serviceOptionLabel, type ServiceOptionLike } from '../utils/serviceLifecycle';
 import { MediaServicesFields } from '../components/forms/MediaServicesFields';
+import { IndexingSettingsFields } from '../components/forms/IndexingSettingsFields';
+import CardApp from '../components/ui/CardApp';
+import type { IndexingOptions, IndexingSettings } from '../types/indexing';
+import {
+  hasIndexingErrors,
+  indexingSettingsErrors,
+  initialIndexingSettings,
+  toIndexingPayload,
+} from '../utils/indexingSettings';
 
 interface RepositoryFormData {
   name: string;
@@ -77,6 +86,8 @@ const RepositoryFormPage: React.FC = () => {
   // Values saved on the loaded repository (D-4): the only retired services that stay selectable.
   const [savedMedia, setSavedMedia] = useState<{ transcription?: number | null; video?: number | null }>({});
   const [vectorDbOptions, setVectorDbOptions] = useState<VectorDbOption[]>([]);
+  const [indexingOptions, setIndexingOptions] = useState<IndexingOptions | null>(null);
+  const [indexing, setIndexing] = useState<IndexingSettings | null>(null);
   const [formData, setFormData] = useState<RepositoryFormData>({
     name: '',
     embedding_service_id: undefined,
@@ -137,6 +148,8 @@ const RepositoryFormPage: React.FC = () => {
         setVectorDbOptions(availableVectorDbOptions);
         setAiServices(repository.ai_services ?? []);
         setSavedMedia({ transcription: repository.transcription_service_id, video: repository.video_ai_service_id });
+        setIndexingOptions(repository.indexing_options ?? null);
+        setIndexing(initialIndexingSettings(repository));
 
         // A repository being created defaults to LightRAG; an existing one
         // always keeps its own configured type.
@@ -254,6 +267,12 @@ const RepositoryFormPage: React.FC = () => {
         return;
       }
     }
+
+    if (normalizedVectorDbType !== 'LIGHTRAG' && indexing && indexingOptions && hasIndexingErrors(indexingSettingsErrors(indexing, indexingOptions))) {
+      setError(t('siloFormPage.indexing.validation.invalid'));
+      return;
+    }
+
     const repositoryIdNumber = repositoryId ? Number.parseInt(repositoryId, 10) : 0;
     if (!isNewRepository && Number.isNaN(repositoryIdNumber)) {
       setError(t('repositoryFormPage.errors.invalidRepositoryContext'));
@@ -286,6 +305,8 @@ const RepositoryFormPage: React.FC = () => {
       // gate went on blocking every ingestion no matter what the user chose.
       lightrag_entity_types_mode:
         normalizedVectorDbType === 'LIGHTRAG' ? formData.lightrag_entity_types_mode : undefined,
+      // LightRAG chunks with its own settings above, so the generic indexing settings are not sent for it.
+      ...(indexing && normalizedVectorDbType !== 'LIGHTRAG' ? toIndexingPayload(indexing) : {}),
     };
 
     setError(null);
@@ -550,6 +571,20 @@ const RepositoryFormPage: React.FC = () => {
               />
 
             </div>
+          )}
+
+          {/* Chunking and PDF loader (stored on the repository's silo); not for LightRAG, which chunks on its own */}
+          {indexing && indexingOptions && formData.vector_db_type?.toUpperCase() !== 'LIGHTRAG' && (
+            <CardApp className="space-y-4" titulo={t('siloFormPage.indexing.title')}>
+              <IndexingSettingsFields
+                scope="repository"
+                options={indexingOptions}
+                value={indexing}
+                onChange={setIndexing}
+                isEditing={!isNewRepository}
+                disabled={saving}
+              />
+            </CardApp>
           )}
 
           {/* Action Buttons */}

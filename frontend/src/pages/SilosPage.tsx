@@ -24,6 +24,7 @@ import { LoadingState } from '../components/ui/LoadingState';
 import type { ServiceHealth, ServiceLifecycleWarning } from '../types/services';
 import ServiceLifecycleAlert from '../components/services/ServiceLifecycleAlert';
 import ServiceHealthBadge from '../components/services/ServiceHealthBadge';
+import { formatDate as formatYmd } from '../utils/dateFormat';
 
 // ...existing code...
 interface Silo {
@@ -39,7 +40,7 @@ interface Silo {
 }
 
 function SilosPage() {
-  const { t, i18n } = useTranslation('common');
+  const { t } = useTranslation('common');
   const { appId } = useParams();
   const { hasMinRole, userRole } = useAppRole(appId);
   const canEdit = hasMinRole(AppRole.EDITOR);
@@ -314,7 +315,7 @@ function SilosPage() {
             },
             {
               header: t('silosPage.columns.created'),
-              render: (silo) => silo.created_at ? new Date(silo.created_at).toLocaleDateString(i18n.language) : t('silosPage.notAvailable'),
+              render: (silo) => silo.created_at ? formatYmd(silo.created_at) : t('silosPage.notAvailable'),
               className: 'text-xs text-fg-secondary dark:text-fg-secondary-dark'
             },
             {

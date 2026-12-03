@@ -18,6 +18,7 @@ import { ButtonApp } from '../components/ui/ButtonApp';
 import { LoadingState } from '../components/ui/LoadingState';
 import ServiceHealthBadge from '../components/services/ServiceHealthBadge';
 import type { ServiceHealth } from '../types/services';
+import { formatDate as formatYmd } from '../utils/dateFormat';
 
 interface Domain {
   domain_id: number;
@@ -32,7 +33,7 @@ interface Domain {
 
 function DomainsPage() {
   const { appId } = useParams<{ appId: string }>();
-  const { t, i18n } = useTranslation('common');
+  const { t } = useTranslation('common');
   const { hasMinRole, userRole } = useAppRole(appId);
   const canEdit = hasMinRole(AppRole.EDITOR);
   const confirm = useConfirm();
@@ -182,7 +183,7 @@ function DomainsPage() {
           },
           {
             header: t('domainsPage.columns.created'),
-            render: (domain) => new Date(domain.created_at).toLocaleDateString(i18n.resolvedLanguage),
+            render: (domain) => formatYmd(domain.created_at),
             className: 'px-6 py-4 whitespace-nowrap text-xs text-fg-secondary dark:text-fg-secondary-dark'
           },
           {

@@ -1,4 +1,5 @@
 from schemas.service_lifecycle_schemas import ServiceHealthSchema, ServiceLifecycleWarningSchema
+from schemas.indexing_schemas import IndexingOptionsSchema, IndexingSettingsInput
 from schemas.media_schemas import MediaResponse
 from pydantic import BaseModel, ConfigDict, model_validator
 from typing import Optional, List, Dict, Any, Literal
@@ -105,6 +106,12 @@ class RepositoryDetailSchema(BaseModel):
     # were extracted, so they must stop changing (see is_lightrag_config_locked).
     lightrag_config_locked: bool = False
 
+    # Indexing settings of the repository's silo and what the form can choose from
+    chunk_size: Optional[int] = None
+    chunk_overlap: Optional[int] = None
+    pdf_loader: Optional[str] = None
+    pdf_loader_options: Dict[str, Any] = {}
+    indexing_options: Optional[IndexingOptionsSchema] = None
     # Recorded failures of the services the repository's silo uses (e.g. a revoked API key)
     service_warnings: List[str] = []
     lifecycle_warnings: List[ServiceLifecycleWarningSchema] = []
@@ -112,7 +119,7 @@ class RepositoryDetailSchema(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class CreateRepositorySchema(BaseModel):
+class CreateRepositorySchema(IndexingSettingsInput):
     """Schema for creating a new repository (vector_db_type is settable on creation only)"""
     name: str
     type: Optional[str] = None
@@ -139,7 +146,7 @@ class CreateRepositorySchema(BaseModel):
     lightrag_entity_types_mode: Optional[Literal['infer', 'manual']] = None
 
 
-class UpdateRepositorySchema(BaseModel):
+class UpdateRepositorySchema(IndexingSettingsInput):
     """Schema for updating an existing repository (vector_db_type is immutable after creation)"""
     name: str
     type: Optional[str] = None

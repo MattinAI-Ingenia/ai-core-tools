@@ -1409,6 +1409,27 @@ ya terminaba en `(p. N)` no se duplica). Los lectores que antes leían
 `metadata["page"]` ahora extraen la página del propio chunk id vía
 `CHUNK_ID_RESOURCE_PAGE_RE` (`lightrag_store.py`).
 
+**Chunks que cruzan de página (`LIGHTRAG_PAGE_MARKS`, encendido por defecto; `false` lo apaga).**
+El id de un chunk solo guarda la página donde EMPIEZA, y con un documento por
+fichero muchos chunks cruzan de página (82 % en la base italiana de prueba),
+así que la cita marcaba a menudo la página anterior. Por eso
+(`LIGHTRAG_PAGE_MARKS`, declarada en `docker-compose.yaml`):
+
+- Al consultar, `annotate_page_marks` busca cada chunk citado en
+  `lightrag_doc_full` (que conserva los `<<<page:N>>>`), inserta `[p.N]` en cada
+  cambio de página dentro del texto que lee el LLM, pone `page_end` en el chunk
+  y la etiqueta pasa a `(p. A-B)`. El agente recibe una nota para citar la página
+  de la marca anterior al texto usado.
+- En la búsqueda literal (`list_documents_mentioning`), `refine_snippet_pages`
+  calcula la página donde está el término (o la ventana mostrada).
+- No requiere reindexar. En silos antiguos (un documento por página) no hace
+  nada. Cualquier fallo deja la respuesta como estaba.
+
+Medido 2026-11-27 (53 preguntas IT, silo de un documento por fichero, una
+pasada, corrector Haiku): citas con página equivocada 133 → 11, PASS 16 → 30.
+No cubre la cobertura por documento sin término ni el botón de página del
+frontend para rangos.
+
 ### 13.6 Progreso por chunks
 
 La barra de progreso de indexación cuenta CHUNKS, no documentos/páginas (antes

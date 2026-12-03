@@ -3202,24 +3202,20 @@
       "queued": "En cola"
     },
     "results": {
+      "openResults": "Abrir resultados",
+      "newerRun": "Más reciente",
+      "olderRun": "Más antigua",
+      "historyLabel": "Historial de ejecuciones",
+      "copyOutput": "Copiar",
+      "copied": "Informe copiado al portapapeles",
+      "copyFailed": "No se pudo copiar el informe",
+      "savePdf": "Guardar como PDF",
       "conversation": "Conversación",
       "runs": "Ejecuciones",
       "retention_one": "Se conserva la última de {{count}} ejecuciones",
       "retention_other": "Se conservan las últimas {{count}} ejecuciones",
       "loading": "Cargando ejecuciones…",
       "empty": "Todavía no hay ejecuciones.",
-      "outputLoading": "Cargando resultado…",
-      "outputEmpty": "Todavía no hay respuestas.",
-      "outputLoadFailed": "No se pudo cargar el resultado.",
-      "taskFallback": "Tarea programada",
-      "conversationSubtitle": "Respuestas de la conversación continua",
-      "runSubtitle": "Resultado de la ejecución",
-      "backToTask": "Volver a la tarea",
-      "responses_one": "{{count}} respuesta",
-      "responses_other": "{{count}} respuestas",
-      "lastResponse": "· última {{date}}",
-      "failedCount_one": "{{count}} fallida",
-      "failedCount_other": "{{count}} fallidas",
       "imageMarker": "[imagen]",
       "fileCount_one": "{{count}} archivo",
       "fileCount_other": "{{count}} archivos",
@@ -3228,7 +3224,6 @@
       "noOutput": "El agente no devolvió texto.",
       "notFinished": "La ejecución todavía no ha terminado.",
       "generatedFiles": "Archivos generados",
-      "noGeneratedFiles": "Esta ejecución no generó archivos.",
       "outputDeliveries": {
         "title": "Notificaciones de salida",
         "confirmUnknownRetry": "Es posible que Teams haya recibido esta tarjeta. Reenviarla podría publicar un duplicado. ¿Quieres continuar?",
@@ -3392,6 +3387,41 @@
       "videoAnalysisService": "Servicio de análisis de vídeo (Gemini)",
       "noVideoAnalysis": "Ninguno (sin análisis visual)",
       "videoAnalysisHelp": "Opcional. Añade una descripción del contenido visual a cada segmento transcrito."
+    },
+    "indexing": {
+      "title": "Indexación",
+      "chunkSize": "Tamaño de fragmento (caracteres)",
+      "chunkSizeHelp": "Longitud máxima de cada fragmento indexado, entre {{min}} y {{max}}. Los fragmentos grandes dan más contexto por resultado; con modelos de embedding limitados a 512 tokens, no pases de unos 2000.",
+      "chunkOverlap": "Solapamiento entre fragmentos (caracteres)",
+      "chunkOverlapHelp": "Texto que se repite entre fragmentos consecutivos para no cortar una idea por la mitad. Como máximo, la mitad del tamaño del fragmento.",
+      "pdfLoader": "Loader de PDF",
+      "pdfLoaders": {
+        "pymupdf": {
+          "label": "Rápido (PyMuPDF)",
+          "description": "Texto plano de cada página, unos 0,01 s por página. Los fragmentos no cruzan páginas ni llevan información de sección."
+        },
+        "pymupdf4llm": {
+          "label": "Estructurado (pymupdf4llm)",
+          "description": "Conserva títulos, tablas y el orden de lectura de las páginas a varias columnas, y etiqueta cada fragmento con su sección. Unos 0,5 s por página."
+        }
+      },
+      "loaderOptions": {
+        "section_prefix": {
+          "label": "Añadir la sección a cada fragmento",
+          "help": "Empieza cada fragmento con su ruta de secciones, por ejemplo [1 Plan > 1.2 Fases], para que la búsqueda tenga en cuenta también el título."
+        },
+        "remove_headers_footers": {
+          "label": "Quitar cabeceras y pies de página",
+          "help": "Elimina el texto que se repite arriba y abajo de cada página."
+        }
+      },
+      "appliesToNewContentRepository": "Los cambios se aplican a los documentos que se suban o reindexen a partir de ahora. Los ya indexados conservan sus fragmentos hasta que los reindexes.",
+      "appliesToNewContentSilo": "Los cambios se aplican al contenido que se indexe a partir de ahora. El contenido ya indexado conserva sus fragmentos hasta que se vuelva a indexar.",
+      "validation": {
+        "chunkSizeRange": "Introduce un número entero entre {{min}} y {{max}}.",
+        "chunkOverlapRange": "Introduce un número entero entre 0 y {{max}}.",
+        "invalid": "Revisa los ajustes de indexación."
+      }
     },
     "about": {
       "title": "Acerca de los silos personalizados",
@@ -3626,6 +3656,7 @@
       "paused": "Pausada"
     },
     "actions": {
+      "viewResults": "Ver resultados",
       "trigger": "Acciones",
       "forTask": "Acciones para {{name}}",
       "edit": "Editar tarea",
@@ -5701,7 +5732,12 @@
       "searchMode": "Modo de búsqueda"
     },
     "siloPlaygroundPage": {
-      "knowledgeGraphTab": "Grafo de conocimiento"
+      "knowledgeGraphTab": "Grafo de conocimiento",
+      "graphHelpTitle": "Grafo de conocimiento",
+      "graphHelpOpen": "Abre la pestaña «Grafo de conocimiento» para ver las entidades extraídas de los documentos y cómo se relacionan.",
+      "graphHelpExplore": "Escribe en «Filtrar entidades…» para encontrar una, y usa «Colorear por tipo» y el control «Nodos» para mostrar más o menos nodos.",
+      "graphHelpDetails": "Pulsa un nodo para ver su descripción, sus conexiones y los documentos fuente. «Expandir vecinos» añade las entidades relacionadas y cada fuente abre el PDF en su página.",
+      "graphHelpSearch": "En «Buscar», los modos Local, Global, Hybrid y Mix también usan el grafo y muestran las entidades de los resultados; Vector solo busca en los fragmentos de texto."
     },
     "chatInterface": {
       "citedSources": "Fuentes citadas",

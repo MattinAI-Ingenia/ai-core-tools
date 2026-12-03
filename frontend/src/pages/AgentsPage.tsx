@@ -27,6 +27,7 @@ import BackgroundImage from '../components/ui/BackgroundImage';
 import Modal from '../components/ui/Modal';
 import { FormCheckbox } from '../components/ui/FormField';
 import { useTranslation } from 'react-i18next';
+import { formatDate as formatYmd } from '../utils/dateFormat';
 
 
 // Define the Agent type
@@ -257,7 +258,7 @@ function AgentsPage() {
   // Agents created outside the app (import, SQL) can have no creation date: show a dash, not 1970.
   const formatDate = (dateString: string | null | undefined) => {
     if (!dateString) return '—';
-    return new Date(dateString).toLocaleDateString(i18n.resolvedLanguage);
+    return formatYmd(dateString);
   };
 
   const getAgentTypeIcon = (type: string): LucideIcon => {
