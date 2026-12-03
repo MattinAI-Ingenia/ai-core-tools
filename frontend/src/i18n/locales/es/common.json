@@ -5655,7 +5655,12 @@
       "searchMode": "Modo de búsqueda"
     },
     "siloPlaygroundPage": {
-      "knowledgeGraphTab": "Grafo de conocimiento"
+      "knowledgeGraphTab": "Grafo de conocimiento",
+      "graphHelpTitle": "Grafo de conocimiento",
+      "graphHelpOpen": "Abre la pestaña «Grafo de conocimiento» para ver las entidades extraídas de los documentos y cómo se relacionan.",
+      "graphHelpExplore": "Escribe en «Filtrar entidades…» para encontrar una, y usa «Colorear por tipo» y el control «Nodos» para mostrar más o menos nodos.",
+      "graphHelpDetails": "Pulsa un nodo para ver su descripción, sus conexiones y los documentos fuente. «Expandir vecinos» añade las entidades relacionadas y cada fuente abre el PDF en su página.",
+      "graphHelpSearch": "En «Buscar», los modos Local, Global, Hybrid y Mix también usan el grafo y muestran las entidades de los resultados; Vector solo busca en los fragmentos de texto."
     },
     "chatInterface": {
       "citedSources": "Fuentes citadas",

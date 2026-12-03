@@ -5684,7 +5684,12 @@
       "searchMode": "Bilaketa modua"
     },
     "siloPlaygroundPage": {
-      "knowledgeGraphTab": "Ezagutza-grafoa"
+      "knowledgeGraphTab": "Ezagutza-grafoa",
+      "graphHelpTitle": "Ezagutza-grafoa",
+      "graphHelpOpen": "Ireki «Ezagutza-grafoa» fitxa dokumentuetatik ateratako entitateak eta haien arteko erlazioak ikusteko.",
+      "graphHelpExplore": "Idatzi «Iragazi entitateak…» eremuan bat aurkitzeko, eta erabili «Margotu motaren arabera» eta «Nodoak» kontrola nodo gehiago edo gutxiago erakusteko.",
+      "graphHelpDetails": "Sakatu nodo bat haren deskribapena, loturak eta iturburu dokumentuak ikusteko. «Zabaldu auzokideak» aukerak erlazionatutako entitateak gehitzen ditu, eta iturburu bakoitzak PDFa bere orrian irekitzen du.",
+      "graphHelpSearch": "«Bilatu» atalean, Local, Global, Hybrid eta Mix moduek grafoa ere erabiltzen dute eta emaitzen atzeko entitateak erakusten dituzte; Vector moduak testu-zatietan bakarrik bilatzen du."
     },
     "chatInterface": {
       "citedSources": "Aipatutako iturriak",
