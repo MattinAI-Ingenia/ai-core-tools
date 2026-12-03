@@ -80,7 +80,7 @@ def _revoked_key_error():
     )
 
 
-def _extract(path, file_extension, base_metadata, split=False):
+def _extract(path, file_extension, base_metadata, indexing=None, split=False):
     # `split` is the LightRAG switch the caller passes (split=not is_lightrag);
     # the fake accepts and ignores it — its callers already get one chunk.
     return [Document(page_content="chunk", metadata={**base_metadata})]

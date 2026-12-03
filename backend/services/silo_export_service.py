@@ -90,6 +90,10 @@ class SiloExportService(BaseExportService):
             keywords_service_name=getattr(silo.keywords_service, "name", None),
             vlm_service_name=getattr(silo.vlm_service, "name", None),
             **{field: getattr(silo, field) for field in LIGHTRAG_SILO_FIELDS},
+            chunk_size=silo.chunk_size,
+            chunk_overlap=silo.chunk_overlap,
+            pdf_loader=silo.pdf_loader,
+            pdf_loader_options=silo.pdf_loader_options,
         )
 
         # Optionally bundle dependencies for portability

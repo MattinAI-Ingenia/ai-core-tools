@@ -17,6 +17,14 @@ import { selectableServiceOptions, serviceOptionLabel, type ServiceOptionLike } 
 import { MediaServicesFields } from './MediaServicesFields';
 import { FormField, FormSelect } from '../ui/FormField';
 import CardApp from '../ui/CardApp';
+import { IndexingSettingsFields } from './IndexingSettingsFields';
+import type { IndexingDetailFields, IndexingSettings, IndexingSettingsPayload } from '../../types/indexing';
+import {
+  hasIndexingErrors,
+  indexingSettingsErrors,
+  initialIndexingSettings,
+  toIndexingPayload,
+} from '../../utils/indexingSettings';
 
 interface VectorDbOption {
   code: string;
@@ -24,7 +32,7 @@ interface VectorDbOption {
 }
 
 // Define the Silo type for form data
-interface Silo {
+interface Silo extends IndexingDetailFields {
   silo_id: number;
   name: string;
   description?: string;
@@ -67,7 +75,7 @@ interface AIServiceOption {
 }
 
 // Define the form data type
-interface SiloFormData {
+interface SiloFormData extends IndexingSettingsPayload {
   name: string;
   description?: string;
   type?: string;
@@ -134,6 +142,8 @@ function SiloForm({ silo, onSubmit, onCancel}: Readonly<SiloFormProps>) {
   const [vectorDbOptions, setVectorDbOptions] = useState<VectorDbOption[]>([]);
   const [aiServices, setAiServices] = useState<any[]>([]);
 
+  const [indexing, setIndexing] = useState<IndexingSettings | null>(null);
+  
   const isEditing = !!silo && silo.silo_id !== 0;
   let submitButtonLabel = isEditing ? t('siloFormPage.actions.update') : t('siloFormPage.actions.create');
   if (isSubmitting) {
@@ -161,6 +171,7 @@ function SiloForm({ silo, onSubmit, onCancel}: Readonly<SiloFormProps>) {
       || 'PGVECTOR';
 
     setVectorDbOptions(availableVectorDbOptions);
+    setIndexing(initialIndexingSettings(silo));
 
     if (silo?.ai_services) {
       setAiServices(silo.ai_services);
@@ -286,6 +297,12 @@ function SiloForm({ silo, onSubmit, onCancel}: Readonly<SiloFormProps>) {
       return;
     }
 
+    const indexingOptions = silo?.indexing_options;
+    if (!isLightRAG && indexing && indexingOptions && hasIndexingErrors(indexingSettingsErrors(indexing, indexingOptions))) {
+      setError(t('siloFormPage.indexing.validation.invalid'));
+      return;
+    }
+
     try {
       setIsSubmitting(true);
       setError(null);
@@ -296,15 +313,18 @@ function SiloForm({ silo, onSubmit, onCancel}: Readonly<SiloFormProps>) {
         indexing_service_id: formData.extract_service_id || formData.indexing_service_id,
         lightrag_entity_types: sanitizeEntityTypesList(formData.lightrag_entity_types),
       };
+      // LightRAG chunks with its own settings, so the generic indexing settings are not sent for it.
+      const indexingPayload = indexing && !isLightRAG ? toIndexingPayload(indexing) : {};
       const payload = isEditing
-        ? (({ vector_db_type: _vdb, embedding_service_id: _esi, lightrag_language: _lang,
+        // type is omitted on update so the backend keeps it (DOMAIN, SHAREPOINT and REPO silos are edited here too)
+        ? (({ vector_db_type: _vdb, embedding_service_id: _esi, type: _type, lightrag_language: _lang,
               lightrag_entity_extract_max_gleaning: _gleaning,
               lightrag_max_source_ids_per_entity: _maxEnt,
               lightrag_max_source_ids_per_relation: _maxRel,
               lightrag_entity_types: _entityTypes,
               vlm_service_id: _vsi, ...rest }) => rest)(normalized)
         : { ...normalized, vector_db_type: normalized.vector_db_type!.toUpperCase() };
-      await onSubmit(payload);
+      await onSubmit({ ...payload, ...indexingPayload });
     } catch (err) {
       setError(err instanceof Error ? err.message : t('siloFormPage.saveFailed'));
     } finally {
@@ -547,6 +567,20 @@ function SiloForm({ silo, onSubmit, onCancel}: Readonly<SiloFormProps>) {
                 savedVideoServiceId={silo?.video_ai_service_id}
                 disabled={isSubmitting}
                 onChange={(field, value) => setFormData(prev => ({ ...prev, [field]: value }))}
+              />
+            </CardApp>
+          )}
+
+          {/* Chunking and PDF loader; LightRAG silos chunk with their own settings above */}
+          {indexing && silo?.indexing_options && !isLightRAG && (
+            <CardApp className="space-y-4 pt-6 mt-5" titulo={t('siloFormPage.indexing.title')}>
+              <IndexingSettingsFields
+                scope="silo"
+                options={silo.indexing_options}
+                value={indexing}
+                onChange={setIndexing}
+                isEditing={isEditing}
+                disabled={isSubmitting}
               />
             </CardApp>
           )}

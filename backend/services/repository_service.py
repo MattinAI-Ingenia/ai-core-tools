@@ -100,6 +100,7 @@ class RepositoryService:
         lightrag_entity_types_mode: Optional[str] = None,
         transcription_service_id: Optional[int] = None,
         video_ai_service_id: Optional[int] = None,
+        indexing_settings: Optional[dict] = None,
     ) -> Repository:
         """
         Create a new repository with its associated silo
@@ -154,6 +155,8 @@ class RepositoryService:
             # Media services are stored on the silo, which does the indexing.
             'transcription_service_id': transcription_service_id,
             'video_ai_service_id': video_ai_service_id,
+            # chunking / PDF loader: stored on the silo too (omitted keys -> silo defaults)
+            **(indexing_settings or {}),
         }
         silo = silo_service.create_or_update_silo(
             silo_data, SiloType.REPO, db, enforce_quota=repository.type != PLAYGROUND_MEDIA_REPO_TYPE
@@ -406,7 +409,8 @@ class RepositoryService:
                 ai_services=ai_services,
                 transcription_service_id=None,
                 video_ai_service_id=None,
-                indexing_service_id=None
+                indexing_service_id=None,
+                **SiloService.indexing_detail_fields(None),
             )
         
         # Existing repository
@@ -561,6 +565,7 @@ class RepositoryService:
             vlm_service_id=vlm_service_id,
             total_indexing_duration_seconds=total_indexing_duration_seconds,
             azure_blob_source=getattr(repo, 'azure_blob_source', None),
+            **SiloService.indexing_detail_fields(repo.silo),
             service_warnings=SiloService.service_warnings(repo.silo),
             lifecycle_warnings=ServiceLifecycleService.warnings_for_silo(silo_id, lifecycle_ctx),
         )
@@ -643,6 +648,7 @@ class RepositoryService:
             lightrag_entity_types_mode=repo_data.lightrag_entity_types_mode,
             transcription_service_id=repo_data.transcription_service_id,
             video_ai_service_id=repo_data.video_ai_service_id,
+            indexing_settings=repo_data.indexing_settings(),
         )
 
     @staticmethod
@@ -677,6 +683,7 @@ class RepositoryService:
             SiloService.apply_media_services(
                 repo.silo, repo_data.transcription_service_id, repo_data.video_ai_service_id, app_id, db,
             )
+            SiloService.apply_indexing_settings(repo.silo, repo_data.indexing_settings())
 
         updated = RepositoryService.update_repository(
             repo,
