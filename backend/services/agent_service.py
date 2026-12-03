@@ -1,6 +1,6 @@
 from typing import Union, List, Dict, Any, Optional, Set, Tuple, get_args
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 import config
 from models.agent import Agent, AgentSkill, DEFAULT_AGENT_TEMPERATURE, DEFAULT_MEMORY_SUMMARIZE_THRESHOLD, DEFAULT_PROMPT_TEMPLATE
 from models.ocr_agent import OCRAgent
@@ -25,14 +25,6 @@ from types import SimpleNamespace
 
 logger = get_logger(__name__)
 
-
-def _silo_health_for(agent, silos_by_id):
-    """Health of the agent's linked silo (ok when none or healthy)."""
-    silo = silos_by_id.get(getattr(agent, "silo_id", None))
-    return ServiceHealthService.build_health(
-        silo_error=silo.last_error if silo else None,
-        silo_error_at=silo.last_error_at if silo else None,
-    )
 
 LIGHTRAG_ROUTER_SKILL_NAME = "LightRAG Query Router"
 
@@ -280,7 +272,10 @@ class AgentService:
             from models.silo import Silo  # noqa: WPS433
 
             silos_by_id = {
-                s.silo_id: s for s in db.query(Silo).filter(Silo.silo_id.in_(silo_ids)).all()
+                s.silo_id: s
+                for s in db.query(Silo).options(joinedload(Silo.embedding_service), joinedload(Silo.extract_service),
+                         joinedload(Silo.keywords_service))
+                .filter(Silo.silo_id.in_(silo_ids)).all()
             }
 
         result = []
@@ -317,7 +312,7 @@ class AgentService:
                     lifecycle_ctx.agent_refs.get(agent.agent_id), lifecycle_ctx
                 ),
                 service_health=ServiceHealthService.build_health(("ai_service", ai_service_info)),
-                silo_health=_silo_health_for(agent, silos_by_id),
+                silo_health=ServiceHealthService.build_silo_health(silos_by_id.get(getattr(agent, "silo_id", None))),
             ))
 
         return result

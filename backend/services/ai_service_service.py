@@ -16,6 +16,7 @@ from tools.aiServiceTools import create_llm_from_service
 from utils.logger import get_logger
 from utils.service_lifecycle import SERVICE_KIND_AI, compute_lifecycle_status, to_utc
 from services.service_lifecycle_service import ServiceLifecycleService
+from services.service_health_service import ServiceHealthService
 from schemas.service_lifecycle_schemas import ServiceLifecycleFieldsMixin
 import asyncio
 from concurrent.futures import TimeoutError as FuturesTimeoutError
@@ -271,8 +272,12 @@ class AIServiceService:
         return True
 
     @staticmethod
-    def test_connection_with_config(config: dict) -> dict:
-        """Test connection to AI service using provided configuration"""
+    def test_connection_with_config(config: dict, service_id: Optional[int] = None) -> dict:
+        """Test connection to AI service using provided configuration.
+
+        ``service_id`` (a saved service the test speaks for) makes the outcome visible on that
+        service and on everything using it: see ServiceHealthService.record_test_outcome.
+        """
         try:
             # Create a mock object that mimics AIService model
             class MockAIService:
@@ -315,7 +320,7 @@ class AIServiceService:
             
             # Special handling for Whisper (transcription model)
             if service.description and 'whisper' in service.description.lower():
-                return AIServiceService._test_whisper_connection(service)
+                return AIServiceService._test_whisper_connection(service, service_id)
             
             # Build LLM using shared tool
             llm = create_llm_from_service(service, temperature=0)
@@ -325,6 +330,7 @@ class AIServiceService:
                 # Add timeout to prevent hanging connections
                 config_with_timeout = RunnableConfig(timeout=30)
                 response = llm.invoke("Hello", config=config_with_timeout)
+                ServiceHealthService.record_test_outcome(AIService, service_id)
             except (TimeoutError, FuturesTimeoutError, asyncio.TimeoutError):
                 return {
                     "status": "error",
@@ -339,13 +345,14 @@ class AIServiceService:
             
         except Exception as e:
             logger.error(f"Error testing AI service connection: {str(e)}")
+            ServiceHealthService.record_test_outcome(AIService, service_id, e, "AI service")
             return {
                 "status": "error",
                 "message": str(e)
             }
     
     @staticmethod
-    def _test_whisper_connection(service) -> dict:
+    def _test_whisper_connection(service, service_id: Optional[int] = None) -> dict:
         """Test connection to OpenAI Whisper API"""
         try:
             from openai import OpenAI
@@ -372,6 +379,7 @@ class AIServiceService:
             
             # Check if whisper-1 model is accessible
             model_names = [m.id for m in models.data]
+            ServiceHealthService.record_test_outcome(AIService, service_id)
             
             if 'whisper-1' in model_names:
                 return {
@@ -388,6 +396,7 @@ class AIServiceService:
                 
         except Exception as e:
             logger.error(f"Error testing Whisper connection: {str(e)}")
+            ServiceHealthService.record_test_outcome(AIService, service_id, e, "AI service")
             return {
                 "status": "error",
                 "message": f"Failed to connect to OpenAI Whisper API: {str(e)}"
@@ -408,7 +417,7 @@ class AIServiceService:
             "endpoint": service.endpoint
         }
         
-        return AIServiceService.test_connection_with_config(config)
+        return AIServiceService.test_connection_with_config(config, service_id)
     @staticmethod
     def delete_by_app_id(app_id: int):
         """Delete all AI services for a specific app"""

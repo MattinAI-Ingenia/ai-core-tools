@@ -13,6 +13,7 @@ from typing import List, Optional, Dict, Any
 from datetime import datetime
 from utils.service_lifecycle import SERVICE_KIND_EMBEDDING, compute_lifecycle_status, to_utc
 from services.service_lifecycle_service import ServiceLifecycleService
+from services.service_health_service import ServiceHealthService
 from schemas.service_lifecycle_schemas import ServiceLifecycleFieldsMixin
 
 class EmbeddingServiceService:
@@ -186,8 +187,11 @@ class EmbeddingServiceService:
         return True
 
     @staticmethod
-    def test_connection_with_config(config: dict) -> dict:
+    def test_connection_with_config(config: dict, service_id: Optional[int] = None) -> dict:
         """Test connection to an embedding service using provided configuration.
+
+        ``service_id`` (a saved service the test speaks for) makes the outcome visible on that
+        service and on everything using it: see ServiceHealthService.record_test_outcome.
 
         Mirrors :meth:`AIServiceService.test_connection_with_config`: builds an
         embeddings client with the given credentials and runs a single
@@ -238,6 +242,7 @@ class EmbeddingServiceService:
         try:
             embeddings = get_embeddings_model(_MockEmbeddingService(config))
             embeddings.embed_query("ping")
+            ServiceHealthService.record_test_outcome(EmbeddingService, service_id)
             return {
                 "status": "success",
                 "message": "Successfully connected to embedding service.",
@@ -248,6 +253,7 @@ class EmbeddingServiceService:
                 provider,
                 type(e).__name__,
             )
+            ServiceHealthService.record_test_outcome(EmbeddingService, service_id, e, "Embedding service")
             return {"status": "error", "message": str(e)}
 
     # Legacy methods for backward compatibility

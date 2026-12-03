@@ -50,7 +50,10 @@ class ServiceHealthService:
         """
         if service is None or not getattr(service, "last_error", None):
             return
-        service_id = service.service_id
+        ServiceHealthService._clear(model, service.service_id)
+
+    @staticmethod
+    def _clear(model: ServiceModel, service_id: int) -> None:
         session = SessionLocal()
         try:
             session.query(model).filter(
@@ -62,6 +65,48 @@ class ServiceHealthService:
             logger.warning("Could not clear failure on %s %s: %s", model.__name__, service_id, exc)
         finally:
             session.close()
+
+    @staticmethod
+    def record_test_outcome(model: ServiceModel, service_id: Optional[int], exc: Optional[BaseException] = None,
+                            label: str = "Service") -> None:
+        """Reflect a connection test of a SAVED service: success clears its recorded failure; a
+        provider rejection (key, quota) records it, like a failing pipeline would. Timeouts and
+        other transient errors change nothing. No-op without a service_id (unsaved form values).
+        """
+        if not service_id:
+            return
+        if exc is None:
+            ServiceHealthService._clear(model, service_id)
+            return
+        from types import SimpleNamespace
+
+        from utils.provider_errors import classify_provider_error
+
+        ServiceHealthService.record_failure(
+            model, SimpleNamespace(service_id=service_id), classify_provider_error(exc, label)
+        )
+
+    @staticmethod
+    def tested_service_id(stored: Optional[Any], service_id: Optional[int], provider: Any,
+                          model_name: Any, endpoint: Any) -> Optional[int]:
+        """The saved service a form test speaks for: only when the provider, model and endpoint still
+        match what is saved (otherwise the test ran on edited values and says nothing about it)."""
+        if not stored or not service_id:
+            return None
+        same = (stored.provider == provider and stored.description == model_name
+                and (stored.endpoint or "") == (endpoint or ""))
+        return service_id if same else None
+
+    @staticmethod
+    def build_silo_health(silo: Optional[Any]) -> Dict[str, Any]:
+        """Health of a silo: its own index error wins; otherwise the first failing service it uses."""
+        return ServiceHealthService.build_health(
+            ("embedding_service", getattr(silo, "embedding_service", None)),
+            ("extract_service", getattr(silo, "extract_service", None)),
+            ("keywords_service", getattr(silo, "keywords_service", None)),
+            silo_error=getattr(silo, "last_error", None),
+            silo_error_at=getattr(silo, "last_error_at", None),
+        )
 
     @staticmethod
     def build_health(*pairs, silo_error: Optional[str] = None, silo_error_at: Optional[Any] = None) -> Dict[str, Any]:

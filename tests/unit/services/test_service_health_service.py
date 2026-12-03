@@ -152,3 +152,69 @@ class TestRecordOrRaiseAgentFailure:
                 ServiceHealthService.record_or_raise_agent_failure(agent, _StatusError("401 Unauthorized", 401))
         assert recorded["s"] is agent_service
         assert excinfo.value.target_id == 41
+
+
+class TestRecordTestOutcome:
+    """A connection test of a saved service is reflected on it (Ready <-> Failing)."""
+
+    def test_success_clears_the_recorded_failure(self, session):
+        ServiceHealthService.record_test_outcome(EmbeddingService, 10)
+
+        assert _update_values(session) == {EmbeddingService.last_error: None, EmbeddingService.last_error_at: None}
+        session.commit.assert_called_once()
+
+    def test_provider_rejection_is_recorded_without_echoing_the_exception(self, session):
+        ServiceHealthService.record_test_outcome(
+            EmbeddingService, 10, _StatusError("401 Unauthorized sk-secret", 401), "Embedding service",
+        )
+
+        stored = _update_values(session)[EmbeddingService.last_error]
+        assert "rejected its credentials" in stored
+        assert "sk-secret" not in stored
+
+    def test_transient_failure_changes_nothing(self, session):
+        ServiceHealthService.record_test_outcome(EmbeddingService, 10, TimeoutError("slow"), "Embedding service")
+        session.query.assert_not_called()
+
+    def test_unsaved_values_change_nothing(self, session):
+        ServiceHealthService.record_test_outcome(EmbeddingService, None)
+        ServiceHealthService.record_test_outcome(EmbeddingService, None, _StatusError("401", 401))
+        session.query.assert_not_called()
+
+
+class TestTestedServiceId:
+    STORED = SimpleNamespace(provider="OpenAI", description="m", endpoint=None)
+
+    def test_unchanged_config_speaks_for_the_saved_service(self):
+        assert ServiceHealthService.tested_service_id(self.STORED, 10, "OpenAI", "m", "") == 10
+
+    @pytest.mark.parametrize("provider, model, endpoint", [
+        ("Azure", "m", None), ("OpenAI", "other", None), ("OpenAI", "m", "http://x"),
+    ])
+    def test_edited_config_does_not(self, provider, model, endpoint):
+        assert ServiceHealthService.tested_service_id(self.STORED, 10, provider, model, endpoint) is None
+
+    def test_no_stored_service(self):
+        assert ServiceHealthService.tested_service_id(None, 10, "OpenAI", "m", None) is None
+
+
+class TestBuildSiloHealth:
+    @staticmethod
+    def _silo(**kw):
+        ok = SimpleNamespace(last_error=None, last_error_at=None)
+        base = dict(embedding_service=ok, extract_service=ok, keywords_service=ok, last_error=None, last_error_at=None)
+        return SimpleNamespace(**{**base, **kw})
+
+    def test_failing_extract_service_is_named(self):
+        bad = SimpleNamespace(last_error="quota", last_error_at=None)
+        health = ServiceHealthService.build_silo_health(self._silo(extract_service=bad))
+        assert (health["status"], health["source"]) == ("warning", "extract_service")
+
+    def test_own_index_error_wins(self):
+        bad = SimpleNamespace(last_error="quota", last_error_at=None)
+        health = ServiceHealthService.build_silo_health(self._silo(embedding_service=bad, last_error="inconsistent"))
+        assert health["source"] == "silo"
+
+    def test_healthy_and_missing_silo(self):
+        assert ServiceHealthService.build_silo_health(self._silo())["status"] == "ok"
+        assert ServiceHealthService.build_silo_health(None)["status"] == "ok"

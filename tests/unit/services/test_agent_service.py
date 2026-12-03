@@ -1558,7 +1558,7 @@ class TestAgentsListSiloHealth:
 
     def _run(self, agents, silos):
         db = MagicMock()
-        db.query.return_value.filter.return_value.all.return_value = silos
+        db.query.return_value.options.return_value.filter.return_value.all.return_value = silos
         with patch('services.agent_service.AgentRepository.get_by_app_id', return_value=agents), \
                 patch('services.agent_service.AgentRepository.get_ai_services_dict_by_app_id', return_value={}), \
                 patch('services.agent_service.ServiceLifecycleService') as lifecycle:
@@ -1576,6 +1576,17 @@ class TestAgentsListSiloHealth:
         result, _ = self._run([agent], [broken])
         assert result[0].silo_health.status == "warning"
         assert result[0].silo_health.source == "silo"
+
+    def test_failing_embedding_service_of_the_silo_surfaces_on_the_agent(self, mocker):
+        agent = make_agent(agent_id=1, silo_id=37)
+        silo = MagicMock()
+        silo.silo_id = 37
+        silo.last_error = None
+        silo.embedding_service.last_error = "key revoked"
+        silo.embedding_service.last_error_at = datetime(2026, 12, 2, 10, 0)
+        result, _ = self._run([agent], [silo])
+        assert result[0].silo_health.status == "warning"
+        assert result[0].silo_health.source == "embedding_service"
 
     def test_no_silo_no_health_entry(self, mocker):
         agent = make_agent(agent_id=1, silo_id=None)
