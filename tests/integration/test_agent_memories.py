@@ -234,3 +234,84 @@ def test_per_agent_overrides_roundtrip_and_validation(client, db, scene):  # per
     assert resp.status_code == 200, resp.text
     body = {m["memory_id"]: m for m in resp.json()["memories"]}
     assert body[s["m1"]]["recall_k"] is None and body[s["m1"]]["write_every_n_turns"] is None
+
+
+def _access(db, agent_id):
+    db.expire_all()
+    return {a.memory_id: a.access for a in db.query(AgentMemory).filter_by(agent_id=agent_id)}
+
+
+def test_link_access_roundtrip_and_validation(client, db, scene):  # AC-7
+    s = scene
+    resp = client.post(_url(s), headers=s["headers"], json=_body(
+        s, memories=[{"memory_id": s["m1"], "description": "x", "access": "read"},
+                     {"memory_id": s["m2"], "description": "y"}]))
+    assert resp.status_code == 200, resp.text
+    assert _access(db, s["agent"]) == {s["m1"]: "read", s["m2"]: None}
+    got = client.get(_url(s), headers=s["headers"]).json()
+    assert {m["memory_id"]: m["access"] for m in got["memories"]} == {s["m1"]: "read", s["m2"]: None}
+    assert {m["memory_id"]: m["default_access"] for m in got["available_memories"]} == {
+        s["m1"]: "read_write", s["m2"]: "read_write"}
+    client.post(_url(s), headers=s["headers"], json=_body(
+        s, memories=[{"memory_id": s["m1"], "description": "x", "access": None}]))
+    assert _access(db, s["agent"]) == {s["m1"]: None}
+    client.post(_url(s), headers=s["headers"], json=_body(
+        s, memories=[{"memory_id": s["m1"], "description": "x", "access": "write"}]))
+    resp = client.post(_url(s), headers=s["headers"], json=_body(
+        s, memories=[{"memory_id": s["m2"], "description": "y", "access": "rw"}]))
+    assert resp.status_code == 422
+    assert _access(db, s["agent"]) == {s["m1"]: "write"}
+
+
+def test_write_only_link_on_agent_without_memory(client, db, scene):  # AC-8
+    s = scene
+    resp = client.post(_url(s), headers=s["headers"], json=_body(
+        s, has_memory=False, memories=[{"memory_id": s["m1"], "description": "x", "access": "write"}]))
+    assert resp.status_code == 200, resp.text
+    assert _access(db, s["agent"]) == {s["m1"]: "write"}
+
+
+def test_roles_link_access(client, db, fake_app, app_viewer_headers, app_editor_headers):  # AC-9
+    configure_factories(db)
+    ai = AIServiceFactory(app=fake_app)
+    agent = AgentFactory(app=fake_app, ai_service=ai)
+    memory = MemoryFactory(app=fake_app, embedding_service=EmbeddingServiceFactory(app=fake_app))
+    db.flush()
+    s = dict(app=fake_app.app_id, agent=agent.agent_id, ai=ai.service_id)
+    body = _body(s, memories=[{"memory_id": memory.memory_id, "description": "x", "access": "read"}])
+    assert client.post(_url(s), headers=app_viewer_headers, json=body).status_code == 403
+    assert _access(db, agent.agent_id) == {}
+    assert client.post(_url(s), headers=app_editor_headers, json=body).status_code == 200
+    assert _access(db, agent.agent_id) == {memory.memory_id: "read"}
+
+
+def test_description_required_only_with_effective_read(client, db, scene):  # AC-22
+    s = scene
+    db.get(Memory, s["m1"]).description = None
+    db.commit()
+    link = {"memory_id": s["m1"], "description": ""}
+    ok = client.post(_url(s), headers=s["headers"], json=_body(s, memories=[{**link, "access": "write"}]))
+    assert ok.status_code == 200, ok.text
+    for extra in ({"access": "read"}, {}):
+        r = client.post(_url(s), headers=s["headers"], json=_body(s, memories=[{**link, **extra}]))
+        assert r.status_code == 422
+        assert _access(db, s["agent"]) == {s["m1"]: "write"}
+
+
+def test_lost_write_lock_timeout_is_503(client, db, scene, monkeypatch):  # AC-20
+    from sqlalchemy.exc import OperationalError
+    from repositories.memory_repository import MemoryRepository
+
+    class Orig(Exception):
+        pgcode = "55P03"
+
+    def boom(*args, **kw):
+        raise OperationalError("DELETE", {}, Orig("lock timeout"))
+
+    s = scene
+    assert client.post(_url(s), headers=s["headers"], json=_body(
+        s, memories=[{"memory_id": s["m1"], "description": "x", "access": "read_write"}])).status_code == 200
+    monkeypatch.setattr(MemoryRepository, "delete_pending_for_agent_memories", staticmethod(boom))
+    r = client.post(_url(s), headers=s["headers"], json=_body(
+        s, memories=[{"memory_id": s["m1"], "description": "x", "access": "read"}]))
+    assert r.status_code == 503 and r.headers["Retry-After"] == "5"
