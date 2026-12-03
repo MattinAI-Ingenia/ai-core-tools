@@ -611,6 +611,11 @@
       "config": "Settings",
       "facts": "Memories",
       "factsDisabled": "Save the memory first to see what it stores."
+    },
+    "agents": {
+      "title": "Agents using this memory",
+      "empty": "No agent uses this memory yet.",
+      "inherited": "Inherited"
     }
   },
   "memoryFacts": {
@@ -674,7 +679,17 @@
       "promptInvalid": "The extraction prompt is required and up to 10,000 characters.",
       "recallK": "Must be a whole number between 1 and 20.",
       "writeEvery": "Must be a whole number between 1 and 100."
-    }
+    },
+    "defaultAccess": "Default access",
+    "defaultAccessHelp": "Linked agents inherit it unless their link overrides it. Writing requires the agent to have conversation memory.",
+    "access": {
+      "read": "Read",
+      "write": "Write",
+      "read_write": "Read and write"
+    },
+    "defaultAccessChange_one": "Affects {{count}} agent that inherits this value.",
+    "defaultAccessChange_other": "Affects {{count}} agents that inherit this value.",
+    "defaultAccessDropsTurns": "Their turns not yet memorised will be discarded."
   },
   "middlewaresPage": {
     "title": "Middlewares",
@@ -4279,7 +4294,11 @@
       "descriptionPlaceholderEmpty": "Write a description: this memory has none. It is required.",
       "descriptionDefault": "Prefilled with the memory's current description: it is used unless you change it here. Clearing it follows the memory again.",
       "recallKHelp": "Leave empty to use the memory's setting: {{value}}.",
-      "writeEveryHelp": "Leave empty to use the memory's setting: every {{value}} turns."
+      "writeEveryHelp": "Leave empty to use the memory's setting: every {{value}} turns.",
+      "accessLabel": "Access for {{name}}",
+      "accessInherit": "Inherit ({{access}})",
+      "accessNeedsConversation": "Write and Read and write need conversation memory.",
+      "inheritedWriteNoEffect": "This link has no effect: it inherits Write and the agent has no conversation memory."
     },
     "validation": {
       "nameRequired": "The agent name is required.",
@@ -4289,7 +4308,8 @@
       "promptTemplateQuestion": "The Prompt Template must include {question} before saving.",
       "scoreThresholdRequired": "A score threshold is required when using similarity score threshold search.",
       "mediaEmbeddingRequired": "Conversational agents require a media embedding service in Media Processing.",
-      "memoryDescriptionRequired": "Write a description here or on the memory."
+      "memoryDescriptionRequired": "Write a description here or on the memory.",
+      "memoryAccessNeedsConversation": "Choose Read or Inherit, or turn on conversation memory."
     },
     "noAiServices": {
       "title": "No AI Services Configured",

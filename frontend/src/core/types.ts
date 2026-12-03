@@ -244,12 +244,14 @@ export type { AppConfig, OrganizationConfig } from './AppConfig';
 // Shared agent memory (backend/schemas/memory_schemas.py)
 export type MemoryScope = 'user' | 'open';
 export type MemoryVectorDbType = 'PGVECTOR' | 'QDRANT';
+export type MemoryAccess = 'read' | 'write' | 'read_write';
 
 export interface Memory {
   memory_id: number;
   name: string;
   description?: string | null;
   scope: MemoryScope;
+  default_access: MemoryAccess;
   vector_db_type: MemoryVectorDbType;
   embedding_service_id: number;
   ai_service_id?: number | null;
@@ -263,7 +265,7 @@ export interface Memory {
 export interface MemoryDetail extends Memory {
   extraction_prompt: string;
   update_date?: string | null;
-  agents: Array<{ agent_id: number; name?: string | null }>;
+  agents: Array<{ agent_id: number; name?: string | null; access: MemoryAccess | null; effective_access: MemoryAccess }>;
 }
 
 /** One stored fact (backend/schemas/memory_schemas.py `MemoryFactSchema`). */
@@ -289,6 +291,7 @@ export interface MemoryPayload {
   name: string;
   description: string | null;
   scope: MemoryScope;
+  default_access: MemoryAccess;
   vector_db_type: MemoryVectorDbType;
   embedding_service_id: number;
   ai_service_id: number | null;

@@ -9,7 +9,7 @@ from repositories.skill_repository import SkillRepository
 from services.metadata_values_cache_service import MetadataValuesCacheService
 from repositories.middleware_repository import MiddlewareRepository
 from repositories.memory_repository import MemoryRepository
-from tools.memory.settings import effective_description
+from tools.memory.settings import can_read, can_write, effective_access, effective_description
 from services.memory_errors import MemoryDescriptionRequiredError
 from models.middleware import AgentMiddleware, MiddlewareType
 from repositories.app_repository import AppRepository
@@ -160,14 +160,17 @@ class AgentService:
         associations = self._get_agent_associations(db, agent_id)
         # Shared memory: explicit queries (assoc join Memory + app options), never the lazy relationship
         memory_refs = (
-            [AgentMemoryRef(memory_id=mid, description=desc, recall_k=recall_k, write_every_n_turns=write_every)
-             for mid, desc, recall_k, write_every in MemoryRepository.list_agent_memory_refs(db, agent_id, app_id)]
+            [AgentMemoryRef(memory_id=mid, description=desc, recall_k=recall_k, write_every_n_turns=write_every,
+                            access=access)
+             for mid, desc, recall_k, write_every, access in MemoryRepository.list_agent_memory_refs(
+                 db, agent_id, app_id)]
             if agent_id != 0 else []
         )
         available_memories = [
             {"memory_id": mid, "name": name, "scope": scope, "description": desc or "",
-             "recall_k": recall_k, "write_every_n_turns": write_every}
-            for mid, name, scope, desc, recall_k, write_every in MemoryRepository.list_app_memory_options(db, app_id)
+             "recall_k": recall_k, "write_every_n_turns": write_every, "default_access": default_access}
+            for mid, name, scope, desc, recall_k, write_every, default_access
+            in MemoryRepository.list_app_memory_options(db, app_id)
         ]
         
         # Get related information
@@ -1179,17 +1182,19 @@ class AgentService:
 
         Raises:
             ValueError: If any memory id does not belong to ``app_id`` (nothing is written).
-            MemoryDescriptionRequiredError: A link has no description and neither has its memory.
+            MemoryDescriptionRequiredError: A link with effective read has no description and neither has its
+                memory.
         """
         requested: Dict[int, AgentMemoryRef] = {}
         for ref in refs or []:
             requested[ref.memory_id] = ref
-        memory_descriptions = MemoryRepository.get_descriptions_in_app(db, set(requested), app_id)
-        invalid = set(requested) - set(memory_descriptions)
+        defaults = MemoryRepository.get_link_defaults_in_app(db, set(requested), app_id)
+        invalid = set(requested) - set(defaults)
         if invalid:
             raise ValueError(f"Invalid memory ids for this app: {sorted(invalid)}")
         blank = sorted(mid for mid, ref in requested.items()
-                       if not effective_description(ref.description, memory_descriptions[mid]))
+                       if can_read(effective_access(ref.access, defaults[mid][1]))
+                       and not effective_description(ref.description, defaults[mid][0]))
         if blank:
             raise MemoryDescriptionRequiredError(f"Memory link needs a description: memory ids {blank}")
         return requested
@@ -1198,10 +1203,15 @@ class AgentService:
         """Replace an agent's memory associations with ``requested`` (already validated, see
         ``validate_memory_selection``) and update descriptions and the per-agent overrides.
 
-        Unlinking a memory also drops its buffered (pending) turns in this agent's conversations.
+        Unlinking a memory also drops its buffered (pending, paused and context) turns in this agent's
+        conversations. So does a kept link that loses effective write (before and after computed with the memory's
+        current ``default_access``). Gaining or keeping write, or going from inherit to an explicit value with the
+        same effective access, deletes nothing. Same transaction, bounded timeouts.
 
         Raises:
             ValueError: If the agent is missing or hidden.
+            OperationalError: Lock timeout waiting on an extraction; nothing changed (the router answers 503 +
+                ``Retry-After``).
         """
         agent = db.get(Agent, agent_id)
         if agent is None:
@@ -1209,19 +1219,28 @@ class AgentService:
         self._ensure_not_internal(agent)
         existing = {a.memory_id: a for a in MemoryRepository.get_agent_associations(db, agent_id)}
         removed = [mid for mid in existing if mid not in requested]
-        if removed:
+        kept = [mid for mid in requested if mid in existing]
+        defaults = {mid: d for mid, (_, d) in
+                    MemoryRepository.get_link_defaults_in_app(db, set(kept), agent.app_id).items()}
+        lost_write = [mid for mid in kept if mid in defaults
+                      and can_write(effective_access(existing[mid].access, defaults[mid]))
+                      and not can_write(effective_access(requested[mid].access, defaults[mid]))]
+        purge = removed + lost_write
+        if purge:
             set_local_timeouts(db, 2000, 5000)  # bounded wait on an extraction's row locks
         for memory_id in removed:
             MemoryRepository.delete_agent_association(db, existing[memory_id])
-        MemoryRepository.delete_pending_for_agent_memories(db, agent_id, removed)
+        MemoryRepository.delete_pending_for_agent_memories(db, agent_id, purge)
         for memory_id, ref in requested.items():
             if memory_id in existing:
                 existing[memory_id].description = ref.description
                 existing[memory_id].recall_k = ref.recall_k
                 existing[memory_id].write_every_n_turns = ref.write_every_n_turns
+                existing[memory_id].access = ref.access
             else:
                 MemoryRepository.create_agent_association(
-                    db, agent_id, memory_id, ref.description, ref.recall_k, ref.write_every_n_turns)
+                    db, agent_id, memory_id, ref.description, ref.recall_k, ref.write_every_n_turns,
+                    access=ref.access)
         db.commit()
 
     def delete_agent(self, db: Session, agent_id: int) -> bool:

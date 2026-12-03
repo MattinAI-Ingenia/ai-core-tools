@@ -19,6 +19,7 @@ from sqlalchemy import text
 
 from db.database import SessionLocal
 from models.agent import Agent
+from models.app import App
 from models.ai_service import AIService
 from models.conversation import Conversation
 from models.embedding_service import EmbeddingService
@@ -1098,3 +1099,346 @@ def test_neighbour_search_failure_skips_consolidation(world, pg_fakes, monkeypat
     assert _unprocessed(w, w.m3) == [] and len(_context(w, w.m3)) == 2
     assert "consolidation_skipped=1" in _written(caplog)
     assert "OperationalError" in caplog.text and "SECRET" not in caplog.text and "statement timeout" not in caplog.text
+
+
+# ---- per-link memory access: purges on committed data (memory-link-access) ---------------------------------------
+
+def _second_agent(w, memory_id, access):
+    """Another agent of the App linked to ``memory_id`` with its own conversation (committed); returns the conversation id."""
+    s = SessionLocal()
+    try:
+        configure_factories(s)
+        agent = AgentFactory(app=s.get(App, w.app), ai_service=s.get(AIService, w.ai), has_memory=True)
+        s.flush()
+        s.add(AgentMemory(agent_id=agent.agent_id, memory_id=memory_id, description="d", access=access))
+        conv = Conversation(agent_id=agent.agent_id, user_id=w.owner, session_id=f"conv2_{uuid.uuid4().hex[:8]}")
+        s.add(conv)
+        s.commit()
+        return conv.conversation_id
+    finally:
+        s.close()
+
+
+def _add_to(conv_id, memory_id, k, *, complete=True):
+    s = SessionLocal()
+    try:
+        for i in range(k):
+            s.add(MemoryPendingTurn(conversation_id=conv_id, memory_id=memory_id, user_text=f"x{i}",
+                                    assistant_text=f"y{i}" if complete else None))
+        s.commit()
+    finally:
+        s.close()
+
+
+def _count(conv_id, memory_id):
+    s = SessionLocal()
+    try:
+        return s.query(MemoryPendingTurn).filter_by(conversation_id=conv_id, memory_id=memory_id).count()
+    finally:
+        s.close()
+
+
+def _save_links(w, m3_access, m3_desc="d"):
+    from schemas.agent_schemas import AgentMemoryRef
+    from services.agent_service import AgentService
+    s = SessionLocal()
+    try:
+        AgentService().update_agent_memories(s, w.agent, {
+            w.m3: AgentMemoryRef(memory_id=w.m3, description=m3_desc, access=m3_access),
+            w.m2: AgentMemoryRef(memory_id=w.m2, description="d")})
+    finally:
+        s.close()
+
+
+def test_losing_write_purges_only_this_agents_rows_of_that_memory(world):  # AC-17
+    w = world
+    conv2 = _second_agent(w, w.m3, "read_write")
+    _add(w, w.m3, 1)
+    _update(MemoryPendingTurn, MemoryPendingTurn.memory_id, w.m3, processed_at=datetime.now(timezone.utc))  # context
+    _add(w, w.m3, 2, start=1)
+    _add(w, w.m3, 1, start=3, complete=False)  # paused
+    _add(w, w.m2, 2)
+    _add_to(conv2, w.m3, 2)
+    assert len(_rows(w, w.m3)) == 4
+    _save_links(w, "read")
+    assert _rows(w, w.m3) == [] and len(_rows(w, w.m2)) == 2 and _count(conv2, w.m3) == 2
+
+    # inheriting from a read-only memory: the explicit read_write link becomes inherit -> loses write
+    _update(Memory, Memory.memory_id, w.m3, default_access="read")  # SQL only: no purge
+    s = SessionLocal()
+    try:
+        s.query(AgentMemory).filter_by(agent_id=w.agent, memory_id=w.m3).update({"access": "read_write"})
+        s.commit()
+    finally:
+        s.close()
+    _add(w, w.m3, 1)
+    _update(MemoryPendingTurn, MemoryPendingTurn.memory_id, w.m3, processed_at=datetime.now(timezone.utc))  # context
+    _add(w, w.m3, 2, start=1)
+    _add(w, w.m3, 1, start=3, complete=False)  # paused
+    assert len(_rows(w, w.m3)) == 4
+    _save_links(w, None)
+    assert _rows(w, w.m3) == [] and len(_rows(w, w.m2)) == 2 and _count(conv2, w.m3) == 2
+
+
+@pytest.mark.parametrize("before,after", [("read_write", "write"), ("read", "read_write"), (None, "read_write")],
+                         ids=["rw_to_w", "r_to_rw", "inherit_to_same_explicit"])
+def test_keeping_or_gaining_write_deletes_nothing(world, before, after):  # AC-18
+    w = world
+    s = SessionLocal()
+    try:
+        s.query(AgentMemory).filter_by(agent_id=w.agent, memory_id=w.m3).update({"access": before})
+        s.commit()
+    finally:
+        s.close()
+    _add(w, w.m3, 2)
+    _add(w, w.m3, 1, start=2, complete=False)
+    _save_links(w, after)
+    assert len(_rows(w, w.m3)) == 3
+
+
+def test_memory_losing_write_purges_inheriting_links_only(world, fakes):  # AC-19
+    from schemas.memory_schemas import MemoryUpdateSchema
+    from services.memory_service import MemoryService
+    w = world
+    conv2 = _second_agent(w, w.m3, "read_write")
+    _add(w, w.m3, 2)
+    _add_to(conv2, w.m3, 3)
+    s = SessionLocal()
+    try:
+        assert MemoryService.update_memory(s, w.app, w.m3, MemoryUpdateSchema(default_access="read")) is not None
+    finally:
+        s.close()
+    assert _rows(w, w.m3) == [] and _count(conv2, w.m3) == 3
+    mws._extract_conversation(conv2)
+    assert len(fakes.llm.calls) == 1
+    assert _count(conv2, w.m3) == 2  # context rows kept
+
+
+def test_purge_is_atomic_under_a_held_row_lock(world):  # AC-20
+    from sqlalchemy.exc import OperationalError
+    from repositories.memory_repository import MemoryRepository
+    from routers.controls.purge_incomplete import is_lock_timeout
+    from schemas.memory_schemas import MemoryUpdateSchema
+    from services.memory_service import MemoryService
+    w = world
+    _add(w, w.m3, 2)
+    ids = [r.id for r in _rows(w, w.m3)]
+    s2 = SessionLocal()
+    try:
+        # a regression of the bounded purge fails (DID NOT RAISE) instead of hanging: Postgres kills s2 when idle
+        s2.execute(text("SELECT set_config('idle_in_transaction_session_timeout', '15000', true)"))
+        assert MemoryRepository.lock_existing_pending(s2, ids) == ids  # held, no commit
+        s = SessionLocal()
+        try:
+            with pytest.raises(OperationalError) as exc:
+                _save_links(w, "read")
+            assert is_lock_timeout(exc.value)
+            s.rollback()
+            with pytest.raises(OperationalError) as exc2:
+                MemoryService.update_memory(s, w.app, w.m3, MemoryUpdateSchema(default_access="read"))
+            assert is_lock_timeout(exc2.value)
+            s.rollback()
+        finally:
+            s.close()
+        s = SessionLocal()
+        try:
+            assert s.query(AgentMemory).filter_by(agent_id=w.agent, memory_id=w.m3).one().access is None
+            assert s.get(Memory, w.m3).default_access == "read_write"
+        finally:
+            s.close()
+        assert len(_rows(w, w.m3)) == 2
+    finally:
+        try:
+            s2.rollback()
+        except Exception:
+            pass
+        s2.close()
+
+
+# ---- per-link memory access: the runtime follows the effective access (memory-link-access) ------------------------
+
+def _resolve_real(w):
+    from tools.memory_tools import resolve_active_memories
+    s = SessionLocal()
+    try:
+        agent = SimpleNamespace(agent_id=w.agent, app_id=w.app, memory_enabled=True)
+        return resolve_active_memories(agent, {"memory_identity": {"user_id": w.owner}}, s)
+    finally:
+        s.close()
+
+
+def _set_access(w, memory_id, access):
+    s = SessionLocal()
+    try:
+        s.execute(text("SET LOCAL lock_timeout = '5s'"))  # a lock held by the worker fails the test instead of hanging
+        s.query(AgentMemory).filter(AgentMemory.memory_id == memory_id).update({"access": access})
+        s.commit()
+    finally:
+        s.close()
+
+
+def _n1(w):
+    for m in (w.m2, w.m3):
+        _update(AgentMemory, AgentMemory.memory_id, m, write_every_n_turns=1)
+
+
+def _tools_for(resolved):
+    from tools.memory_tools import attach_recall_tools
+    tools = []
+    attach_recall_tools(tools, resolved)
+    return tools
+
+
+def _record(w, resolved, monkeypatch, **ctx_kw):
+    calls, warnings = [], []
+    monkeypatch.setattr(mws, "schedule_extraction", lambda cid: calls.append(cid))
+    monkeypatch.setattr(mws.logger, "warning", lambda *a, **k: warnings.append(a))  # record_turn swallows errors
+    s = SessionLocal()
+    try:
+        marker = mws.record_turn(s, _ctx(w, memories=resolved, **ctx_kw), "answer")
+    finally:
+        s.close()
+    assert warnings == []
+    return marker, calls
+
+
+def test_default_access_resolves_read_write_and_records_every_memory(world, fakes, monkeypatch):  # AC-2
+    w = world
+    resolved = _resolve_real(w)
+    assert {r.memory_id: r.access for r in resolved} == {w.m2: "read_write", w.m3: "read_write"}
+    _record(w, resolved, monkeypatch)
+    assert len(_rows(w, w.m2)) == 1 and len(_rows(w, w.m3)) == 1
+
+
+def test_only_write_links_are_buffered_and_extracted(world, fakes, monkeypatch):  # AC-12
+    w = world
+    _n1(w)
+    _set_access(w, w.m3, "read")
+    _set_access(w, w.m2, "read_write")
+    resolved = _resolve_real(w)
+    assert {r.memory_id: r.access for r in resolved} == {w.m3: "read", w.m2: "read_write"}
+    marker, calls = _record(w, resolved, monkeypatch)
+    assert marker is not None and calls == [w.conv]
+    assert len(_rows(w, w.m2)) == 1 and _rows(w, w.m3) == []
+    # a stray row of the read-only link (inserted behind the runtime's back) is never extracted either
+    _add(w, w.m3, 1)
+    mws._extract_conversation(w.conv)
+    assert len(fakes.llm.calls) == 1
+    s = SessionLocal()
+    try:
+        silo_ids = {x.silo_id for x in s.query(Silo).filter(Silo.app_id == w.app)}
+        by_memory = {x.silo_id: x.memory_id for x in s.query(Silo).filter(Silo.app_id == w.app)}
+    finally:
+        s.close()
+    assert {c.removeprefix("silo_") for c in fakes.store.data} == {str(i) for i in silo_ids}
+    assert {by_memory[int(c.removeprefix("silo_"))] for c in fakes.store.data} == {w.m2}
+
+
+def test_all_read_links_record_nothing(world, fakes, monkeypatch):  # AC-13
+    w = world
+    _n1(w)
+    _set_access(w, w.m3, "read")
+    _set_access(w, w.m2, "read")
+    marker, calls = _record(w, _resolve_real(w), monkeypatch)
+    assert marker is None and calls == [] and _rows(w) == []
+
+
+def test_write_only_link_is_extracted_but_has_no_recall_tool(world, fakes, monkeypatch):  # AC-14
+    w = world
+    _n1(w)
+    _set_access(w, w.m3, "write")
+    resolved = _resolve_real(w)
+    assert {r.memory_id: r.access for r in resolved}[w.m3] == "write"
+    _record(w, resolved, monkeypatch)
+    assert len(_rows(w, w.m3)) == 1
+    mws._extract_conversation(w.conv)
+    assert "likes tea" in fakes.store.all_facts()
+    assert len(_tools_for(resolved)) == 1  # m2 only (read_write)
+    assert _tools_for([r for r in resolved if r.memory_id == w.m3]) == []  # none for m3
+
+
+def test_agent_without_memory_records_and_extracts_nothing_whatever_the_access(world, fakes, monkeypatch):  # AC-8 (runtime)
+    w = world
+    _set_access(w, w.m3, "write")
+    resolved = _resolve_real(w)
+    _update(Agent, Agent.agent_id, w.agent, has_memory=False)
+    _record(w, resolved, monkeypatch, has_memory=False)
+    assert _rows(w) == []
+    _add(w, w.m3, 3)
+    mws._extract_conversation(w.conv)
+    assert fakes.llm.calls == [] and len(_rows(w, w.m3)) == 3
+    assert not [t for t in _tools_for([r for r in resolved if r.memory_id == w.m3])]
+
+
+def test_losing_write_without_purge_leaves_rows_untouched_and_unextracted(world, fakes):  # AC-15
+    w = world
+    _add(w, w.m3, 3)
+    _set_access(w, w.m3, "read")
+    mws._extract_conversation(w.conv)
+    assert fakes.llm.calls == [] and len(_rows(w, w.m3)) == 3
+
+
+def _flip_then_answer(w, fakes, change):
+    state = {"n": 0}
+
+    def answer(msgs):
+        state["n"] += 1
+        if state["n"] == 1:
+            change()
+        return json.dumps({"facts": ["likes tea"]})
+
+    fakes.llm.answer = answer
+
+
+def test_write_lost_during_the_llm_call_drops_the_group_without_writing(world, fakes, caplog):  # AC-16
+    w = world
+    _add(w, w.m3, 3)
+    _flip_then_answer(w, fakes, lambda: _set_access(w, w.m3, "read"))  # direct SQL: no purge
+    with caplog.at_level(logging.INFO):
+        mws._extract_conversation(w.conv)
+    assert "reason=no_write_access" in caplog.text
+    assert fakes.store.all_facts() == [] and _rows(w, w.m3) == []
+    for secret in (SENTINEL, "u0", "likes tea"):
+        assert secret not in caplog.text
+
+
+def test_link_deleted_during_the_llm_call_still_logs_memory_gone(world, fakes, caplog):  # AC-16 (contrast)
+    w = world
+
+    def unlink():
+        s = SessionLocal()
+        try:
+            s.execute(text("SET LOCAL lock_timeout = '5s'"))
+            s.query(AgentMemory).filter_by(agent_id=w.agent, memory_id=w.m3).delete()
+            s.commit()
+        finally:
+            s.close()
+
+    _add(w, w.m3, 3)
+    _flip_then_answer(w, fakes, unlink)
+    with caplog.at_level(logging.INFO):
+        mws._extract_conversation(w.conv)
+    assert "reason=memory_gone" in caplog.text and "reason=no_write_access" not in caplog.text
+    assert fakes.store.all_facts() == [] and _rows(w, w.m3) == []
+
+
+def test_paused_rows_of_a_link_losing_write_are_purged_and_resume_is_a_noop(world, fakes, monkeypatch):  # AC-21
+    from schemas.agent_schemas import AgentMemoryRef
+    from services.agent_service import AgentService
+    w = world
+    calls = []
+    monkeypatch.setattr(mws, "schedule_extraction", lambda cid: calls.append(cid))
+    _update(AgentMemory, AgentMemory.memory_id, w.m3, write_every_n_turns=1)  # a surviving row would be due
+    ctx = _ctx(w, memories=[_resolved(w, w.m3)])
+    s = SessionLocal()
+    try:
+        mws.record_paused_turn(s, ctx)
+        assert len(_rows(w, w.m3)) == 1 and _rows(w, w.m3)[0].assistant_text is None
+        AgentService().update_agent_memories(s, w.agent, {
+            w.m3: AgentMemoryRef(memory_id=w.m3, description="d", access="read"),
+            w.m2: AgentMemoryRef(memory_id=w.m2, description="d")})
+        assert _rows(w, w.m3) == []
+        assert mws.complete_paused_turn(s, ctx, "answer") is None
+    finally:
+        s.close()
+    assert _rows(w, w.m3) == [] and calls == []

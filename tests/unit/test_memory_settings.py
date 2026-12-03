@@ -1,4 +1,5 @@
 """Memory settings: kill switch, env tunables and default prompt from system_defaults.yaml."""
+import pytest
 import yaml
 
 from tools.memory import settings
@@ -38,3 +39,24 @@ _DEFAULT_PROMPT = 'Extract durable facts worth remembering from the conversation
 def test_default_prompt_literal():  # AC-3
     assert settings.get_default_extraction_prompt() == _DEFAULT_PROMPT
     assert settings._FALLBACK_EXTRACTION_PROMPT == _DEFAULT_PROMPT
+
+
+@pytest.mark.parametrize("access,default,effective,read,write", [  # AC-1
+    (None, "read", "read", True, False),
+    (None, "write", "write", False, True),
+    (None, "read_write", "read_write", True, True),
+    ("read", "read", "read", True, False),
+    ("read", "write", "read", True, False),
+    ("read", "read_write", "read", True, False),
+    ("write", "read", "write", False, True),
+    ("write", "write", "write", False, True),
+    ("write", "read_write", "write", False, True),
+    ("read_write", "read", "read_write", True, True),
+    ("read_write", "write", "read_write", True, True),
+    ("read_write", "read_write", "read_write", True, True),
+])
+def test_effective_access_table(access, default, effective, read, write):
+    got = settings.effective_access(access, default)
+    assert got == effective
+    assert settings.can_read(got) is read
+    assert settings.can_write(got) is write

@@ -1,4 +1,16 @@
+import type { MemoryAccess } from '../../core/types';
 import type { AgentMemoryLink, AgentMemoryOption } from './AgentMemoriesCard';
+
+export const MEMORY_ACCESS: readonly MemoryAccess[] = ['read', 'write', 'read_write'];
+
+/** Effective access of a link: its own, else the memory's default. Same rule as backend/tools/memory/settings.py. */
+export function effectiveAccess(access: MemoryAccess | null | undefined, defaultAccess: MemoryAccess | undefined): MemoryAccess {
+  return access ?? defaultAccess ?? 'read_write';
+}
+/** Read (R) = read / read_write, as in the backend. */
+export const canRead = (access: MemoryAccess): boolean => access !== 'write';
+/** Write (W) = write / read_write, as in the backend. */
+export const canWrite = (access: MemoryAccess): boolean => access !== 'read';
 
 /**
  * Save payload of the agent's memory links: the description is trimmed, and a text equal to the memory's own
@@ -18,6 +30,7 @@ export function buildMemoryLinksPayload(
     };
     if (l.recall_k != null) link.recall_k = l.recall_k;
     if (l.write_every_n_turns != null) link.write_every_n_turns = l.write_every_n_turns;
+    if (l.access != null) link.access = l.access;
     return link;
   });
 }
@@ -55,25 +68,58 @@ export function prefilledDescription(
   return available.find((m) => m.memory_id === memoryId)?.description?.trim() ?? '';
 }
 
-/** A link of a listed memory is blank AND so is the memory's own description (nothing to show the model; unlisted memories are ignored). */
+/**
+ * A link of a listed memory is blank AND so is the memory's own description (nothing to show the model; unlisted
+ * memories are ignored). Only links that can read (effective access) have a recall tool, so only they need one.
+ */
 export function hasBlankMemoryDescription(
   links: readonly AgentMemoryLink[],
   available: readonly AgentMemoryOption[],
 ): boolean {
-  const own = new Map(available.map((m) => [m.memory_id, m.description?.trim() ?? '']));
-  return links.some((l) => own.has(l.memory_id) && !l.description.trim() && !own.get(l.memory_id));
+  const byId = new Map(available.map((m) => [m.memory_id, m]));
+  return links.some((l) => {
+    const memory = byId.get(l.memory_id);
+    return !!memory
+      && canRead(effectiveAccess(l.access, memory.default_access))
+      && !l.description.trim()
+      && !memory.description?.trim();
+  });
 }
 
-/** The playground "enable memory" toggle only makes sense when the agent can recall memories. */
-/** Where the playground's "memory updated" badge leads: the facts tab of the agent's only memory, else the list. */
+/**
+ * An explicit write access of a listed memory needs conversation memory (`has_memory`) in this UI; the backend
+ * allows it without. Unlisted memories are ignored (the card does not render them, so no field could show the error).
+ * TODO(memory-stateless-write): allow write without conversation
+ */
+export function hasBlockedMemoryAccess(
+  links: readonly AgentMemoryLink[],
+  hasMemory: boolean,
+  available: readonly AgentMemoryOption[],
+): boolean {
+  const listed = new Set(available.map((m) => m.memory_id));
+  return !hasMemory && links.some((l) => listed.has(l.memory_id) && l.access != null && canWrite(l.access));
+}
+
+/** The agent's links whose effective access can write (they feed the turn buffer and extraction). */
+export function writableMemories(agent: {
+  memories?: readonly { memory_id: number; access?: MemoryAccess | null }[];
+  available_memories?: readonly { memory_id: number; default_access?: MemoryAccess }[];
+}): { memory_id: number }[] {
+  const defaults = new Map((agent.available_memories ?? []).map((m) => [m.memory_id, m.default_access]));
+  return (agent.memories ?? []).filter((l) => canWrite(effectiveAccess(l.access, defaults.get(l.memory_id))));
+}
+
+/** Where the playground's "memory updated" badge leads: the facts tab of the only writable memory, else the list. */
 export function memoriesPath(appId: number, memories: readonly { memory_id: number }[] | undefined): string {
   return memories?.length === 1 ? `/apps/${appId}/memories/${memories[0].memory_id}?tab=facts` : `/apps/${appId}/memories`;
 }
 
+/** The playground "enable memory" toggle only makes sense when the agent can write memories. */
 export function shouldShowMemoryToggle(agent: {
   has_memory?: boolean;
   memory_enabled?: boolean;
-  memories?: readonly unknown[];
+  memories?: readonly { memory_id: number; access?: MemoryAccess | null }[];
+  available_memories?: readonly { memory_id: number; default_access?: MemoryAccess }[];
 }): boolean {
-  return !!agent.has_memory && !!agent.memory_enabled && (agent.memories?.length ?? 0) > 0;
+  return !!agent.has_memory && !!agent.memory_enabled && writableMemories(agent).length > 0;
 }

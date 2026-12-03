@@ -1,11 +1,12 @@
 import { Brain } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { MemoryScope } from '../../core/types';
+import type { MemoryAccess, MemoryScope } from '../../core/types';
 import Alert from '../ui/Alert';
 import { ButtonApp } from '../ui/ButtonApp';
 import { ButtonCard } from '../ui/ButtonCard';
 import { CardApp } from '../ui/CardApp';
-import { FormCheckbox, FormField, FormTextArea } from '../ui/FormField';
+import { FormCheckbox, FormField, FormSelect, FormTextArea } from '../ui/FormField';
+import { MEMORY_ACCESS, canRead, canWrite, effectiveAccess } from './agentMemories';
 
 export interface AgentMemoryOption {
   memory_id: number;
@@ -14,6 +15,7 @@ export interface AgentMemoryOption {
   description?: string | null;
   recall_k?: number;
   write_every_n_turns?: number;
+  default_access?: MemoryAccess;
 }
 
 export interface AgentMemoryLink {
@@ -23,6 +25,8 @@ export interface AgentMemoryLink {
   /** Per-agent overrides; null/undefined = inherit the memory's value. */
   recall_k?: number | null;
   write_every_n_turns?: number | null;
+  /** null/undefined = inherit the memory's default access. */
+  access?: MemoryAccess | null;
 }
 
 /** Same limit as the backend (`description` 1..1000 after stripping). */
@@ -32,6 +36,9 @@ const WRITE_EVERY_MAX = 100;
 
 /** DOM id of the textarea the form focuses when a description is missing (the first blank one). */
 export const FIRST_BLANK_MEMORY_DESCRIPTION_ID = 'memory_description';
+
+/** DOM id of the access select the form focuses when a link needs conversation memory (the first blocked one). */
+export const FIRST_BLOCKED_MEMORY_ACCESS_ID = 'memory_access';
 
 /** Clamp a typed integer to the backend's range; blank -> null (inherit). */
 export function parseOverride(value: string, max: number): number | null {
@@ -48,6 +55,8 @@ interface AgentMemoriesCardProps {
   readonly hasMemory: boolean;
   /** Shows the "description required" error on blank descriptions (after a save attempt). */
   readonly showErrors: boolean;
+  /** Shows the "needs conversation memory" error on explicit write links (after a save attempt). */
+  readonly showAccessErrors: boolean;
   readonly onChange: (links: AgentMemoryLink[]) => void;
   /** Check/uncheck a memory (the parent keeps the unchecked override so re-checking restores it). */
   readonly onToggle: (memoryId: number) => void;
@@ -57,13 +66,22 @@ interface AgentMemoriesCardProps {
 
 /** Pick the shared memories an agent can recall, each with the description its recall tool shows the model. */
 function AgentMemoriesCard({
-  memories, links, memoryEnabled, hasMemory, showErrors, onChange, onToggle, onEnabledChange, onManage,
+  memories, links, memoryEnabled, hasMemory, showErrors, showAccessErrors, onChange, onToggle, onEnabledChange, onManage,
 }: AgentMemoriesCardProps) {
   const { t } = useTranslation('common');
   const byId = new Map(links.map((l) => [l.memory_id, l]));
   const selected = memories.filter((m) => byId.has(m.memory_id));
-  const isMissing = (m: AgentMemoryOption) => !byId.get(m.memory_id)?.description.trim() && !m.description?.trim();
+  const accessOf = (m: AgentMemoryOption) => effectiveAccess(byId.get(m.memory_id)?.access, m.default_access);
+  // A blank description only matters where the recall tool exists (effective read).
+  const isMissing = (m: AgentMemoryOption) =>
+    canRead(accessOf(m)) && !byId.get(m.memory_id)?.description.trim() && !m.description?.trim();
   const firstBlankId = selected.find(isMissing)?.memory_id;
+  // TODO(memory-stateless-write): allow write without conversation
+  const isBlocked = (m: AgentMemoryOption) => {
+    const access = byId.get(m.memory_id)?.access;
+    return !hasMemory && access != null && canWrite(access);
+  };
+  const firstBlockedId = selected.find(isBlocked)?.memory_id;
 
   const setLink = (memoryId: number, patch: Partial<AgentMemoryLink>) =>
     onChange(links.map((l) => (l.memory_id === memoryId ? { ...l, ...patch } : l)));
@@ -136,8 +154,37 @@ function AgentMemoriesCard({
               {selected.map((memory) => {
                 const link = byId.get(memory.memory_id);
                 const blank = isMissing(memory);
+                const eff = accessOf(memory);
+                const blocked = showAccessErrors && isBlocked(memory);
+                const inheritsWrite = !hasMemory && link?.access == null && memory.default_access === 'write';
                 return (
                   <div key={memory.memory_id} className="border border-line dark:border-line-dark rounded-lg p-4 space-y-3">
+                    <FormSelect
+                      id={blocked && memory.memory_id === firstBlockedId ? FIRST_BLOCKED_MEMORY_ACCESS_ID : `memory_access_${memory.memory_id}`}
+                      label={t('agentFormPage.memories.accessLabel', { name: memory.name })}
+                      value={link?.access ?? ''}
+                      onChange={(e) => setLink(memory.memory_id, { access: e.target.value ? (e.target.value as MemoryAccess) : null })}
+                      options={[
+                        {
+                          value: '',
+                          label: t('agentFormPage.memories.accessInherit', {
+                            access: t(`memoryForm.access.${memory.default_access ?? 'read_write'}`),
+                          }),
+                        },
+                        ...MEMORY_ACCESS.map((value) => ({
+                          value,
+                          label: t(`memoryForm.access.${value}`),
+                          // TODO(memory-stateless-write): allow write without conversation
+                          disabled: !hasMemory && canWrite(value),
+                        })),
+                      ]}
+                      helpText={hasMemory ? undefined : t('agentFormPage.memories.accessNeedsConversation')}
+                      error={blocked ? t('agentFormPage.validation.memoryAccessNeedsConversation') : undefined}
+                    />
+                    {inheritsWrite && (
+                      <Alert type="warning" polite message={t('agentFormPage.memories.inheritedWriteNoEffect')} />
+                    )}
+                    {canRead(eff) && (
                     <FormTextArea
                       id={showErrors && memory.memory_id === firstBlankId ? FIRST_BLANK_MEMORY_DESCRIPTION_ID : `memory_description_${memory.memory_id}`}
                       label={t('agentFormPage.memories.descriptionLabel', { name: memory.name })}
@@ -153,7 +200,9 @@ function AgentMemoriesCard({
                       ariaInvalid={showErrors && blank}
                       error={showErrors && blank ? t('agentFormPage.validation.memoryDescriptionRequired') : undefined}
                     />
+                    )}
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {canRead(eff) && (
                       <FormField
                         id={`memory_recall_k_${memory.memory_id}`}
                         type="number"
@@ -168,6 +217,8 @@ function AgentMemoriesCard({
                         })}
                         helpText={t('agentFormPage.memories.recallKHelp', { value: memory.recall_k ?? 5 })}
                       />
+                      )}
+                      {canWrite(eff) && (
                       <FormField
                         id={`memory_write_every_${memory.memory_id}`}
                         type="number"
@@ -182,6 +233,7 @@ function AgentMemoriesCard({
                         })}
                         helpText={t('agentFormPage.memories.writeEveryHelp', { value: memory.write_every_n_turns ?? 5 })}
                       />
+                      )}
                     </div>
                   </div>
                 );

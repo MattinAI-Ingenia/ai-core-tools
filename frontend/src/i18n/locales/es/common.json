@@ -611,6 +611,11 @@
       "config": "Configuración",
       "facts": "Recuerdos",
       "factsDisabled": "Guarda primero la memoria para ver lo que almacena."
+    },
+    "agents": {
+      "title": "Agentes que usan esta memoria",
+      "empty": "Ningún agente usa esta memoria todavía.",
+      "inherited": "Heredado"
     }
   },
   "memoryFacts": {
@@ -674,7 +679,17 @@
       "promptInvalid": "El prompt de extracción es obligatorio y de hasta 10.000 caracteres.",
       "recallK": "Debe ser un entero entre 1 y 20.",
       "writeEvery": "Debe ser un entero entre 1 y 100."
-    }
+    },
+    "defaultAccess": "Acceso por defecto",
+    "defaultAccessHelp": "Los agentes vinculados lo heredan salvo que su vínculo lo sobrescriba. La escritura requiere que el agente tenga memoria de conversación.",
+    "access": {
+      "read": "Lectura",
+      "write": "Escritura",
+      "read_write": "Lectura y escritura"
+    },
+    "defaultAccessChange_one": "Afecta a {{count}} agente que hereda este valor.",
+    "defaultAccessChange_other": "Afecta a {{count}} agentes que heredan este valor.",
+    "defaultAccessDropsTurns": "Se descartarán sus turnos pendientes de memorizar."
   },
   "middlewaresPage": {
     "title": "Middlewares",
@@ -4279,7 +4294,11 @@
       "descriptionPlaceholderEmpty": "Escribe una descripción: esta memoria no tiene y es obligatoria.",
       "descriptionDefault": "Rellenada con la descripción actual de la memoria: se usa salvo que la cambies aquí. Si la vacías, vuelve a seguir a la memoria.",
       "recallKHelp": "Déjalo vacío para usar el ajuste de la memoria: {{value}}.",
-      "writeEveryHelp": "Déjalo vacío para usar el ajuste de la memoria: cada {{value}} turnos."
+      "writeEveryHelp": "Déjalo vacío para usar el ajuste de la memoria: cada {{value}} turnos.",
+      "accessLabel": "Acceso de {{name}}",
+      "accessInherit": "Heredar ({{access}})",
+      "accessNeedsConversation": "Escritura y Lectura y escritura requieren memoria de conversación.",
+      "inheritedWriteNoEffect": "Este vínculo no tiene efecto: hereda Escritura y el agente no tiene memoria de conversación."
     },
     "validation": {
       "nameRequired": "El nombre del agente es obligatorio.",
@@ -4289,7 +4308,8 @@
       "promptTemplateQuestion": "La plantilla del prompt debe incluir {question} antes de guardar.",
       "scoreThresholdRequired": "Se requiere un umbral de puntuación al usar la búsqueda por umbral de similitud.",
       "mediaEmbeddingRequired": "Los agentes conversacionales requieren un servicio de embeddings de medios en Procesamiento multimedia.",
-      "memoryDescriptionRequired": "Escribe una descripción aquí o en la memoria."
+      "memoryDescriptionRequired": "Escribe una descripción aquí o en la memoria.",
+      "memoryAccessNeedsConversation": "Elige Lectura o Heredar, o activa la memoria de conversación."
     },
     "noAiServices": {
       "title": "No hay servicios de IA configurados",

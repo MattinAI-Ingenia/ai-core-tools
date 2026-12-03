@@ -78,6 +78,7 @@ import type {
   Middleware,
   MiddlewarePayload,
   MiddlewareType,
+  MemoryAccess,
   MemoryScope,
 } from '../core/types';
 import type {
@@ -182,6 +183,8 @@ export interface Agent {
     /** Per-agent overrides; null/absent = inherit the memory's value. */
     recall_k?: number | null;
     write_every_n_turns?: number | null;
+    /** null/absent = inherit the memory's default access. */
+    access?: MemoryAccess | null;
   }>;
   memory_enabled?: boolean;
   available_memories?: Array<{
@@ -191,6 +194,7 @@ export interface Agent {
     description?: string | null;
     recall_k?: number;
     write_every_n_turns?: number;
+    default_access?: MemoryAccess;
   }>;
   created_at: string;
   last_used_date: string | null;

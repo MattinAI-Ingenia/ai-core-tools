@@ -244,3 +244,99 @@ def test_blank_description_rejected_while_a_link_relies_on_it(client, db, fake_a
     assert client.put(u, headers=owner_headers, json={"description": blank}).status_code == 200
     db.expire_all()
     assert db.get(Memory, mid).description is None
+
+
+def _listed_access(client, app_id, headers):
+    return {m["memory_id"]: m["default_access"] for m in client.get(url(app_id, "/"), headers=headers).json()}
+
+
+def test_create_default_access(client, db, fake_app, owner_headers, emb):  # AC-5
+    a = url(fake_app.app_id, "/")
+    r = client.post(a, json=payload(emb, name="A"), headers=owner_headers)
+    assert r.status_code == 201 and r.json()["default_access"] == "read_write"
+    r = client.post(a, json=payload(emb, name="B", default_access="write"), headers=owner_headers)
+    assert r.status_code == 201 and r.json()["default_access"] == "write"
+    before = _listed_access(client, fake_app.app_id, owner_headers)
+    r = client.post(a, json=payload(emb, name="C", default_access="none"), headers=owner_headers)
+    assert r.status_code == 422
+    assert _listed_access(client, fake_app.app_id, owner_headers) == before and len(before) == 2
+
+
+def test_update_default_access_omitted_or_null_is_unchanged(client, db, fake_app, owner_headers, emb):  # AC-5
+    memory = MemoryFactory(app=fake_app, embedding_service=emb, default_access="write")
+    db.flush()
+    u = url(fake_app.app_id, f"/{memory.memory_id}")
+    for body in ({"recall_k": 3}, {"default_access": None}):
+        r = client.put(u, json=body, headers=owner_headers)
+        assert r.status_code == 200 and r.json()["default_access"] == "write"
+    db.expire_all()
+    assert db.get(Memory, memory.memory_id).default_access == "write"
+
+
+def test_list_and_detail_expose_access(client, db, fake_app, owner_headers, emb):  # AC-6
+    memory = MemoryFactory(app=fake_app, embedding_service=emb, default_access="write")
+    inherit = AgentMemoryFactory(memory=memory, agent__app=fake_app, access=None)
+    explicit = AgentMemoryFactory(memory=memory, agent__app=fake_app, access="read")
+    db.flush()
+    mid, a = memory.memory_id, fake_app.app_id
+    assert _listed_access(client, a, owner_headers) == {mid: "write"}
+
+    def links(expected_default):
+        detail = client.get(url(a, f"/{mid}"), headers=owner_headers).json()
+        assert detail["default_access"] == expected_default
+        return {x["agent_id"]: (x["access"], x["effective_access"]) for x in detail["agents"]}
+
+    assert links("write") == {inherit.agent_id: (None, "write"), explicit.agent_id: ("read", "read")}
+    r = client.put(url(a, f"/{mid}"), json={"default_access": "read_write"}, headers=owner_headers)
+    assert r.status_code == 200
+    assert links("read_write") == {inherit.agent_id: (None, "read_write"), explicit.agent_id: ("read", "read")}
+
+
+def test_roles_default_access(client, db, fake_app, emb, own_session, app_viewer_headers, app_editor_headers):  # AC-9
+    memory = MemoryFactory(app=fake_app, embedding_service=emb, default_access="read_write")
+    db.flush()
+    u = url(fake_app.app_id, f"/{memory.memory_id}")
+    assert client.put(u, json={"default_access": "read"}, headers=app_viewer_headers).status_code == 403
+    db.expire_all()
+    assert db.get(Memory, memory.memory_id).default_access == "read_write"
+    assert client.put(u, json={"default_access": "read"}, headers=app_editor_headers).status_code == 200
+    db.expire_all()
+    assert db.get(Memory, memory.memory_id).default_access == "read"
+
+
+def test_description_rule_follows_effective_read(client, db, fake_app, owner_headers, emb):  # AC-23
+    ok = MemoryFactory(app=fake_app, embedding_service=emb, description="text", default_access="write")
+    AgentMemoryFactory(memory=ok, agent__app=fake_app, description="", access=None)
+    bad = MemoryFactory(app=fake_app, embedding_service=emb, description=None, default_access="write")
+    AgentMemoryFactory(memory=bad, agent__app=fake_app, description="", access=None)
+    db.flush()
+    a = fake_app.app_id
+    assert client.put(url(a, f"/{ok.memory_id}"), json={"description": ""}, headers=owner_headers).status_code == 200
+    db.expire_all()
+    assert db.get(Memory, ok.memory_id).description is None
+    r = client.put(url(a, f"/{bad.memory_id}"), json={"default_access": "read_write"}, headers=owner_headers)
+    assert r.status_code == 422
+    db.expire_all()
+    assert db.get(Memory, bad.memory_id).default_access == "write" and db.get(Memory, bad.memory_id).description is None
+
+
+def _lock_timeout():
+    from sqlalchemy.exc import OperationalError
+
+    class Orig(Exception):
+        pgcode = "55P03"
+
+    return OperationalError("DELETE", {}, Orig("lock timeout"))
+
+
+def test_update_lock_timeout_is_503(client, db, fake_app, owner_headers, emb, monkeypatch):  # AC-20
+    from repositories.memory_repository import MemoryRepository
+
+    def boom(*args, **kw):
+        raise _lock_timeout()
+
+    monkeypatch.setattr(MemoryRepository, "delete_pending_for_inheriting_links", staticmethod(boom))
+    memory = MemoryFactory(app=fake_app, embedding_service=emb, default_access="read_write")
+    db.flush()
+    r = client.put(url(fake_app.app_id, f"/{memory.memory_id}"), json={"default_access": "read"}, headers=owner_headers)
+    assert r.status_code == 503 and r.headers["Retry-After"] == "5"

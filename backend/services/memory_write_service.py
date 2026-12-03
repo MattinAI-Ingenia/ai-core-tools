@@ -1,9 +1,12 @@
 """Agent memory write path: turn buffer (request session) + background fact extraction.
 
 ``record_turn`` / ``record_paused_turn`` / ``complete_paused_turn`` buffer finished turns in ``memory_pending_turn``
-(one row per turn and active memory) from ``_finalize_turn`` and the pause paths. They are fail-soft: any error is a
+(one row per turn and active memory with effective write) from ``_finalize_turn`` and the pause paths. They are fail-soft: any error is a
 WARNING, never a failed turn. An extraction is scheduled only when a memory is due (buffered completed turns >= its
 effective ``write_every_n_turns``, the agent link's override or the memory's value).
+
+The extraction only processes links with effective write; before writing facts, ``_write_group`` checks that the
+link still exists and still has write (``memory_gone`` / ``no_write_access``).
 
 Extraction runs on a dedicated thread pool with its own ``SessionLocal`` and uses a LEASE, not row locks: a
 non-blocking session-level advisory lock per (conversation, memory) on a pinned connection (no transaction open).
@@ -45,7 +48,7 @@ drops secret-, URL- and injection-looking facts. The read path neutralises again
 
 Logs (NFR-6): ids, counts, durations and a closed ``reason`` only: never texts, facts, prompts, external ids or hashes.
 Reasons: written, below_threshold, excluded, disabled, kill_switch, saturated, claimed_elsewhere, invalid_output,
-extraction_llm_retired, embedding_retired, memory_gone, access_revoked, provider_rejected, error, buffer_overflow.
+extraction_llm_retired, embedding_retired, memory_gone, no_write_access, access_revoked, provider_rejected, error, buffer_overflow.
 """
 import asyncio
 import json
@@ -78,8 +81,8 @@ from tools.aiServiceTools import create_llm_from_service
 from tools.embeddingTools import get_embeddings_model
 from tools.memory.consolidation import build_consolidation_messages, parse_decisions, plan_consolidation
 from tools.memory.settings import (
-    MAX_PENDING_TURNS_PER_CONVERSATION, MAX_TURN_TEXT_CHARS, max_chars_per_fact, max_concurrent_extractions,
-    max_facts_per_extraction, memory_feature_enabled,
+    MAX_PENDING_TURNS_PER_CONVERSATION, MAX_TURN_TEXT_CHARS, can_write, effective_access, max_chars_per_fact,
+    max_concurrent_extractions, max_facts_per_extraction, memory_feature_enabled,
 )
 from tools.memory_tools import neutralise_untrusted
 from utils.config import is_omniadmin
@@ -176,8 +179,9 @@ def _agent_keeps_memory(ctx: Any) -> bool:
 
 def _should_record(ctx: Any) -> bool:
     """FR-10/FR-12: memory kept by the agent on a non-chat turn, conversation not excluded (the EFFECTIVE value),
-    and at least one active memory."""
-    return bool(_agent_keeps_memory(ctx) and not ctx.memory_excluded and ctx.memories)
+    and at least one active memory with effective write."""
+    return bool(_agent_keeps_memory(ctx) and not ctx.memory_excluded
+                and any(can_write(r.access) for r in ctx.memories))
 
 
 def _update_marker(db: Any, conversation_id: int) -> Dict[str, Any]:
@@ -188,12 +192,13 @@ def _update_marker(db: Any, conversation_id: int) -> Dict[str, Any]:
 
 
 def _insert_turn(db: Any, ctx: Any, assistant_text: Optional[str]) -> Tuple[int, Optional[Dict[str, Any]]]:
-    """Buffer the turn (one row per active memory). Returns ``(conversation_id, marker)``: ``marker`` (see
+    """Buffer the turn (one row per active memory with effective write). Returns ``(conversation_id, marker)``: ``marker`` (see
     ``_update_marker``) when some memory now has at least ``write_every_n_turns`` completed turns, else None."""
     conversation_id = ctx.conversation.conversation_id
     billing = _quota_user_id(ctx.user_context)
     billing = billing if isinstance(billing, int) and not isinstance(billing, bool) else None
     user_text = (ctx.user_message or "")[:MAX_TURN_TEXT_CHARS]
+    writable = [r for r in ctx.memories if can_write(r.access)]
     set_local_timeouts(db, _SHORT_LOCK_TIMEOUT_MS, _SHORT_STATEMENT_TIMEOUT_MS)  # a writer's lock never stalls a turn
     MemoryRepository.delete_incomplete_pending(db, conversation_id)  # orphans of an unanswered pause
     MemoryRepository.add_pending_turns(db, [{
@@ -204,10 +209,10 @@ def _insert_turn(db: Any, ctx: Any, assistant_text: Optional[str]) -> Tuple[int,
         "billing_user_id": billing,
         "user_text": user_text,
         "assistant_text": assistant_text,
-    } for r in ctx.memories])
-    counts = MemoryRepository.pending_counts(db, conversation_id, [r.memory_id for r in ctx.memories])
+    } for r in writable])
+    counts = MemoryRepository.pending_counts(db, conversation_id, [r.memory_id for r in writable])
     due = False
-    for r in ctx.memories:
+    for r in writable:
         total, complete = counts.get(r.memory_id, (0, 0))
         if total > MAX_PENDING_TURNS_PER_CONVERSATION:
             dropped = MemoryRepository.trim_pending(
@@ -424,7 +429,7 @@ def _key_for(row: Any, scope: str) -> Optional[SiloKey]:
 
 
 def _extract_conversation(conversation_id: int) -> None:
-    """Process every memory currently associated with the conversation's agent. Never raises."""
+    """Process every memory associated with the conversation's agent whose link has effective write. Never raises."""
     from db.database import SessionLocal  # noqa: PLC0415
 
     start = time.monotonic()
@@ -447,7 +452,8 @@ def _extract_conversation(conversation_id: int) -> None:
                                                         else m.write_every_n_turns), app_id=m.app_id, scope=m.scope,
             extraction_prompt=m.extraction_prompt, vector_db_type=m.vector_db_type, description=m.description,
             ai_service_id=m.ai_service_id, embedding_service_id=m.embedding_service_id)
-            for assoc, m in MemoryRepository.list_active_associations(db, agent_id, app_id)]
+            for assoc, m in MemoryRepository.list_active_associations(db, agent_id, app_id)
+            if can_write(effective_access(assoc.access, m.default_access))]
         db.commit()  # no transaction open from here on, except inside a short step
         for memory in memories:
             _extract_memory(db, conversation_id, agent_id, agent_service_id, memory)
@@ -701,10 +707,11 @@ def _write_group(db: Any, memory: Any, key: SiloKey, ids: List[int], facts: List
             return ("excluded" if excluded else "memory_gone"), None, 0
         silo_id, n_deleted = None, 0
         if facts:
-            if not MemoryRepository.association_exists(db, agent_id, memory.memory_id):
+            link = MemoryRepository.get_link_access(db, agent_id, memory.memory_id)
+            if link is None or not can_write(effective_access(*link)):  # unlinked, or lost write meanwhile (D-7)
                 MemoryRepository.delete_pending_by_ids(db, alive)
                 db.commit()
-                return "memory_gone", None, 0
+                return ("memory_gone" if link is None else "no_write_access"), None, 0
             # ponytail: a member removed between this check and the write can still get one write into their
             # old silo (removal purges in its own transaction); closing it needs a lock shared with removal.
             if key.kind == "u" and not _writer_has_access(db, key.user_id, app_id):

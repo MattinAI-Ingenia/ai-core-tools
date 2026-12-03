@@ -25,6 +25,7 @@ function Harness({ hasMemory = true, showErrors = false }: Readonly<{ hasMemory?
       memoryEnabled={enabled}
       hasMemory={hasMemory}
       showErrors={showErrors}
+      showAccessErrors={false}
       onChange={(next) => { changes.push(next); setLinks(next); }}
       onToggle={(id) => {
         const next = toggleMemoryLink(links, drafts, id, MEMORIES);

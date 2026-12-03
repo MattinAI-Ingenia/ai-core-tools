@@ -4,6 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 from typing import Annotated, Literal, Optional, List, Dict, Any
 from datetime import datetime
 from models.agent import DEFAULT_AGENT_TEMPERATURE, DEFAULT_MEMORY_SUMMARIZE_THRESHOLD
+from schemas.memory_schemas import MemoryAccess
 from schemas.service_lifecycle_schemas import ServiceLifecycleWarningSchema
 
 _VALID_RAG_SEARCH_TYPES = {"similarity", "mmr", "similarity_score_threshold"}
@@ -275,11 +276,14 @@ class AgentMemoryRef(BaseModel):
 
     ``description`` is an override (blank = use the memory description); ``recall_k`` and
     ``write_every_n_turns`` are optional per-agent overrides (null = inherit the memory's value).
+    ``access`` is an optional override too: null or omitted inherits the memory's ``default_access``; a value
+    outside read / write / read_write is a 422 from Pydantic, before anything is written.
     """
     memory_id: int
     description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] = ""
     recall_k: Optional[int] = Field(default=None, ge=1, le=20)
     write_every_n_turns: Optional[int] = Field(default=None, ge=1, le=100)
+    access: Optional[MemoryAccess] = None
 
     @field_validator("description", mode="before")
     @classmethod

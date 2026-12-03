@@ -13,6 +13,8 @@ import { errorMessage } from '../../constants/messages';
 import { AppRole } from '../../types/roles';
 import type { MemoryDetail, MemoryPayload } from '../../core/types';
 import { LoadingState } from '../../components/ui/LoadingState';
+import { Badge } from '../../components/ui/Badge';
+import { CardApp } from '../../components/ui/CardApp';
 import Alert from '../../components/ui/Alert';
 import ButtonApp from '../../components/ui/ButtonApp';
 import ReadOnlyBanner from '../../components/ui/ReadOnlyBanner';
@@ -249,6 +251,23 @@ function MemoryFormPage() {
           onDirtyChange={handleDirtyChange}
           readOnly={!canEdit}
         />
+        {isEditing && memory && (
+          <CardApp titulo={t('memoriesPage.agents.title')}>
+            {memory.agents.length === 0 ? (
+              <p className="text-sm text-fg-secondary dark:text-fg-secondary-dark">{t('memoriesPage.agents.empty')}</p>
+            ) : (
+              <ul className="space-y-2">
+                {memory.agents.map((a) => (
+                  <li key={a.agent_id} className="flex flex-wrap items-center gap-2 text-sm text-fg dark:text-fg-dark">
+                    <span>{a.name ?? `#${a.agent_id}`}</span>
+                    <Badge label={t(`memoryForm.access.${a.effective_access}`)} variant="info" />
+                    {a.access == null && <Badge label={t('memoriesPage.agents.inherited')} variant="default" />}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardApp>
+        )}
       </div>
 
       {/* Always rendered so the tab's aria-controls resolves; the facts load only once the tab is opened. */}

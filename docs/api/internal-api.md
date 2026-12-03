@@ -168,7 +168,7 @@ See [App Export and Import](../guides/app-export-import.md) for details.
 | GET | `/{agent_id}/marketplace-profile` | Get marketplace profile | viewer |
 | POST | `/{agent_id}/marketplace-profile` | Create/update marketplace profile | editor |
 
-Agent create/update/detail also carry `memories` (`[{memory_id, description, recall_k, write_every_n_turns}]`, `description` optional, the two settings optional overrides (null = inherit); omitted = untouched, a list replaces the set; ids must belong to the App, else 400) and `memory_enabled`; the agent form data adds `available_memories`. Conversations expose `memory_excluded`. See [Shared Agent Memory](../guides/shared-memory.md).
+Agent create/update/detail also carry `memories` (`[{memory_id, description, recall_k, write_every_n_turns, access}]`, `description` optional, the three settings optional overrides (`access`: `read` / `write` / `read_write`; null or omitted = inherit, so a client that does not send `access` turns explicit links back to "inherit"); omitted list = untouched, a list replaces the set; ids must belong to the App, else 400; an invalid `access` is a validation error) and `memory_enabled`; the agent form data adds `available_memories` (each with `description`, `recall_k`, `write_every_n_turns` and `default_access`). Saving a link that loses effective write deletes its buffered turns and can answer **503 + `Retry-After`** (nothing changes). Conversations expose `memory_excluded`. See [Shared Agent Memory](../guides/shared-memory.md).
 
 ### Memories
 
@@ -176,11 +176,11 @@ Agent create/update/detail also carry `memories` (`[{memory_id, description, rec
 
 | Method | Endpoint | Purpose | Min Role |
 |--------|----------|---------|----------|
-| GET | `/` | List memories (with `silo_count`, `agent_count`) | viewer |
+| GET | `/` | List memories (with `silo_count`, `agent_count`, `default_access`) | viewer |
 | GET | `/default-prompt` | Default extraction prompt | viewer |
-| GET | `/{memory_id}` | Memory details (prompt, agents) | viewer |
-| POST | `/` | Create memory (409 duplicate name, 400 invalid or retired service) | editor |
-| PUT | `/{memory_id}` | Update (`scope`, `vector_db_type`, `embedding_service_id` immutable: 400 if changed) | editor |
+| GET | `/{memory_id}` | Memory details (prompt, `default_access`, `agents[]` with `access` and `effective_access`) | viewer |
+| POST | `/` | Create memory (`default_access` optional, default `read_write`; 409 duplicate name, 400 invalid or retired service) | editor |
+| PUT | `/{memory_id}` | Update (`scope`, `vector_db_type`, `embedding_service_id` immutable: 400 if changed; `default_access` omitted or null keeps the value; 422 and 503 below) | editor |
 | DELETE | `/{memory_id}` | Delete memory and all its data | administrator |
 | POST | `/{memory_id}/reset` | Erase all stored facts, keep the memory | administrator |
 | GET | `/{memory_id}/facts` | Facts of the caller's visible silo (see below) | viewer |
@@ -189,9 +189,11 @@ Agent create/update/detail also carry `memories` (`[{memory_id, description, rec
 
 `GET .../facts?limit=1..100&cursor=<uuid>` (`limit` default 50; non-UUID `cursor` -> 422) returns `{scope, can_delete, can_edit, items: [{id, text, created_at, agent_id, agent_name}], next_cursor}`. The caller sees only their own silo (`user` scope) or the common one (`open`); `external_id` silos are never exposed and no silo is created. Order is by fact id, not chronological; `created_at` is the last extraction of the fact. Works with the memory kill switch off and a retired embedding service. A vector store failure or lock timeout answers **503 + `Retry-After: 5`**. See [Viewing and editing memories](../guides/shared-memory.md#viewing-and-editing-memories).
 
-The link `description` on agent save is optional (0-1000 chars, blank = use the memory's description; `available_memories[]` carries each memory's `description`, `recall_k` and `write_every_n_turns`). Each link may also carry `recall_k` (1-20) and `write_every_n_turns` (1-100) per-agent overrides; `null`/omitted inherits the memory's value. **422** when a link and its memory both have a blank description (agent save), and when clearing a memory's description that a link without override relies on (`PUT /{memory_id}`).
+The link `description` on agent save is optional (0-1000 chars, blank = use the memory's description; `available_memories[]` carries each memory's `description`, `recall_k` and `write_every_n_turns`). Each link may also carry `recall_k` (1-20) and `write_every_n_turns` (1-100) per-agent overrides; `null`/omitted inherits the memory's value. Each link may also carry `access` (`read` / `write` / `read_write`); `null`/omitted inherits `Memory.default_access` (effective access = `access ?? default_access`). **422** when a link with effective read and its memory both have a blank description (agent save), and, on `PUT /{memory_id}`, when clearing the memory's description or changing `default_access` leaves a link without its own description with effective read (write-only links need no description). Access rules: [Access per link](../guides/shared-memory.md#access-per-link).
 
-A memory of another App answers 404. These requests answer **503 + `Retry-After: 5`**; retry the same request: memory `DELETE` and `reset` (purge incomplete), App delete, leaving an App, member removal and admin user deletion (memory purge incomplete), agent create/update that attaches or detaches memories (lock timeout, "Memory cleanup is busy"), and conversation delete (lock timeout). A failed memory `DELETE` leaves the memory in place with its agent links already detached; retrying completes it. Embedding services used by a memory cannot be deleted (409), and "used by" lists memories.
+Changing `default_access` from a value with write to one without deletes the buffered turns of the agents that inherit it (explicit links are untouched), in the same transaction; if the locks cannot be taken it answers **503 + `Retry-After`** and nothing changes.
+
+A memory of another App answers 404. These requests answer **503 + `Retry-After: 5`**; retry the same request: memory `DELETE` and `reset` (purge incomplete), App delete, leaving an App, member removal and admin user deletion (memory purge incomplete), agent create/update that attaches or detaches memories or removes write from a link, memory update that removes write from `default_access` (lock timeout, "Memory cleanup is busy"), and conversation delete (lock timeout). A failed memory `DELETE` leaves the memory in place with its agent links already detached; retrying completes it. Embedding services used by a memory cannot be deleted (409), and "used by" lists memories.
 
 ### Marketplace
 

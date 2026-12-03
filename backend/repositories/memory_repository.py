@@ -94,20 +94,22 @@ class MemoryRepository:
         return {name: memory_id for name, memory_id in rows}
 
     @staticmethod
-    def get_descriptions_in_app(db: Session, memory_ids: set, app_id: int) -> Dict[int, Optional[str]]:
-        """``{memory_id: description}`` for the subset of memory_ids that belong to the app."""
+    def get_link_defaults_in_app(db: Session, memory_ids: set,
+                                 app_id: int) -> Dict[int, Tuple[Optional[str], str]]:
+        """``{memory_id: (description, default_access)}`` for the subset of memory_ids that belong to the app."""
         if not memory_ids:
             return {}
-        rows = db.query(Memory.memory_id, Memory.description).filter(
+        rows = db.query(Memory.memory_id, Memory.description, Memory.default_access).filter(
             Memory.memory_id.in_(memory_ids), Memory.app_id == app_id).all()
-        return {memory_id: description for memory_id, description in rows}
+        return {memory_id: (description, default_access) for memory_id, description, default_access in rows}
 
     @staticmethod
-    def has_links_without_override(db: Session, memory_id: int) -> bool:
-        """True if any agent link to the memory has a blank description (it relies on the memory's)."""
-        return db.query(AgentMemory.agent_id).filter(
+    def list_link_access_without_override(db: Session, memory_id: int) -> List[Optional[str]]:
+        """``access`` of every agent link to the memory with a blank description (it relies on the memory's)."""
+        rows = db.query(AgentMemory.access).filter(
             AgentMemory.memory_id == memory_id,
-            func.coalesce(func.trim(AgentMemory.description), '') == '').first() is not None
+            func.coalesce(func.trim(AgentMemory.description), '') == '').all()
+        return [access for (access,) in rows]
 
     @staticmethod
     def create(db: Session, memory: Memory) -> Memory:
@@ -147,10 +149,12 @@ class MemoryRepository:
     @staticmethod
     def create_agent_association(db: Session, agent_id: int, memory_id: int, description: Optional[str] = None,
                                  recall_k: Optional[int] = None,
-                                 write_every_n_turns: Optional[int] = None) -> AgentMemory:
-        """Add an agent-memory association (no commit). ``recall_k`` / ``write_every_n_turns``: None = inherit."""
+                                 write_every_n_turns: Optional[int] = None,
+                                 access: Optional[str] = None) -> AgentMemory:
+        """Add an agent-memory association (no commit). ``recall_k`` / ``write_every_n_turns`` / ``access``:
+        None = inherit."""
         assoc = AgentMemory(agent_id=agent_id, memory_id=memory_id, description=description,
-                            recall_k=recall_k, write_every_n_turns=write_every_n_turns)
+                            recall_k=recall_k, write_every_n_turns=write_every_n_turns, access=access)
         db.add(assoc)
         return assoc
 
@@ -270,11 +274,12 @@ class MemoryRepository:
         return {memory_id: n for memory_id, n in rows}
 
     @staticmethod
-    def list_agents_for_memory(db: Session, memory_id: int, app_id: int) -> List[Tuple[int, str]]:
-        """``(agent_id, name)`` of the app's agents linked to a memory (one join)."""
-        rows = db.query(Agent.agent_id, Agent.name).join(AgentMemory, AgentMemory.agent_id == Agent.agent_id).filter(
+    def list_agents_for_memory(db: Session, memory_id: int, app_id: int) -> List[Tuple[int, str, Optional[str]]]:
+        """``(agent_id, name, access)`` of the app's agents linked to a memory (one join); ``access`` is the
+        link's own value (None = inherits the memory's)."""
+        rows = db.query(Agent.agent_id, Agent.name, AgentMemory.access).join(AgentMemory, AgentMemory.agent_id == Agent.agent_id).filter(
             AgentMemory.memory_id == memory_id, Agent.app_id == app_id, Agent.visible_clause()).order_by(Agent.name, Agent.agent_id).all()
-        return [(agent_id, name) for agent_id, name in rows]
+        return [(agent_id, name, access) for agent_id, name, access in rows]
 
     @staticmethod
     def count_silos_by_memory(db: Session, app_id: int) -> Dict[int, int]:
@@ -453,25 +458,37 @@ class MemoryRepository:
 
     @staticmethod
     def list_agent_memory_refs(db: Session, agent_id: int,
-                               app_id: int) -> List[Tuple[int, str, Optional[int], Optional[int]]]:
-        """``(memory_id, description, recall_k, write_every_n_turns)`` of an agent's associations
+                               app_id: int) -> List[Tuple[int, str, Optional[int], Optional[int], Optional[str]]]:
+        """``(memory_id, description, recall_k, write_every_n_turns, access)`` of an agent's associations
         (overrides are None when not set), one join, app-scoped."""
         rows = db.query(AgentMemory.memory_id, AgentMemory.description, AgentMemory.recall_k,
-                        AgentMemory.write_every_n_turns).join(
+                        AgentMemory.write_every_n_turns, AgentMemory.access).join(
             Memory, Memory.memory_id == AgentMemory.memory_id).filter(
             AgentMemory.agent_id == agent_id, Memory.app_id == app_id).order_by(Memory.name, Memory.memory_id).all()
-        return [(memory_id, description, recall_k, write_every)
-                for memory_id, description, recall_k, write_every in rows]
+        return [(memory_id, description, recall_k, write_every, access)
+                for memory_id, description, recall_k, write_every, access in rows]
 
     @staticmethod
-    def list_app_memory_options(db: Session, app_id: int) -> List[Tuple[int, str, str, Optional[str], int, int]]:
-        """``(memory_id, name, scope, description, recall_k, write_every_n_turns)`` of every memory of an app
-        (agent form options)."""
+    def list_app_memory_options(db: Session, app_id: int) -> List[Tuple[int, str, str, Optional[str], int, int, str]]:
+        """``(memory_id, name, scope, description, recall_k, write_every_n_turns, default_access)`` of every
+        memory of an app (agent form options)."""
         rows = db.query(Memory.memory_id, Memory.name, Memory.scope, Memory.description,
-                        Memory.recall_k, Memory.write_every_n_turns).filter(
+                        Memory.recall_k, Memory.write_every_n_turns, Memory.default_access).filter(
             Memory.app_id == app_id).order_by(Memory.name, Memory.memory_id).all()
-        return [(memory_id, name, scope, description, recall_k, write_every)
-                for memory_id, name, scope, description, recall_k, write_every in rows]
+        return [(memory_id, name, scope, description, recall_k, write_every, default_access)
+                for memory_id, name, scope, description, recall_k, write_every, default_access in rows]
+
+    @staticmethod
+    def delete_pending_for_inheriting_links(db: Session, memory_id: int) -> None:
+        """Bulk-delete the buffered turns (pending, paused and context rows) of a memory in the conversations of the
+        agents whose link inherits the memory's access (``access IS NULL``); explicit links are untouched (no commit)."""
+        db.query(MemoryPendingTurn).filter(
+            MemoryPendingTurn.memory_id == memory_id,
+            MemoryPendingTurn.conversation_id.in_(
+                select(Conversation.conversation_id)
+                .join(AgentMemory, AgentMemory.agent_id == Conversation.agent_id)
+                .where(AgentMemory.memory_id == memory_id, AgentMemory.access.is_(None))),
+        ).delete(synchronize_session=False)
 
     @staticmethod
     def delete_pending_for_agent_memories(db: Session, agent_id: int, memory_ids: List[int]) -> None:
@@ -685,7 +702,9 @@ class MemoryRepository:
             db.query(MemoryPendingTurn).filter(MemoryPendingTurn.id.in_(ids)).delete(synchronize_session=False)
 
     @staticmethod
-    def association_exists(db: Session, agent_id: int, memory_id: int) -> bool:
-        """True while the memory is still associated with the agent."""
-        return db.query(AgentMemory.memory_id).filter(
-            AgentMemory.agent_id == agent_id, AgentMemory.memory_id == memory_id).first() is not None
+    def get_link_access(db: Session, agent_id: int, memory_id: int) -> Optional[Tuple[Optional[str], str]]:
+        """``(link access, memory default_access)`` of an agent-memory link (one query), or None when unlinked."""
+        row = db.query(AgentMemory.access, Memory.default_access).join(
+            Memory, Memory.memory_id == AgentMemory.memory_id).filter(
+            AgentMemory.agent_id == agent_id, AgentMemory.memory_id == memory_id).first()
+        return None if row is None else (row[0], row[1])
