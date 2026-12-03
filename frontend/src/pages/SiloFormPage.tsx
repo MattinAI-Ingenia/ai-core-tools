@@ -54,6 +54,8 @@ function SiloFormPage() {
   const [error, setError] = useState<string | null>(null);
   const [rebuildHighlight, setRebuildHighlight] = useState(false);
   const rebuildPanelRef = useRef<HTMLDivElement>(null);
+  // The silo's own index is broken (vectors missing), as opposed to one of its services failing.
+  const needsRepair = silo?.vector_state === 'missing' || (silo?.health?.status === 'warning' && silo.health.source === 'silo');
 
   // Scroll after the commit: the panel may have just mounted, so a ref read inside the
   // submit handler would still be null (React renders after the handler returns).
@@ -234,9 +236,9 @@ function SiloFormPage() {
         />
       )}
 
-      {/* The repair panel leads the page when the silo is broken; on a healthy silo it
+      {/* The repair panel leads the page when the silo's own index is broken (a failing service is fixed elsewhere); on a healthy silo it
           moves to the bottom as an advanced action. */}
-      {isEditing && silo?.health?.status === 'warning' && appId && silo?.vector_db_type === 'LIGHTRAG' && siloId && (
+      {isEditing && needsRepair && appId && silo?.vector_db_type === 'LIGHTRAG' && siloId && (
         <div ref={rebuildPanelRef} className={rebuildHighlight ? 'rounded-xl ring-2 ring-red-500 ring-offset-2' : undefined}>
           <SiloRebuildPanel
             appId={Number.parseInt(appId, 10)}
@@ -253,7 +255,7 @@ function SiloFormPage() {
         onCancel={handleCancel}
       />
 
-      {isEditing && silo?.health?.status !== 'warning' && appId && silo?.vector_db_type === 'LIGHTRAG' && siloId && (
+      {isEditing && !needsRepair && appId && silo?.vector_db_type === 'LIGHTRAG' && siloId && (
         <SiloRebuildPanel
           appId={Number.parseInt(appId, 10)}
           siloId={Number.parseInt(siloId, 10)}
