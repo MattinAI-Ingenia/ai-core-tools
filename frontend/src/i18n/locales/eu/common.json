@@ -3400,7 +3400,7 @@
       "metadataDefinition": "Iragazteko eta antolatzeko aukerako datu egituratuak."
     },
     "embeddingOriginal": "jatorrizkoa",
-    "embeddingSwapWarning": "Embedding zerbitzua aldatu duzu. Gorde siloa eta gero erabili «Bektoreak birkokatu»: silo osoa berriro inkrustatzen du (embedding tokenak, ikusi panelaren estimazioa); bitartean kontsultek embedding zaharrak erabiltzen dituzte.",
+    "embeddingSwapWarning": "Embedding zerbitzua aldatu duzu, baina oraindik ez duzu gorde. «Bektoreak birsortu»-k gordetako embedding zerbitzua erabiltzen du, ez hautapen hau: egin klik lehenengo «Eguneratu silo-a» botoian eta gero birsortu. Birsortzeak silo osoa berriro inkrustatzen du (embedding tokenak, ikusi panelaren estimazioa); bitartean kontsultek embedding zaharrak erabiltzen dituzte.",
     "embeddingOriginalLabel": "Jatorrizkoa:",
     "vectorStateMissingTitle": "Bektoreak ez dira grafikoarekin bat etorten",
     "vectorStateMissingBody": "Grafikoak {{entities}} entitate, {{relations}} erlazio eta {{chunks}} zati ditu, baina bektore-biltegian {{vecEntities}}/{{vecRelations}}/{{vecChunks}} besterik ez ditu. Birsortu bektoreak bilaketa berrezartzeko."

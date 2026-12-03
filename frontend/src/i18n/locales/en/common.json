@@ -3400,7 +3400,7 @@
       "metadataDefinition": "Optional structured data for filtering and organization."
     },
     "embeddingOriginal": "original",
-    "embeddingSwapWarning": "You changed the embedding service. Save the silo and then use \"Regenerate vectors\" — it re-embeds the whole silo (embedding tokens, see the panel's estimate); until then, queries keep using the old embeddings.",
+    "embeddingSwapWarning": "You changed the embedding service but have not saved it yet. \"Regenerate vectors\" uses the saved embedding service, not this selection: click \"Update silo\" first, then regenerate. Regenerating re-embeds the whole silo (embedding tokens, see the panel's estimate); until then, queries keep using the old embeddings.",
     "embeddingOriginalLabel": "Original:",
     "vectorStateMissingTitle": "The vectors don't match the graph",
     "vectorStateMissingBody": "The graph has {{entities}} entities, {{relations}} relations and {{chunks}} chunks, but the vector storage only holds {{vecEntities}}/{{vecRelations}}/{{vecChunks}}. Regenerate the vectors to restore search."
