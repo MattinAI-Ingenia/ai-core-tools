@@ -193,7 +193,7 @@ Safe to re-run against the same container as often as you like:
 ## LightRAG validation result
 
 The reason this feature exists: `tests/integration/test_blob_ingest_lightrag_validation.py`
-proves the full chain on a real LightRAG backend (lightrag-hku 1.5.6, Neo4j +
+proves the full chain on a real LightRAG backend (lightrag-hku 1.5.8, Neo4j +
 LightRAG's PostgreSQL vector storage), with only the LLM/embedding adapters
 stubbed so it runs offline:
 

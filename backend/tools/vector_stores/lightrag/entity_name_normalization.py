@@ -1,6 +1,6 @@
 """Entity-name canonicalization for LightRAG (merge-key folding + variant tracking).
 
-LightRAG (lightrag-hku 1.5.6) merges entities only when the extracted
+LightRAG (lightrag-hku 1.5.8) merges entities only when the extracted
 ``entity_name`` matches EXACTLY after its own ``normalize_entity_name()``
 cleanup (HTML tags, full-width chars, quotes, NBSP, short-numeric filter).
 Names that differ only in case, accents, spaces or hyphens ("MCF-40" /
@@ -63,6 +63,10 @@ _HYPHEN_LIKE_RE = re.compile(
     "[\u002d\u00ad\u058a\u05be\u1400\u1806\u2010-\u2015\u2212\u2e3a\u2e3b\ufe58\ufe63\uff0d]+"
 )
 _WHITESPACE_RE = re.compile(r"\s+")
+# Glyph variants of the SAME symbol (diameter sign, degree sign). Deliberately
+# NOT folded: "/", ",", "+", "%", "~": in part codes they carry meaning
+# (80/125 is not 80-125). NFKC already turns "º" into "o", so "°" joins it.
+_GLYPH_FOLD = str.maketrans({"\u2205": "\u00f8", "\u2300": "\u00f8", "\u00b0": "o"})
 
 # contextvars slot: holds the active collector during an indexing run,
 # or None outside one (e.g. during query). Same pattern as
@@ -89,6 +93,7 @@ def canonicalize_entity_name(raw: str) -> str:
     Order matters: NFKC first (full-width/compatibility chars → ASCII),
     NFKD + combining-mark strip (accents → base letter), casefold, then
     hyphen-like runs → single space and whitespace runs → single space.
+    Also folds diameter/degree glyph variants and drops trailing ``.``/``,``.
     Returns ``""`` only when the input was empty; a name that folds to
     nothing (e.g. ``"-"``) is passed through as-is by the caller.
     """
@@ -98,8 +103,11 @@ def canonicalize_entity_name(raw: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text)
     stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
     text = unicodedata.normalize("NFC", stripped).casefold()
+    text = text.translate(_GLYPH_FOLD)
     text = _HYPHEN_LIKE_RE.sub(" ", text)
-    return _WHITESPACE_RE.sub(" ", text).strip()
+    text = _WHITESPACE_RE.sub(" ", text).strip()
+    # Trailing sentence punctuation ("30 min." == "30 min"); never inner marks.
+    return text.rstrip(".,").rstrip() or text
 
 
 class EntityNameVariantCollector:
@@ -154,8 +162,10 @@ def _make_canonicalizing_normalize(original, merge_key_max_length: int) -> Calla
     clamped to LightRAG's own merge-key length limit so the variant rows can
     match the node name LightRAG will actually store.
     """
-    def normalize_entity_name_canonical(input_text: str) -> str:
-        cleaned = original(input_text)
+    def normalize_entity_name_canonical(input_text: str, **kwargs) -> str:
+        # LightRAG 1.5.8 passes ``final_space_pass`` (keyword-only) through;
+        # forward everything so future signature additions keep flowing.
+        cleaned = original(input_text, **kwargs)
         if not cleaned:
             return cleaned
         canonical = canonicalize_entity_name(cleaned)

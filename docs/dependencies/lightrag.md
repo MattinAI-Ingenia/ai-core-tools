@@ -14,19 +14,141 @@ incluye el archivo y la función donde comprobarla.
 
 | Dónde | Versión | Comprobar en |
 |---|---|---|
-| **Instalada en el contenedor en ejecución** | **`1.5.6`** | `docker compose run --rm backend python -c "import importlib.metadata as m; print(m.version('lightrag-hku'))"` → `1.5.6` |
-| **Fijada por el Dockerfile** | `1.5.6` | `backend/Dockerfile:75` — `pip install ... "lightrag-hku[offline-storage]==1.5.6"` |
-| **Referida por los comentarios del código** | `1.5.6` | `backend/tools/vector_stores/lightrag_store.py`, `backend/tools/vector_stores/lightrag/adapters.py` |
-| **Comentario en pyproject** | `1.5.6` | `pyproject.toml:174` |
+| **Instalada en el contenedor en ejecución** | **`1.5.8`** | `docker compose run --rm backend python -c "import importlib.metadata as m; print(m.version('lightrag-hku'))"` → `1.5.8` |
+| **Fijada por el Dockerfile** | `1.5.8` | `backend/Dockerfile` (servicio `backend`, paso de `pip install` del README de LightRAG) — `pip install ... "lightrag-hku[offline-storage]==1.5.8"` |
+| **Referida por los comentarios del código** | `1.5.8` | `backend/tools/vector_stores/lightrag_store.py`, `backend/tools/vector_stores/lightrag/adapters.py` |
+| **Comentario en pyproject** | `1.5.8` | `pyproject.toml` (comentario "lightrag-hku se instala manualmente") |
 
-> ✅ **Versión alineada**: el pin del `Dockerfile`, `backend/requirements.txt` y
-> los comentarios del código dicen todos `1.5.6`.
+> ✅ **Versión alineada**: el pin del `Dockerfile` y los comentarios del código
+> dicen todos `1.5.8`. `backend/requirements.txt` ya no existe en el repo.
 >
 > **Convención de referencias**: fichero + nombre de símbolo, **sin número de
 > línea**. Los números caducan en cada release de LightRAG y en cada commit
 > nuestro: en el bump `1.5.5rc1` → `1.5.6`, de 8 símbolos comprobados 6 se
 > movieron y uno 640 líneas (`apipeline_process_enqueue_documents`, 943 → 1585).
 > Localiza con `grep -n "def <símbolo>"`.
+
+### 1.1 Notas del bump 1.5.6 → 1.5.8 (verificado, 2026-11-27)
+
+Cambio único de código: el patch de `entity_name_normalization.py` reenvía los
+kwargs nuevos de `normalize_entity_name` (1.5.8 añadió `final_space_pass`
+keyword-only; sin el reenvío, **toda** la extracción fallaba silenciosamente con
+"Failed to process entity from JSON result"). Cobertura:
+
+- **Contract test** (`tests/unit/tools/vector_stores/lightrag/test_lightrag_contract.py`): 21/21 verdes sin cambios — las firmas de chunker, `QueryParam`
+  (`chunk_top_k`, `max_total_tokens`), `role_llm_configs` (claves lowercase
+  `extract`/`keyword`/`vlm`), `resolve_chunk_options` y
+  `DEFAULT_MAX_GLEANING = 1` no cambiaron.
+- **Smoke contra el paquete real** (storages en memoria, stub LLM/embedding):
+  `ainsert` con ids/file_paths → extrae; `aquery_llm(only_need_context=True)`
+  → dict con `llm_response.content`; `adelete_by_doc_id` → `DeletionResult`
+  (mismos campos `status`/`status_code`; `delete_llm_cache` sigue existiendo).
+- **Tests de integración reales** (Neo4j + PostgreSQL + PGVector, adapters stub):
+  `test_lightrag_document_delete_real`, `test_lightrag_bulk_delete_real`,
+  `test_lightrag_wipe_service`, `test_silo_graph_isolation`,
+  `test_silo_graph_cypher_real` — todos verdes.
+
+**Comportamiento nuevo a conocer** (sin cambio de código necesario):
+
+- **Una query fallida ahora LANZA** (`aquery`/`aquery_llm`): en 1.5.6 devolvía
+  un dict `status="failure"`. La tool de retrieval del agente ya captura la
+  excepción → el agente ve `_SEARCH_ERROR_MSG` (antes veía el texto canned
+  `"Sorry, I'm not able to provide an answer..."`). "No results" sigue
+  devolviendo normal (`status="failure"` + texto canned; eso ya era así en
+  1.5.6 — el texto canned llega al LLM en ambos: mejora pendiente, filtrarlo
+  en `_wrap_query_response`).
+- **Borrado**: el rebuild tras `adelete_by_doc_id` puede re-extraer un chunk
+  superviviente sin caché → más LLM calls; un rebuild fallido devuelve
+  `status="fail"` (reintentable) donde 1.5.6 decía `success`. El router ya
+  mapea `fail` → 500 y `not_allowed` → 409. El timeout de
+  `LIGHTRAG_DOC_DELETE_TIMEOUT_S` (600 s) puede quedar corto si el rebuild
+  re-extracta varios chunks; el reintento es idempotente.
+- **Configuration storage + embedding baselines** (solo server/webui en la
+  práctica): la configuración se ancla en `WORKING_DIR/config_storage_anchor.json`
+  y cada workspace graba el espacio de embeddings usado; cambiar de modelo de
+  embedding sobre un workspace existente se rechaza. No nos afecta: no
+  usamos `lightrag-server`, `embedding_service_id` no es editable tras crear
+  el silo, y el borrado de un embedding service de sistema (que pone
+  `embedding_service_id = NULL`) merece revisión si algún día afecta silos
+  LightRAG (ver `admin.py`, `delete_system_embedding_service`).
+- **Python 3.11+ obligatorio** (ya lo cumplimos); Redis y `PGGraphStorage`
+  (Apache AGE) deprecados (no los usamos); chunks < 64 tokens rechazados
+  (nuestros tamaños default no lo pisan).
+- **Duplicados de documento** (visto en el e2e real): reenviar un documento
+  idéntico a un workspace crea una fila `dup-<hash>` en `LIGHTRAG_DOC_STATUS`
+  con status `failed` y error `File name already exists. Original doc_id: ...,
+  Status: ...`. **No es nuevo de 1.5.8** — el mecanismo es idéntico en 1.5.6
+  (verificado contra ambos wheels; la BD de dev ya tenía 2.627 filas `dup-*`
+  antes del bump) — y nuestra UI no lista esas filas: el progreso del feeder ya
+  las descuenta (las `dup-*` cuyo error dice `Status: processed` o
+  `batch_duplicate` cuentan como indexadas; solo `failed` indica que el
+  original falló; ver el comentario de `_aprocess_enqueued_with_progress` en
+  `lightrag_store.py`). Nada que arreglar.
+- **Limpieza opcional**: `lightrag-gc-llm-cache --apply` (herramienta offline
+  nueva) limpia filas de caché LLM huérfanas dejadas por borrados de versiones
+  anteriores.
+
+**Arreglos de código en nuestro repo para este bump** (además del reenvío de
+kwargs del patch):
+
+- **Conexiones si falla la inicialización** (`lightrag_store.py`,
+  `_get_rag_instance`): las comprobaciones nuevas de 1.5.8 lanzan DESPUÉS de
+  abrir las conexiones (driver de Neo4j, cliente de Qdrant, referencia al pool
+  de Postgres). Si `initialize_storages()` falla, se llama
+  `rag.finalize_storages()` en el mismo loop de colección y se relanza; el
+  intento fallido no queda en caché.
+- **Reintento de `wipe_workspace`** (`lightrag_store.py`): si un wipe anterior
+  falló tras el paso de vectores (grafo intacto, vectores fuera), la
+  comprobación de cobertura de 1.5.8 (`VectorStorageEmptyError`) impediría
+  reabrir el silo y el reintento nunca podría ejecutarse. La ruta de wipe
+  construye con `rebuilding_vector_storage=True` (solo salta esa comprobación;
+  en un wipe exitoso los vectores están vacíos, así que el estado es idéntico).
+
+**Precauciones de despliegue** (por entorno, antes de/poco después del bump):
+
+- **Silos PGVECTOR con >2000 dimensiones** (bloqueante condicional): 1.5.8
+  valida la dimensión contra el índice al preparar la tabla vectorial y lanza
+  `ValueError` (1.5.6 ignoraba el fallo del `CREATE INDEX` y seguía sin índice
+  ANN). Comprobar antes de desplegar:
+  ```sql
+  SELECT table_name FROM information_schema.tables
+  WHERE lower(table_name) ~ '^lightrag_vdb_.*_[0-9]+d$'
+    AND substring(lower(table_name) from '_([0-9]+)d$')::int > 2000;
+  ```
+  Si devuelve filas: declarar `POSTGRES_VECTOR_INDEX_TYPE=HNSW_HALFVEC`
+  (hasta 4000 dim; convierte los vectores existentes a float16, **sin vuelta
+  atrás** — copia de seguridad antes) o `VCHORDRQ` (extensión VectorChord) en
+  el `environment:` del servicio `backend` de `docker/docker-compose.yaml`
+  (solo en `.env` no basta).
+- **Primer arranque tras el upgrade**: 1.5.8 crea una identidad de
+  configuración en Postgres (`LIGHTRAG_CONFIG`) en el primer bind. **Verificado
+  con 2 procesos concurrentes sobre un workspace virgen (nov 2026)**: ambos
+  resuelven la MISMA identidad (uno la crea, el otro la adopta) y abren/finalizan
+  sin error; solo queda ruido de una carrera de DDL en Neo4j
+  (`EquivalentSchemaRuleAlreadyExists` sobre el índice fulltext, inofensiva
+  porque el índice ya existe). No hace falta el baile del primer arranque con
+  `UVICORN_WORKERS=1`: si algún día apareciera un `ConfigurationIdentityError`
+  en el primer arranque, reiniciar el backend lo resuelve (los procesos
+  siguientes adoptan la identidad creada, con un WARNING inocuo del ancla en
+  cada arranque, porque el `working_dir` es temporal).
+- **Editar la `description` de un EmbeddingService usado por silos LightRAG**
+  bloquea el silo en 1.5.8 (`EmbeddingBaselineMismatchError`) donde 1.5.6 solo
+  devolvía resultados vacíos. No editar la `description` de servicios en uso
+  (la identidad de modelo que pasamos a LightRAG es la `description`, ver
+  `build_embedding_func` en `backend/tools/vector_stores/lightrag/adapters.py`).
+- **Rollback a 1.5.6**: 1.5.8 añade el estado de documento `deleting`
+  (`DocStatus.DELETING`). Si un borrado quedó a medias, 1.5.6 lanza `ValueError`
+  al leer esas filas. Antes de volver a 1.5.6, comprobar que no hay filas con
+  `status = 'deleting'` en `LIGHTRAG_DOC_STATUS` (reintentar/resolver con
+  1.5.8). Las tablas nuevas (`LIGHTRAG_CONFIG`,
+  `LIGHTRAG_VDB_MIGRATION_STATE` si se creó) quedan en la base de datos pero
+  1.5.6 no las lee.
+
+> Las secciones siguientes documentan internos verificados sobre **1.5.6**; en
+> el bump a 1.5.8 se re-verificaron los puntos marcados arriba y los que los
+> tests de integración ejercitan (storages PG, borrado, wipe, grafo). El resto
+> de referencias a líneas/símbolos de 1.5.6 pueden haberse movido; localizar con
+> `grep -n "def <símbolo>"`.
 
 **Cómo se instala** (no vía Poetry): `lightrag-hku` se instala **manualmente
 con pip en el Dockerfile**, no como dependencia de `pyproject.toml`, para
@@ -1085,9 +1207,9 @@ concurrencia, bajar `UVICORN_WORKERS`, `DB_POOL_SIZE`/`DB_MAX_OVERFLOW` o subir
 
 | Afirmación | Comando / archivo |
 |---|---|
-| Versión que corre = `1.5.6` | `docker compose run --rm backend python -c "import importlib.metadata as m; print(m.version('lightrag-hku'))"` |
-| **Al subir versión**: el JSON guiado sigue activo | Buscar en el log del backend `LightRAG guided JSON`: debe decir `on (marker: ...)`. Un `off:` indica que el marcador ya no se puede derivar (ver 9.1.3) |
-| Versión fijada = `1.5.6` | `backend/Dockerfile:75` |
+| Versión que corre = `1.5.8` | `docker compose run --rm backend python -c "import importlib.metadata as m; print(m.version('lightrag-hku'))"` |
+| **Al subir versión**: el JSON guiado sigue activo | OJO: `LightRAG guided JSON on` es INFO y el nivel raíz del contenedor es WARNING — no aparece en `docker logs` (así era también con 1.5.6). Verifícalo indirectamente: la extracción debe producir entidades/relaciones JSON estructuradas (los nodos del grafo tienen `description` y tipo; un extraído en texto plano rompería la indexación con errores en el log) |
+| Versión fijada = `1.5.8` | `backend/Dockerfile` (paso de `pip install` del backend) |
 | Servicio = `backend` | `docker/docker-compose.yaml:42` |
 | Feature flag | `config.LIGHTRAG_ENABLED` + `is_lightrag_available` (`adapters.py`) |
 | Instanciación de LightRAG | `LightRAGStore._build_rag` (`lightrag_store.py`) |

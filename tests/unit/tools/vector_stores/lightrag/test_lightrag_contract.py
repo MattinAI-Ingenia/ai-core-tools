@@ -1,4 +1,4 @@
-"""Contract test pinning lightrag-hku 1.5.6.
+"""Contract test pinning lightrag-hku 1.5.8.
 
 Fails loudly on a lightrag-hku bump; every assertion is an assumption the
 page-aware chunking / progress code relies on.
@@ -219,7 +219,8 @@ class TestDocIdPrefixing:
         assert "res7-res7-p3-chunk-000" not in result
 
     def test_enforce_chunk_token_limit_before_embedding(self):
-        # Confirmed importable on lightrag-hku 1.5.6 -- a plain import, so a
+        # Confirmed importable on lightrag-hku 1.5.6 and 1.5.8 -- a plain
+        # import, so a
         # future bump that removes/renames it fails this test loudly instead
         # of skipping it green.
         from lightrag.utils import enforce_chunk_token_limit_before_embedding
@@ -449,3 +450,19 @@ class TestVdbDropContract:
         for vdb in (rag.entities_vdb, rag.relationships_vdb, rag.chunks_vdb):
             assert inspect.iscoroutinefunction(vdb.drop)
             assert (await vdb.drop())["status"] == "success"
+
+
+class TestNormalizeEntityNameAcceptsNewKwargs:
+    """1.5.8 added keyword-only args to ``normalize_entity_name``; our canonicalizing
+    patch must forward them or EVERY extraction fails ("Failed to process entity")."""
+
+    def test_patch_forwards_keyword_only_kwargs(self):
+        from tools.vector_stores.lightrag.entity_name_normalization import (
+            ensure_entity_name_normalization_patch,
+        )
+
+        ensure_entity_name_normalization_patch()
+        from lightrag.operate import normalize_entity_name  # rebound to our patch
+
+        assert normalize_entity_name("MCF-40", final_space_pass=False) == "mcf 40"
+        assert normalize_entity_name("MCF-40") == "mcf 40"
