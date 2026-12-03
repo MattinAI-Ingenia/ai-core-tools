@@ -56,3 +56,12 @@ def test_annotate_is_best_effort(monkeypatch):
         {"chunk_id": "res7-p1-chunk-000", "content": "c", "file_path": "a.pdf"}]}}
     ls.annotate_page_marks(response, "silo_1")
     assert response["llm_response"]["content"] == "x"
+
+
+def test_page_marks_on_by_default_and_false_turns_them_off(monkeypatch):
+    from tools.vector_stores.lightrag_store import page_marks_enabled
+
+    monkeypatch.delenv("LIGHTRAG_PAGE_MARKS", raising=False)
+    assert page_marks_enabled()
+    monkeypatch.setenv("LIGHTRAG_PAGE_MARKS", "false")
+    assert not page_marks_enabled()

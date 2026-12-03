@@ -1409,11 +1409,11 @@ ya terminaba en `(p. N)` no se duplica). Los lectores que antes leían
 `metadata["page"]` ahora extraen la página del propio chunk id vía
 `CHUNK_ID_RESOURCE_PAGE_RE` (`lightrag_store.py`).
 
-**Chunks que cruzan de página (`LIGHTRAG_PAGE_MARKS`, apagado por defecto).**
+**Chunks que cruzan de página (`LIGHTRAG_PAGE_MARKS`, encendido por defecto; `false` lo apaga).**
 El id de un chunk solo guarda la página donde EMPIEZA, y con un documento por
 fichero muchos chunks cruzan de página (82 % en la base italiana de prueba),
-así que la cita marcaba a menudo la página anterior. Con
-`LIGHTRAG_PAGE_MARKS=true` (declarada en `docker-compose.yaml`):
+así que la cita marcaba a menudo la página anterior. Por eso
+(`LIGHTRAG_PAGE_MARKS`, declarada en `docker-compose.yaml`):
 
 - Al consultar, `annotate_page_marks` busca cada chunk citado en
   `lightrag_doc_full` (que conserva los `<<<page:N>>>`), inserta `[p.N]` en cada

@@ -449,7 +449,7 @@ def _page_label(file_path: str, page: Optional[int], page_end: Optional[int] = N
 # LightRAG's context string (one JSON object per line, see
 # lightrag.utils.render_chunks_context_text).
 def page_marks_enabled() -> bool:
-    return os.getenv("LIGHTRAG_PAGE_MARKS", "").strip().lower() in ("1", "true", "yes", "on")
+    return os.getenv("LIGHTRAG_PAGE_MARKS", "true").strip().lower() not in ("0", "false", "no", "off")
 
 
 def mark_chunk_pages(clean: str, starts: List[Tuple[int, int]], content: str) -> Optional[Tuple[int, int, str]]:
@@ -553,7 +553,8 @@ def refine_snippet_pages(grouped: Dict[Any, list], workspace: str, needles, exce
     for resource_id, snippets in grouped.items():
         refined = []
         for snippet in snippets:
-            label, content, page, chunk_id = snippet[:4]
+            # snippets may come without a chunk id (3 fields): pad before unpacking
+            label, content, page, chunk_id = (list(snippet) + [None] * 4)[:4]
             try:
                 if page is not None and chunk_id and content:
                     if resource_id not in docs:
