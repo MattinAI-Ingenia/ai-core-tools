@@ -57,7 +57,7 @@ function ChatSelectionBarComponent({ options, selection, dispatch, disabled = fa
         const failing = silo.health?.status === 'warning' ? silo.health.message : undefined;
         return {
           value: String(silo.silo_id),
-          label: withFailingMark(name, failing),
+          label: withFailingMark(name, !!failing),
           description: failing ?? (silo.source_name && silo.source_name !== name ? silo.source_name : undefined),
           group: t(`appChat.sourceTypes.${silo.source_type}`),
           disabled: !!silo.disabled_reason,
