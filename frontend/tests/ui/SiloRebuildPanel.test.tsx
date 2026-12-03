@@ -53,6 +53,14 @@ describe('Silo vector rebuild panel', () => {
     expect(screen.queryByText(tr('siloRebuild.tokens'))).not.toBeInTheDocument();
   });
 
+  it('a resumed rebuild that finishes then shows the estimate', async () => {
+    setup('administrator', { running: true, progress: { stage: 'entities', done: 1, total: 12 }, error: null });
+    await screen.findByText(tr('siloRebuild.running'));
+    apiMock.getLightragRebuildStatus.mockResolvedValue({ running: false, progress: null, error: null } as never);
+    expect(await screen.findByText('211,000', {}, { timeout: 6000 })).toBeInTheDocument();
+    expect(apiMock.getLightragRebuildEstimate).toHaveBeenCalledTimes(1);
+  });
+
   it('a viewer or editor sees nothing at all', async () => {
     const { container } = setup('viewer');
     await waitFor(() => expect(apiMock.getApp).toHaveBeenCalled());

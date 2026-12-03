@@ -89,6 +89,16 @@ function SiloRebuildPanel({ appId, siloId, onComplete }: SiloRebuildPanelProps) 
     return () => { cancelled = true; };
   }, [appId, siloId, canRepair]);
 
+  // A rebuild seen while running skipped the estimate: compute it once the rebuild has finished.
+  useEffect(() => {
+    if (!finished || estimate || estimateError || !canRepair) return;
+    let cancelled = false;
+    apiService.getLightragRebuildEstimate(appId, siloId)
+      .then((data) => { if (!cancelled) setEstimate(data); })
+      .catch(() => { if (!cancelled) setEstimateError(true); });
+    return () => { cancelled = true; };
+  }, [finished, estimate, estimateError, canRepair, appId, siloId]);
+
   // While a rebuild runs, poll its progress every 2 s and settle when it stops.
   useEffect(() => {
     if (!running) return;
