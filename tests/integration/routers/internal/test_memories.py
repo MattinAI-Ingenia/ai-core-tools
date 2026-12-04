@@ -320,6 +320,58 @@ def test_description_rule_follows_effective_read(client, db, fake_app, owner_hea
     assert db.get(Memory, bad.memory_id).default_access == "write" and db.get(Memory, bad.memory_id).description is None
 
 
+def _timers(m):
+    return m["idle_flush_hours"], m["context_retention_days"]
+
+
+def test_create_timers_default_bounds_and_422(client, db, fake_app, owner_headers, emb):  # AC-4
+    a = url(fake_app.app_id, "/")
+    r = client.post(a, json=payload(emb, name="A"), headers=owner_headers)
+    assert r.status_code == 201 and _timers(r.json()) == (1, 7)
+    r = client.post(a, json=payload(emb, name="B", idle_flush_hours=0, context_retention_days=365), headers=owner_headers)
+    assert r.status_code == 201 and _timers(r.json()) == (0, 365)
+    before = client.get(a, headers=owner_headers).json()
+    for bad in ({"idle_flush_hours": 49}, {"context_retention_days": 2}):
+        assert client.post(a, json=payload(emb, name="C", **bad), headers=owner_headers).status_code == 422
+    assert client.get(a, headers=owner_headers).json() == before and len(before) == 2
+
+
+def test_update_timers_omitted_or_null_is_unchanged(client, db, fake_app, owner_headers, emb):  # AC-4
+    memory = MemoryFactory(app=fake_app, embedding_service=emb, idle_flush_hours=3, context_retention_days=20)
+    db.flush()
+    u = url(fake_app.app_id, f"/{memory.memory_id}")
+    for body in ({"recall_k": 3}, {"idle_flush_hours": None, "context_retention_days": None}):
+        r = client.put(u, json=body, headers=owner_headers)
+        assert r.status_code == 200 and _timers(r.json()) == (3, 20)
+    r = client.put(u, json={"idle_flush_hours": 0, "context_retention_days": 30}, headers=owner_headers)
+    assert r.status_code == 200 and _timers(r.json()) == (0, 30)
+    assert client.put(u, json={"idle_flush_hours": 49}, headers=owner_headers).status_code == 422
+    db.expire_all()
+    m = db.get(Memory, memory.memory_id)
+    assert (m.idle_flush_hours, m.context_retention_days) == (0, 30)
+
+
+def test_list_and_detail_expose_timers(client, db, fake_app, owner_headers, emb):  # AC-4
+    memory = MemoryFactory(app=fake_app, embedding_service=emb, idle_flush_hours=5, context_retention_days=40)
+    db.flush()
+    listed = client.get(url(fake_app.app_id, "/"), headers=owner_headers).json()
+    assert [_timers(m) for m in listed] == [(5, 40)]
+    detail = client.get(url(fake_app.app_id, f"/{memory.memory_id}"), headers=owner_headers).json()
+    assert _timers(detail) == (5, 40)
+
+
+def test_roles_timers(client, db, fake_app, emb, own_session, app_viewer_headers, app_editor_headers):  # AC-6 (memory)
+    memory = MemoryFactory(app=fake_app, embedding_service=emb, idle_flush_hours=1)
+    db.flush()
+    u = url(fake_app.app_id, f"/{memory.memory_id}")
+    assert client.put(u, json={"idle_flush_hours": 0}, headers=app_viewer_headers).status_code == 403
+    db.expire_all()
+    assert db.get(Memory, memory.memory_id).idle_flush_hours == 1
+    assert client.put(u, json={"idle_flush_hours": 0}, headers=app_editor_headers).status_code == 200
+    db.expire_all()
+    assert db.get(Memory, memory.memory_id).idle_flush_hours == 0
+
+
 def _lock_timeout():
     from sqlalchemy.exc import OperationalError
 

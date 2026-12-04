@@ -70,3 +70,24 @@ def test_blank_description_becomes_none():
     assert _create(description="   ").description is None
     assert _create(description="  x ").description == "x"
     assert MemoryUpdateSchema(description="   ").description is None
+
+
+def test_timers_default_and_bounds():  # AC-4 (schema)
+    m = _create()
+    assert (m.idle_flush_hours, m.context_retention_days) == (1, 7)
+    m = _create(idle_flush_hours=0, context_retention_days=3)
+    assert (m.idle_flush_hours, m.context_retention_days) == (0, 3)
+    m = _create(idle_flush_hours=48, context_retention_days=365)
+    assert (m.idle_flush_hours, m.context_retention_days) == (48, 365)
+    for field, bad in (("idle_flush_hours", -1), ("idle_flush_hours", 49),
+                       ("context_retention_days", 2), ("context_retention_days", 366)):
+        with pytest.raises(ValidationError):
+            _create(**{field: bad})
+        with pytest.raises(ValidationError):
+            MemoryUpdateSchema(**{field: bad})
+
+
+def test_update_timers_accept_none():  # AC-4 (schema)
+    u = MemoryUpdateSchema(idle_flush_hours=None, context_retention_days=None)
+    assert u.idle_flush_hours is None and u.context_retention_days is None
+    assert MemoryUpdateSchema().idle_flush_hours is None

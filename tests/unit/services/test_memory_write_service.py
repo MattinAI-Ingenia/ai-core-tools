@@ -450,3 +450,82 @@ def test_silo_read_failure_is_skipped_too(caplog, monkeypatch):  # AC-23 / D-9 (
         assert mws._find_neighbours(db, 1, 2, _KEY, [[1.0]], "PGVECTOR") == (None, [], True)
     db.rollback.assert_called()
     assert "SECRET" not in caplog.text
+
+
+# ---- memory buffer lifecycle: idle sweep side of the pool -------------------------------------
+
+def test_saturated_log_carries_trigger_turn(caplog, monkeypatch):
+    monkeypatch.setattr(mws.logger, "propagate", True)
+    with caplog.at_level(logging.INFO):
+        mws._log("saturated", conversation_id=1)
+    assert "reason=saturated trigger=turn" in caplog.text
+
+
+class _Probe:
+    """Counts simultaneous runs of a fake ``_extract_conversation`` and records which conversations ran."""
+
+    def __init__(self):
+        import threading
+        self._lock = threading.Lock()
+        self.now = self.peak = 0
+        self.ran = []
+
+    def __call__(self, conversation_id, idle_ids=frozenset()):
+        import time
+        with self._lock:
+            self.now += 1
+            self.peak = max(self.peak, self.now)
+            self.ran.append(conversation_id)
+        time.sleep(0.05)
+        with self._lock:
+            self.now -= 1
+
+
+def test_idle_sweep_respects_order_and_bound(monkeypatch):  # AC-22
+    monkeypatch.setenv("AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS", "4")
+    mws.shutdown_extraction_executor()
+    probe, order = _Probe(), []
+    real_start = mws._start
+    monkeypatch.setattr(mws, "_extract_conversation", probe)
+    monkeypatch.setattr(mws, "_start", lambda loop, cid, ids=frozenset(): (order.append(cid), real_start(loop, cid, ids))[1])
+    try:
+        started = asyncio.run(mws.run_idle_extractions([(i, frozenset({1})) for i in range(10)]))
+    finally:
+        mws.shutdown_extraction_executor()
+    assert started == 10 and order == list(range(10))
+    assert sorted(probe.ran) == list(range(10)) and probe.peak <= 3
+    assert mws._pending == set()
+
+
+def test_turn_trigger_still_starts_during_a_sweep(monkeypatch, caplog):  # AC-23
+    monkeypatch.setenv("AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS", "4")
+    mws.shutdown_extraction_executor()
+    monkeypatch.setattr(mws.logger, "propagate", True)
+    probe = _Probe()
+    monkeypatch.setattr(mws, "_extract_conversation", probe)
+
+    async def go():
+        sweep = asyncio.create_task(mws.run_idle_extractions([(i, frozenset({1})) for i in range(10)]))
+        await asyncio.sleep(0.02)  # the sweep holds its 3 slots; the last one stays free for the turn
+        mws.schedule_extraction(99)
+        await sweep
+        await asyncio.gather(*list(mws._pending))
+
+    try:
+        with caplog.at_level(logging.INFO):
+            asyncio.run(go())
+    finally:
+        mws.shutdown_extraction_executor()
+    assert "reason=saturated" not in caplog.text and 99 in probe.ran and len(probe.ran) == 11
+
+
+def test_idle_sweep_with_bound_one_still_finishes(monkeypatch):  # AC-23
+    monkeypatch.setenv("AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS", "1")
+    mws.shutdown_extraction_executor()
+    probe = _Probe()
+    monkeypatch.setattr(mws, "_extract_conversation", probe)
+    try:
+        started = asyncio.run(mws.run_idle_extractions([(1, frozenset({1})), (2, frozenset({1}))]))
+    finally:
+        mws.shutdown_extraction_executor()
+    assert started == 2 and probe.peak == 1 and mws._pending == set()
