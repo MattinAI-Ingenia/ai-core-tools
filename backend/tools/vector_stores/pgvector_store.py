@@ -7,6 +7,7 @@ wrapping LangChain's PGVector functionality while conforming to our abstract int
 
 import json
 import logging
+import threading
 import numpy as np
 from typing import List, Optional, Dict, Any
 from sqlalchemy import text
@@ -23,6 +24,16 @@ logger = logging.getLogger(__name__)
 # PGVector-style operator -> SQL fragment for numeric comparisons
 _PG_NUMERIC_OPS = {"$gt": ">", "$gte": ">=", "$lt": "<", "$lte": "<="}
 
+# B-tree index over langchain_pg_embedding.collection_id. langchain-postgres creates its
+# tables without any index on that column, so every per-collection statement (similarity
+# search, filtered deletes, counts, metadata updates, the shared-memory neighbour scan in
+# repositories/memory_repository.py) would scan the whole embedding table. Existing installs
+# get it from migration alembic/versions/pgvidx001 (keep the name in sync); fresh installs,
+# where langchain-postgres creates the table after the migrations ran, from
+# PGVectorStore._ensure_collection_index(), called by _get_vector_store right after the
+# PGVector constructor (the one place that creates the table), once per process.
+COLLECTION_ID_INDEX = "ix_langchain_pg_embedding_collection_id"
+
 
 class PGVectorStore(VectorStoreInterface):
     """
@@ -35,7 +46,12 @@ class PGVectorStore(VectorStoreInterface):
         engine: SQLAlchemy engine for database connections
         async_engine: Optional async SQLAlchemy engine for async operations
     """
-    
+
+    # Per-process state of the collection_id index check (see _get_vector_store). Class-level
+    # defaults so instances built without __init__ (tests) behave the same.
+    _collection_index_ready = False
+    _collection_index_lock = threading.Lock()
+
     def __init__(self, db):
         """
         Initialize PGVector store with database connection.
@@ -97,7 +113,56 @@ class PGVectorStore(VectorStoreInterface):
                 logger.debug("PGVector fallback init failed: %s", exc)
         except Exception as exc:
             logger.debug("PGVector ensure_backend_ready unexpected error: %s", exc)
-    
+
+    def _ensure_collection_index(self) -> bool:
+        """Create the B-tree index on langchain_pg_embedding(collection_id) when it does not exist.
+
+        Existing installs get it from migration pgvidx001. On a fresh install the table does not
+        exist yet when the migrations run: the PGVector constructor creates it, so _get_vector_store
+        calls this right after it (the table is then empty and the build is instant).
+        An INVALID index (being built by another process, or a failed build) is left alone:
+        dropping it here could drop another worker's build and lock the whole table.
+        No non-concurrent fallback: it would block writes on a large table.
+        Failures are logged and never raised.
+
+        Returns:
+            True when nothing is left to do in this process (index valid, created, INVALID, or the
+            create failed - all logged); False when the check must run again later (the table does
+            not exist yet, or the check itself failed).
+        """
+        try:
+            with self.engine.connect() as connection:
+                if connection.execute(text("SELECT to_regclass('langchain_pg_embedding')")).scalar() is None:
+                    return False
+                valid = connection.execute(
+                    text(
+                        "SELECT i.indisvalid FROM pg_index i "
+                        "JOIN pg_class c ON c.oid = i.indexrelid "
+                        "WHERE c.relname = :name"
+                    ),
+                    {"name": COLLECTION_ID_INDEX},
+                ).scalar()
+        except Exception as exc:
+            logger.warning("PGVector: could not check index %s: %s", COLLECTION_ID_INDEX, exc)
+            return False
+        if valid:
+            return True
+        if valid is False:
+            logger.warning(
+                "PGVector: index %s is INVALID (a build in progress or a failed one); if this persists run "
+                "DROP INDEX CONCURRENTLY %s; and restart the backend", COLLECTION_ID_INDEX, COLLECTION_ID_INDEX)
+            return True
+        try:
+            with self.engine.connect() as connection:
+                connection.execution_options(isolation_level="AUTOCOMMIT")
+                connection.execute(text(
+                    f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {COLLECTION_ID_INDEX} "
+                    "ON langchain_pg_embedding (collection_id)"))
+            logger.info("PGVector: created index %s", COLLECTION_ID_INDEX)
+        except Exception as exc:
+            logger.warning("PGVector: could not create index %s: %s", COLLECTION_ID_INDEX, exc)
+        return True
+
     def _get_vector_store(
         self, 
         collection_name: str, 
@@ -116,13 +181,23 @@ class PGVectorStore(VectorStoreInterface):
             Configured PGVector instance
         """
         connection = self.async_engine if (use_async and self.async_engine) else self.engine
-        
-        return PGVector(
+
+        vector_store = PGVector(
             embeddings=get_embeddings_model(embedding_service),
             collection_name=collection_name,
             connection=connection,
             use_jsonb=True,
         )
+        # The constructor above creates the langchain tables when missing (sync engine), so on a fresh
+        # install this is the first point where langchain_pg_embedding exists. Checked once per process;
+        # a thread that finds the check already running does not wait for it.
+        if not self._collection_index_ready and self._collection_index_lock.acquire(blocking=False):
+            try:
+                if not self._collection_index_ready:
+                    self._collection_index_ready = self._ensure_collection_index()
+            finally:
+                self._collection_index_lock.release()
+        return vector_store
     
     def index_documents(
         self, 

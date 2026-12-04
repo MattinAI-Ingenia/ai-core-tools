@@ -19,11 +19,12 @@ MEMORY_SILO_LOCK_NS = 0x4D454D53
 MEMORY_CONTEXT_TURNS = 2
 
 # k nearest facts of a PGVector collection for several precomputed vectors, in ONE statement. MATERIALIZED makes the
-# collection's rows (langchain_pg_embedding has no collection_id index) be scanned once even though the LATERAL runs
-# per vector. Tables and columns must stay in sync with tools/vector_stores/pgvector_store.py (as _pgvector_tables).
-# The outer sort is on (i, d): ties on i alone have no guaranteed order. ponytail: the whole collection is
-# materialised and sorted per vector (no index through the CTE) - fine for memory silos; add a collection_id
-# index (postponed) if silos grow to hundreds of thousands of facts.
+# collection's rows be scanned once even though the LATERAL runs per vector: the WHERE rides the collection_id B-tree
+# index (migration pgvidx001; PGVectorStore._ensure_collection_index on a fresh install). Tables and columns must stay
+# in sync with tools/vector_stores/pgvector_store.py (as _pgvector_tables). The outer sort is on (i, d): ties on i
+# alone have no guaranteed order. ponytail: the exact scan still reads every row of the collection per statement -
+# fine for memory silos; an HNSW index is not possible (the embedding column has no fixed dimension, models differ
+# per silo).
 _PG_KNN_SQL = text("""
 WITH f AS MATERIALIZED (
   SELECT e.id, e.document, e.cmetadata, e.embedding
