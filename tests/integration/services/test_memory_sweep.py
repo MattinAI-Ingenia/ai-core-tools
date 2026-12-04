@@ -226,9 +226,7 @@ def test_retention_skips_locked_rows_without_waiting(world):  # AC-14
     s2 = SessionLocal()
     try:
         s2.execute(select(MemoryPendingTurn.id).where(MemoryPendingTurn.id == locked).with_for_update())
-        t0 = time.monotonic()
-        memory_sweep_worker._expire_batch()
-        assert time.monotonic() - t0 < 1.5  # lock_timeout is 2 s: it skipped, it did not wait
+        memory_sweep_worker._expire_batch()  # without SKIP LOCKED it would hit the 2 s lock_timeout and raise
         assert [r.id for r in _rows(w, w.m3)] == [locked]
     finally:
         s2.rollback()
@@ -451,8 +449,9 @@ def test_cap_counts_context_rows_but_the_cadence_does_not(world, monkeypatch):  
         total, complete = MemoryRepository.pending_counts(s, w.conv, [w.m3])[w.m3]
     finally:
         s.close()
-    assert total == 200 == len(_rows(w, w.m3))
-    assert complete == len(_unprocessed(w, w.m3)) and complete + len(_context(w, w.m3)) == 200
+    rows = _rows(w, w.m3)
+    assert total == 200 == len(rows) and complete == 200  # the 2 context rows counted toward the cap: the cadence did not
+    assert _context(w, w.m3) == [] and rows[-1].assistant_text == "x"  # the oldest (context) rows went, the new turn stayed
 
 
 def test_cap_holds_with_many_context_rows(world, monkeypatch):  # AC-27
@@ -467,4 +466,5 @@ def test_cap_holds_with_many_context_rows(world, monkeypatch):  # AC-27
         mws.record_turn(s, _ctx(w, memories=[_resolved(w, w.m3)]), "x")
     finally:
         s.close()
-    assert len(_rows(w, w.m3)) == 200
+    rows = _rows(w, w.m3)
+    assert len(rows) == 200 and len(_context(w, w.m3)) == 199 and rows[-1].assistant_text == "x"  # the 6 oldest went
