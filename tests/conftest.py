@@ -227,6 +227,10 @@ def client(db, monkeypatch):
     # import seed_system_skills` re-read picks it up.
     import services.system_skills_seeder as _seeder
     monkeypatch.setattr(_seeder, "seed_system_skills", lambda _db: None)
+    # Same class of risk: the memory sweep worker would sweep and extract over the test DB with its own sessions
+    # and hold the sweep lock. Not a production flag.
+    import services.memory_sweep_worker as _memory_sweep
+    monkeypatch.setattr(_memory_sweep, "start_memory_sweep_worker", lambda: None)
 
     def override_get_db():
         yield db

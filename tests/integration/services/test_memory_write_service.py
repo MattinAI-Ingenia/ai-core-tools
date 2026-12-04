@@ -652,7 +652,7 @@ def test_slow_extraction_does_not_delay_the_turn(world, fakes, monkeypatch):
     w = world
     gate, started = threading.Event(), threading.Event()
 
-    def slow(cid):
+    def slow(cid, *_):
         started.set()
         gate.wait(20)
 

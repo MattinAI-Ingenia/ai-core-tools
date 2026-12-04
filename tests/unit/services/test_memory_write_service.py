@@ -128,7 +128,7 @@ def test_schedule_is_bounded_and_does_not_wait(monkeypatch, caplog):
     monkeypatch.setattr(mws.logger, "propagate", True)
     started = []
 
-    def slow(conv_id):
+    def slow(conv_id, *_):
         started.append(conv_id)
         import time
         time.sleep(0.3)
