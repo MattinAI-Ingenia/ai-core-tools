@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **PGVector `collection_id` index**: per-collection queries on `langchain_pg_embedding` (RAG search, deletes, counts, shared-memory recall and neighbour search) no longer scan the whole table. Migration `pgvidx001` builds `ix_langchain_pg_embedding_collection_id` with `CREATE INDEX CONCURRENTLY` (reads and writes keep working; on a large table the upgrade takes longer; on a lock timeout rerun with a larger `ALEMBIC_LOCK_TIMEOUT`). Fresh installs get it on the first PGVector use. Downgrade drops it.
+
 ### Removed
 
 - **Library / client-project mode**: the frontend is no longer packaged or published as the `@lksnext/ai-core-tools-base` npm library. Removed `deploy/` (client-project scripts and template), the `build:lib` / `publish:npm` scripts and the library Vite/TypeScript build, `src/index.ts`, and the client-setup and plugin-development guides. The last published npm version (0.3.0) is left untouched. The frontend app shell `ExtensibleBaseApp` is now `AppRoot` and `LibraryConfig` is `AppConfig`; the extra-routes and navigation-merging extension points (`extraRoutes`, `NavigationMerger`) were removed.

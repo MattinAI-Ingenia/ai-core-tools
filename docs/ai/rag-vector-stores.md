@@ -136,6 +136,7 @@ vector_db_type = "PGVECTOR"
 - Uses `langchain_postgres.vectorstores.PGVector`
 - Supports HNSW and IVFFlat indexes for fast approximate nearest neighbor search
 - Vector similarity operators: `<->` (L2), `<#>` (cosine), `<=>` (inner product)
+- A B-tree index on `langchain_pg_embedding(collection_id)` (`ix_langchain_pg_embedding_collection_id`) keeps per-collection queries (similarity search, filtered deletes, counts, metadata updates, the shared-memory neighbour scan) to that collection's rows instead of the whole embedding table. Existing installs get it from migration `pgvidx001` (`CREATE INDEX CONCURRENTLY`: no read/write lock, but on a very large table the upgrade takes a while; on a lock timeout rerun with `ALEMBIC_LOCK_TIMEOUT=2min`). On a fresh install the table does not exist yet when the migrations run, so `PGVectorStore._ensure_collection_index` creates it on the first PGVector use of each backend process. If the backend logs that the index is INVALID, run `DROP INDEX CONCURRENTLY ix_langchain_pg_embedding_collection_id;` and restart the backend.
 
 **Example query**:
 ```sql

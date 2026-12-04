@@ -180,7 +180,7 @@ A memory **reset does not** delete them (deliberate), and neither does time.
 - A conversation that never reaches N completed turns is never extracted. Its rows stay in the buffer until the conversation is deleted, excluded or unlinked (there is no idle flush).
 - Context rows (2 per conversation, memory and key) stay as long as the conversation exists. A public-API caller that rotates `external_id` inside one conversation leaves 2 rows per key without bound.
 - `memory_pending_turn` has no index on `memory_id` alone (the index is `conversation_id, memory_id, id`), so deleting a memory scans the table.
-- The PGVector neighbour search scans the whole embedding table because there is no `collection_id` index. On a timeout, consolidation is skipped and everything is `add`.
+- The PGVector neighbour search still reads every row of the collection. The `collection_id` index (migration `pgvidx001`) keeps it to that silo's rows, but there is no HNSW: the embedding column has no fixed dimension. On a timeout, consolidation is skipped and everything is `add`.
 - The Qdrant neighbour search runs one query per candidate.
 - A consolidation LLM timeout is treated as transient: the rows stay and the same batch is retried on every trigger, billing up to 2 LLM calls each time.
 - A context row that makes the provider reject the request (for example a content filter) causes every later batch of that key in that conversation to be dropped.
@@ -193,7 +193,7 @@ A memory **reset does not** delete them (deliberate), and neither does time.
 
 - Idle flush (extract pending turns after X hours of inactivity) and context retention (delete context rows after X days of inactivity), configurable per memory with a per-agent override. These are being defined.
 - Per-memory fact cap with eviction.
-- Scalability: `collection_id` index for PGVector, batched Qdrant queries, `memory_id` index on the buffer.
+- Scalability: batched Qdrant queries, `memory_id` index on the buffer.
 - Handling of consolidation timeouts.
 
 ## Consolidation
@@ -202,7 +202,7 @@ Before writing, the extraction compares each new fact with what the silo already
 
 **How it works** (per key group, after the embeddings):
 
-1. The 5 nearest existing facts of each candidate are read from the key's silo, using the already computed vector, with no similarity threshold, deduplicated. PGVector: one statement per group ordered by distance (the `collection_id` index is postponed). Qdrant: one query per candidate. No lock is taken.
+1. The 5 nearest existing facts of each candidate are read from the key's silo, using the already computed vector, with no similarity threshold, deduplicated. PGVector: one statement per group ordered by distance, using the `collection_id` index (migration `pgvidx001`). Qdrant: one query per candidate. No lock is taken.
 2. One LLM call per group, with the extraction LLM (same limits and billing, tracing off), decides for each candidate:
 
 | Decision | Effect |
