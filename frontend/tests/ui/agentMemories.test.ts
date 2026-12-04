@@ -19,6 +19,16 @@ const AVAILABLE = [
 ];
 
 describe('agent memory helpers', () => {
+  it('sends the idle flush / retention overrides only when set, and keeps them on a read link', () => {
+    expect(buildMemoryLinksPayload([
+      { memory_id: 1, description: 'x', idle_flush_hours: null, context_retention_days: undefined },
+      { memory_id: 2, description: 'y', idle_flush_hours: 0, context_retention_days: 14, access: 'read' },
+    ])).toEqual([
+      { memory_id: 1, description: 'x' },
+      { memory_id: 2, description: 'y', idle_flush_hours: 0, context_retention_days: 14, access: 'read' },
+    ]);
+  });
+
   it('builds the save payload with trimmed descriptions and only the API fields', () => {
     expect(buildMemoryLinksPayload([{ memory_id: 1, description: '  Facts  ' }])).toEqual([
       { memory_id: 1, description: 'Facts' },

@@ -15,7 +15,7 @@ export const canWrite = (access: MemoryAccess): boolean => access !== 'read';
 /**
  * Save payload of the agent's memory links: the description is trimmed, and a text equal to the memory's own
  * description is stored as the inherit marker ('') — "did not change the default" behaves like no override.
- * Per-agent `recall_k` / `write_every_n_turns` overrides pass through (blank = inherit).
+ * Per-agent `recall_k` / `write_every_n_turns` / `idle_flush_hours` / `context_retention_days` overrides pass through (blank = inherit).
  */
 export function buildMemoryLinksPayload(
   links: readonly AgentMemoryLink[],
@@ -30,6 +30,8 @@ export function buildMemoryLinksPayload(
     };
     if (l.recall_k != null) link.recall_k = l.recall_k;
     if (l.write_every_n_turns != null) link.write_every_n_turns = l.write_every_n_turns;
+    if (l.idle_flush_hours != null) link.idle_flush_hours = l.idle_flush_hours;
+    if (l.context_retention_days != null) link.context_retention_days = l.context_retention_days;
     if (l.access != null) link.access = l.access;
     return link;
   });

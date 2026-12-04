@@ -183,6 +183,8 @@ export interface Agent {
     /** Per-agent overrides; null/absent = inherit the memory's value. */
     recall_k?: number | null;
     write_every_n_turns?: number | null;
+    idle_flush_hours?: number | null;
+    context_retention_days?: number | null;
     /** null/absent = inherit the memory's default access. */
     access?: MemoryAccess | null;
   }>;
@@ -194,6 +196,8 @@ export interface Agent {
     description?: string | null;
     recall_k?: number;
     write_every_n_turns?: number;
+    idle_flush_hours?: number;
+    context_retention_days?: number;
     default_access?: MemoryAccess;
   }>;
   created_at: string;

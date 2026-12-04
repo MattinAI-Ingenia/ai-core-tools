@@ -15,6 +15,8 @@ export interface AgentMemoryOption {
   description?: string | null;
   recall_k?: number;
   write_every_n_turns?: number;
+  idle_flush_hours?: number;
+  context_retention_days?: number;
   default_access?: MemoryAccess;
 }
 
@@ -25,6 +27,8 @@ export interface AgentMemoryLink {
   /** Per-agent overrides; null/undefined = inherit the memory's value. */
   recall_k?: number | null;
   write_every_n_turns?: number | null;
+  idle_flush_hours?: number | null;
+  context_retention_days?: number | null;
   /** null/undefined = inherit the memory's default access. */
   access?: MemoryAccess | null;
 }
@@ -33,6 +37,9 @@ export interface AgentMemoryLink {
 export const MEMORY_LINK_DESCRIPTION_MAX = 1000;
 const RECALL_K_MAX = 20;
 const WRITE_EVERY_MAX = 100;
+const IDLE_FLUSH_MAX = 48;
+const RETENTION_MIN = 3;
+const RETENTION_MAX = 365;
 
 /** DOM id of the textarea the form focuses when a description is missing (the first blank one). */
 export const FIRST_BLANK_MEMORY_DESCRIPTION_ID = 'memory_description';
@@ -41,10 +48,10 @@ export const FIRST_BLANK_MEMORY_DESCRIPTION_ID = 'memory_description';
 export const FIRST_BLOCKED_MEMORY_ACCESS_ID = 'memory_access';
 
 /** Clamp a typed integer to the backend's range; blank -> null (inherit). */
-export function parseOverride(value: string, max: number): number | null {
+export function parseOverride(value: string, max: number, min = 1): number | null {
   const n = Number.parseInt(value, 10);
   if (Number.isNaN(n)) return null;
-  return Math.max(1, Math.min(max, n));
+  return Math.max(min, Math.min(max, n));
 }
 
 interface AgentMemoriesCardProps {
@@ -232,6 +239,42 @@ function AgentMemoriesCard({
                           write_every_n_turns: parseOverride(e.target.value, WRITE_EVERY_MAX),
                         })}
                         helpText={t('agentFormPage.memories.writeEveryHelp', { value: memory.write_every_n_turns ?? 5 })}
+                      />
+                      )}
+                      {canWrite(eff) && (
+                      <FormField
+                        id={`memory_idle_flush_${memory.memory_id}`}
+                        type="number"
+                        label={t('memoryForm.idleFlushHours')}
+                        min={0}
+                        max={IDLE_FLUSH_MAX}
+                        step={1}
+                        value={link?.idle_flush_hours ?? ''}
+                        placeholder={String(memory.idle_flush_hours ?? 1)}
+                        onChange={(e) => setLink(memory.memory_id, {
+                          idle_flush_hours: parseOverride(e.target.value, IDLE_FLUSH_MAX, 0),
+                        })}
+                        helpText={t('agentFormPage.memories.idleFlushHelp', { value: memory.idle_flush_hours ?? 1 })}
+                      />
+                      )}
+                      {canWrite(eff) && (
+                      <FormField
+                        id={`memory_retention_${memory.memory_id}`}
+                        type="number"
+                        label={t('memoryForm.contextRetentionDays')}
+                        min={RETENTION_MIN}
+                        max={RETENTION_MAX}
+                        step={1}
+                        value={link?.context_retention_days ?? ''}
+                        placeholder={String(memory.context_retention_days ?? 7)}
+                        onChange={(e) => setLink(memory.memory_id, {
+                          context_retention_days: parseOverride(e.target.value, RETENTION_MAX),
+                        })}
+                        onBlur={() => {
+                          const v = link?.context_retention_days;
+                          if (v != null) setLink(memory.memory_id, { context_retention_days: Math.max(RETENTION_MIN, v) });
+                        }}
+                        helpText={t('agentFormPage.memories.retentionHelp', { value: memory.context_retention_days ?? 7 })}
                       />
                       )}
                     </div>
