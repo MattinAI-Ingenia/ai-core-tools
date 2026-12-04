@@ -2,6 +2,8 @@ import type { MemoryAccess } from '../../core/types';
 import type { AgentMemoryLink, AgentMemoryOption } from './AgentMemoriesCard';
 
 export const MEMORY_ACCESS: readonly MemoryAccess[] = ['read', 'write', 'read_write'];
+/** Lowest `context_retention_days` the backend accepts. */
+export const RETENTION_MIN = 3;
 
 /** Effective access of a link: its own, else the memory's default. Same rule as backend/tools/memory/settings.py. */
 export function effectiveAccess(access: MemoryAccess | null | undefined, defaultAccess: MemoryAccess | undefined): MemoryAccess {
@@ -31,7 +33,8 @@ export function buildMemoryLinksPayload(
     if (l.recall_k != null) link.recall_k = l.recall_k;
     if (l.write_every_n_turns != null) link.write_every_n_turns = l.write_every_n_turns;
     if (l.idle_flush_hours != null) link.idle_flush_hours = l.idle_flush_hours;
-    if (l.context_retention_days != null) link.context_retention_days = l.context_retention_days;
+    // raised here too: a 1 or 2 submitted with Enter never reaches the field's blur clamp
+    if (l.context_retention_days != null) link.context_retention_days = Math.max(RETENTION_MIN, l.context_retention_days);
     if (l.access != null) link.access = l.access;
     return link;
   });

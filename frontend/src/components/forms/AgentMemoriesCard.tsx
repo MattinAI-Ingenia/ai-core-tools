@@ -6,7 +6,7 @@ import { ButtonApp } from '../ui/ButtonApp';
 import { ButtonCard } from '../ui/ButtonCard';
 import { CardApp } from '../ui/CardApp';
 import { FormCheckbox, FormField, FormSelect, FormTextArea } from '../ui/FormField';
-import { MEMORY_ACCESS, canRead, canWrite, effectiveAccess } from './agentMemories';
+import { MEMORY_ACCESS, RETENTION_MIN, canRead, canWrite, effectiveAccess } from './agentMemories';
 
 export interface AgentMemoryOption {
   memory_id: number;
@@ -38,7 +38,6 @@ export const MEMORY_LINK_DESCRIPTION_MAX = 1000;
 const RECALL_K_MAX = 20;
 const WRITE_EVERY_MAX = 100;
 const IDLE_FLUSH_MAX = 48;
-const RETENTION_MIN = 3;
 const RETENTION_MAX = 365;
 
 /** DOM id of the textarea the form focuses when a description is missing (the first blank one). */

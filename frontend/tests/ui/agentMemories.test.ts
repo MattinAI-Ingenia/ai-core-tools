@@ -29,6 +29,12 @@ describe('agent memory helpers', () => {
     ]);
   });
 
+  it('raises a retention below 3 days to 3 (a value submitted with Enter skips the blur clamp)', () => {
+    expect(buildMemoryLinksPayload([{ memory_id: 1, description: 'x', context_retention_days: 2 }])).toEqual([
+      { memory_id: 1, description: 'x', context_retention_days: 3 },
+    ]);
+  });
+
   it('builds the save payload with trimmed descriptions and only the API fields', () => {
     expect(buildMemoryLinksPayload([{ memory_id: 1, description: '  Facts  ' }])).toEqual([
       { memory_id: 1, description: 'Facts' },
