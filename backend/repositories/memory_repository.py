@@ -151,11 +151,14 @@ class MemoryRepository:
     def create_agent_association(db: Session, agent_id: int, memory_id: int, description: Optional[str] = None,
                                  recall_k: Optional[int] = None,
                                  write_every_n_turns: Optional[int] = None,
-                                 access: Optional[str] = None) -> AgentMemory:
-        """Add an agent-memory association (no commit). ``recall_k`` / ``write_every_n_turns`` / ``access``:
-        None = inherit."""
+                                 access: Optional[str] = None,
+                                 idle_flush_hours: Optional[int] = None,
+                                 context_retention_days: Optional[int] = None) -> AgentMemory:
+        """Add an agent-memory association (no commit). ``recall_k`` / ``write_every_n_turns`` / ``access`` /
+        ``idle_flush_hours`` / ``context_retention_days``: None = inherit."""
         assoc = AgentMemory(agent_id=agent_id, memory_id=memory_id, description=description,
-                            recall_k=recall_k, write_every_n_turns=write_every_n_turns, access=access)
+                            recall_k=recall_k, write_every_n_turns=write_every_n_turns, access=access,
+                            idle_flush_hours=idle_flush_hours, context_retention_days=context_retention_days)
         db.add(assoc)
         return assoc
 
@@ -458,26 +461,30 @@ class MemoryRepository:
     # ---- agent form / detail reads ----
 
     @staticmethod
-    def list_agent_memory_refs(db: Session, agent_id: int,
-                               app_id: int) -> List[Tuple[int, str, Optional[int], Optional[int], Optional[str]]]:
-        """``(memory_id, description, recall_k, write_every_n_turns, access)`` of an agent's associations
-        (overrides are None when not set), one join, app-scoped."""
+    def list_agent_memory_refs(
+        db: Session, agent_id: int, app_id: int,
+    ) -> List[Tuple[int, str, Optional[int], Optional[int], Optional[str], Optional[int], Optional[int]]]:
+        """``(memory_id, description, recall_k, write_every_n_turns, access, idle_flush_hours,
+        context_retention_days)`` of an agent's associations (overrides are None when not set), one join,
+        app-scoped."""
         rows = db.query(AgentMemory.memory_id, AgentMemory.description, AgentMemory.recall_k,
-                        AgentMemory.write_every_n_turns, AgentMemory.access).join(
+                        AgentMemory.write_every_n_turns, AgentMemory.access, AgentMemory.idle_flush_hours,
+                        AgentMemory.context_retention_days).join(
             Memory, Memory.memory_id == AgentMemory.memory_id).filter(
             AgentMemory.agent_id == agent_id, Memory.app_id == app_id).order_by(Memory.name, Memory.memory_id).all()
-        return [(memory_id, description, recall_k, write_every, access)
-                for memory_id, description, recall_k, write_every, access in rows]
+        return [tuple(row) for row in rows]
 
     @staticmethod
-    def list_app_memory_options(db: Session, app_id: int) -> List[Tuple[int, str, str, Optional[str], int, int, str]]:
-        """``(memory_id, name, scope, description, recall_k, write_every_n_turns, default_access)`` of every
-        memory of an app (agent form options)."""
+    def list_app_memory_options(
+        db: Session, app_id: int,
+    ) -> List[Tuple[int, str, str, Optional[str], int, int, str, int, int]]:
+        """``(memory_id, name, scope, description, recall_k, write_every_n_turns, default_access,
+        idle_flush_hours, context_retention_days)`` of every memory of an app (agent form options)."""
         rows = db.query(Memory.memory_id, Memory.name, Memory.scope, Memory.description,
-                        Memory.recall_k, Memory.write_every_n_turns, Memory.default_access).filter(
+                        Memory.recall_k, Memory.write_every_n_turns, Memory.default_access,
+                        Memory.idle_flush_hours, Memory.context_retention_days).filter(
             Memory.app_id == app_id).order_by(Memory.name, Memory.memory_id).all()
-        return [(memory_id, name, scope, description, recall_k, write_every, default_access)
-                for memory_id, name, scope, description, recall_k, write_every, default_access in rows]
+        return [tuple(row) for row in rows]
 
     @staticmethod
     def delete_pending_for_inheriting_links(db: Session, memory_id: int) -> None:
@@ -591,13 +598,15 @@ class MemoryRepository:
 
     @staticmethod
     def pending_counts(db: Session, conversation_id: int, memory_ids: List[int]) -> Dict[int, Tuple[int, int]]:
-        """``{memory_id: (buffered, completed)}`` for a conversation, context rows excluded (one grouped query)."""
+        """``{memory_id: (rows, completed)}`` for a conversation (one grouped query). ``rows`` counts every row of
+        the pair (pending, paused and context) for the 200 cap; ``completed`` only the completed pending ones
+        (the cadence N)."""
         rows = db.query(
             MemoryPendingTurn.memory_id, func.count(MemoryPendingTurn.id),
-            func.count(MemoryPendingTurn.assistant_text),
+            func.count(MemoryPendingTurn.id).filter(MemoryPendingTurn.assistant_text.isnot(None),
+                                                    MemoryPendingTurn.processed_at.is_(None)),
         ).filter(MemoryPendingTurn.conversation_id == conversation_id,
-                 MemoryPendingTurn.memory_id.in_(memory_ids),
-                 MemoryPendingTurn.processed_at.is_(None)).group_by(MemoryPendingTurn.memory_id).all()
+                 MemoryPendingTurn.memory_id.in_(memory_ids)).group_by(MemoryPendingTurn.memory_id).all()
         return {memory_id: (total, complete) for memory_id, total, complete in rows}
 
     @staticmethod

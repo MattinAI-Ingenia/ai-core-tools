@@ -161,15 +161,17 @@ class AgentService:
         # Shared memory: explicit queries (assoc join Memory + app options), never the lazy relationship
         memory_refs = (
             [AgentMemoryRef(memory_id=mid, description=desc, recall_k=recall_k, write_every_n_turns=write_every,
-                            access=access)
-             for mid, desc, recall_k, write_every, access in MemoryRepository.list_agent_memory_refs(
+                            access=access, idle_flush_hours=idle, context_retention_days=retention)
+             for mid, desc, recall_k, write_every, access, idle, retention
+             in MemoryRepository.list_agent_memory_refs(
                  db, agent_id, app_id)]
             if agent_id != 0 else []
         )
         available_memories = [
             {"memory_id": mid, "name": name, "scope": scope, "description": desc or "",
-             "recall_k": recall_k, "write_every_n_turns": write_every, "default_access": default_access}
-            for mid, name, scope, desc, recall_k, write_every, default_access
+             "recall_k": recall_k, "write_every_n_turns": write_every, "default_access": default_access,
+             "idle_flush_hours": idle, "context_retention_days": retention}
+            for mid, name, scope, desc, recall_k, write_every, default_access, idle, retention
             in MemoryRepository.list_app_memory_options(db, app_id)
         ]
         
@@ -1237,10 +1239,13 @@ class AgentService:
                 existing[memory_id].recall_k = ref.recall_k
                 existing[memory_id].write_every_n_turns = ref.write_every_n_turns
                 existing[memory_id].access = ref.access
+                existing[memory_id].idle_flush_hours = ref.idle_flush_hours
+                existing[memory_id].context_retention_days = ref.context_retention_days
             else:
                 MemoryRepository.create_agent_association(
                     db, agent_id, memory_id, ref.description, ref.recall_k, ref.write_every_n_turns,
-                    access=ref.access)
+                    access=ref.access, idle_flush_hours=ref.idle_flush_hours,
+                    context_retention_days=ref.context_retention_days)
         db.commit()
 
     def delete_agent(self, db: Session, agent_id: int) -> bool:

@@ -747,7 +747,8 @@ def test_context_rows_are_invisible_to_the_cadence(world, fakes, monkeypatch):  
     s = SessionLocal()
     try:
         assert MemoryRepository.count_complete_pending(s, w.conv, w.m2) == 0
-        assert MemoryRepository.pending_counts(s, w.conv, [w.m2]).get(w.m2, (0, 0)) == (0, 0)
+        # context rows count toward the cap (D-6), never toward N
+        assert MemoryRepository.pending_counts(s, w.conv, [w.m2]).get(w.m2, (0, 0)) == (2, 0)
         assert MemoryRepository.read_complete_batch(s, w.conv, w.m2, 20) == []
     finally:
         s.close()

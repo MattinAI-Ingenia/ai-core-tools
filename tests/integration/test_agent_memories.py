@@ -60,9 +60,11 @@ def test_save_and_detail_roundtrip(client, db, scene):
     assert body["memory_enabled"] is True
     assert body["available_memories"] == [
         {"memory_id": s["m1"], "name": "alpha", "scope": "user", "description": "A test memory",
-         "recall_k": 5, "write_every_n_turns": 5, "default_access": "read_write"},
+         "recall_k": 5, "write_every_n_turns": 5, "default_access": "read_write",
+         "idle_flush_hours": 1, "context_retention_days": 7},
         {"memory_id": s["m2"], "name": "beta", "scope": "open", "description": "A test memory",
-         "recall_k": 5, "write_every_n_turns": 5, "default_access": "read_write"},
+         "recall_k": 5, "write_every_n_turns": 5, "default_access": "read_write",
+         "idle_flush_hours": 1, "context_retention_days": 7},
     ]
     assert client.get(_url(s), headers=s["headers"]).json()["memories"] == body["memories"]
 
