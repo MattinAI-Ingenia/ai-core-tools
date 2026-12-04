@@ -230,7 +230,7 @@ async def lifespan(app: FastAPI):
 
         try:
             from services.memory_write_service import shutdown_extraction_executor
-            shutdown_extraction_executor()  # drops queued extractions; running ones finish within their LLM client timeouts
+            shutdown_extraction_executor()  # drops queued extractions; running ones keep their thread until their LLM call returns
         except Exception as exc:
             logger.warning("Memory extraction executor shutdown failed: %s", exc, exc_info=True)
 

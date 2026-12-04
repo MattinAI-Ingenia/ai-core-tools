@@ -317,22 +317,32 @@ def _start(loop: asyncio.AbstractEventLoop, conversation_id: int,
     return task
 
 
-async def run_idle_extractions(batches: Sequence[Tuple[int, frozenset]]) -> int:
+IDLE_FLUSH_BUDGET_S = 900
+
+
+async def run_idle_extractions(batches: Sequence[Tuple[int, frozenset]],
+                               budget_s: float = IDLE_FLUSH_BUDGET_S) -> int:
     """Idle sweep side of the pool: one extraction per conversation, in the given order, sharing the turn
     trigger's bound (``_pending``). Waits for a free slot instead of skipping; with a bound > 1 it never takes the
-    last slot (the turn trigger can always start one). Waits for its own extractions. Returns how many started."""
+    last slot (the turn trigger can always start one). Waits for its own extractions, but ``budget_s`` at most in
+    all: then it stops starting new ones and returns, so the sweep releases its lock even if an LLM never answers
+    (a provider that trickles bytes never hits the client's read timeout). Extractions still running keep their
+    thread and their per-pair lease; the pairs not reached wait for the next sweep. Returns how many started."""
     loop = asyncio.get_running_loop()
+    deadline = loop.time() + budget_s
     busy = max(1, max_concurrent_extractions() - 1)
     started, own = 0, set()  # only the sweep's in-flight tasks are kept
     for conversation_id, memory_ids in batches:
-        while len(_pending) >= busy:
-            await asyncio.wait(set(_pending), return_when=asyncio.FIRST_COMPLETED)
+        while len(_pending) >= busy and loop.time() < deadline:
+            await asyncio.wait(set(_pending), timeout=deadline - loop.time(), return_when=asyncio.FIRST_COMPLETED)
+        if len(_pending) >= busy:
+            break  # out of budget
         task = _start(loop, conversation_id, memory_ids)
         own.add(task)
         task.add_done_callback(own.discard)
         started += 1
-    if own:
-        await asyncio.gather(*own)
+    if own and loop.time() < deadline:
+        await asyncio.wait(set(own), timeout=deadline - loop.time())
     return started
 
 

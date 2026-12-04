@@ -529,3 +529,25 @@ def test_idle_sweep_with_bound_one_still_finishes(monkeypatch):  # AC-23
     finally:
         mws.shutdown_extraction_executor()
     assert started == 2 and probe.peak == 1 and mws._pending == set()
+
+
+def test_idle_sweep_returns_at_its_budget_when_extractions_hang(monkeypatch):
+    import threading
+    monkeypatch.setenv("AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS", "4")
+    mws.shutdown_extraction_executor()
+    gate = threading.Event()  # an LLM that never answers
+    monkeypatch.setattr(mws, "_extract_conversation", lambda cid, ids=frozenset(): gate.wait(10))
+
+    async def go():
+        started = await mws.run_idle_extractions([(i, frozenset({1})) for i in range(10)], budget_s=0.2)
+        hung = len(mws._pending)
+        gate.set()
+        await asyncio.gather(*list(mws._pending))
+        return started, hung
+
+    try:
+        started, hung = asyncio.run(go())
+    finally:
+        gate.set()
+        mws.shutdown_extraction_executor()
+    assert started == 3 and hung == 3  # stopped starting at the deadline and returned without the hung ones

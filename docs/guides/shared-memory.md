@@ -199,7 +199,7 @@ Retention deletes in batches of 1000 (`FOR UPDATE SKIP LOCKED`), each in its own
 
 Every eligible pair is processed on every sweep, with no cap, grouped by conversation and oldest first. Each conversation runs the normal extraction with the threshold set to 1 for its eligible memories (the others keep N), one batch per pair and sweep.
 
-**Pool sharing.** Sweep extractions count toward `AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS`. With a bound above 1 the sweep always leaves one slot to turns; with 1 it uses the only slot when it is free. The sweep waits for a slot (a turn trigger still skips with `saturated`) and waits for its own extractions before releasing the lock.
+**Pool sharing.** Sweep extractions count toward `AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS`. With a bound above 1 the sweep always leaves one slot to turns; with 1 it uses the only slot when it is free. The sweep waits for a slot (a turn trigger still skips with `saturated`) and waits for its own extractions before releasing the lock, for 15 minutes at most in all. After that it starts no more extractions and releases the lock. This holds even if an LLM never answers: a provider that trickles bytes never hits the client's read timeout. Extractions still running keep their thread and their per-pair lease. The pairs it did not reach wait for the next sweep.
 
 **Lock.** A session advisory lock (`pg_try_advisory_lock`, dedicated connection, no open transaction) lets one replica or worker sweep at a time. PostgreSQL releases it if the process dies. The replica that sweeps uses 2 extra database connections while it sweeps (the lock and the sweep session); its extractions use the usual ones.
 
