@@ -4302,7 +4302,7 @@
       "recallKHelp": "Déjalo vacío para usar el ajuste de la memoria: {{value}}.",
       "writeEveryHelp": "Déjalo vacío para usar el ajuste de la memoria: cada {{value}} turnos.",
       "idleFlushHelp": "Déjalo vacío para usar el ajuste de la memoria: {{value}} h. 0 = apagado.",
-      "retentionHelp": "Déjalo vacío para usar el ajuste de la memoria: {{value}} días.",
+      "retentionHelp": "Déjalo vacío para usar el ajuste de la memoria: {{value}} días. Mínimo 3.",
       "accessLabel": "Acceso de {{name}}",
       "accessInherit": "Heredar ({{access}})",
       "accessNeedsConversation": "Escritura y Lectura y escritura requieren memoria de conversación.",

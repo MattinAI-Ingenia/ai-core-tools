@@ -193,13 +193,14 @@ describe('Memory form page', () => {
 
   it.each([
     ['idleFlushHours', '49', 'memoryForm.validation.idleFlushHours'],
+    ['idleFlushHours', '', 'memoryForm.validation.idleFlushHours'], // blank is not 0 (off)
     ['contextRetentionDays', '2', 'memoryForm.validation.contextRetentionDays'],
-  ])('blocks saving and shows the error for an out-of-range %s', async (key, value, errorKey) => {
+  ])('blocks saving and shows the error for an out-of-range or blank %s', async (key, value, errorKey) => {
     apiMock.updateMemory.mockResolvedValue(DETAIL as never);
     const { user } = setup('editor', '/apps/7/memories/3');
     const box = await screen.findByRole('spinbutton', { name: spin(`memoryForm.${key}`) });
     await user.clear(box);
-    await user.type(box, value);
+    if (value) await user.type(box, value);
     await user.click(screen.getByRole('button', { name: tr('formActions.update') }));
     const error = await screen.findByText(tr(errorKey));
     expect(box).toHaveAttribute('aria-describedby', expect.stringContaining(error.id));

@@ -39,8 +39,10 @@ const FIELD_IDS: Record<FieldKey, string> = {
   retention: 'mem-retention',
 };
 
-function inRange(v: number, min: number, max: number): boolean {
-  return Number.isInteger(v) && v >= min && v <= max;
+/** A typed integer within [min, max]; blank is invalid (Number('') would be 0). */
+function inRange(raw: string, min: number, max: number): boolean {
+  const v = Number(raw);
+  return raw.trim() !== '' && Number.isInteger(v) && v >= min && v <= max;
 }
 
 function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly = false }: MemoryFormProps) {
@@ -104,10 +106,10 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
   if (!embeddingId) errors.embedding = t('memoryForm.validation.embeddingRequired');
   const trimmedPrompt = prompt.trim();
   if (!trimmedPrompt || trimmedPrompt.length > MAX_PROMPT) errors.prompt = t('memoryForm.validation.promptInvalid');
-  if (!inRange(Number(recallK), 1, 20)) errors.recallK = t('memoryForm.validation.recallK');
-  if (!inRange(Number(writeEvery), 1, 100)) errors.writeEvery = t('memoryForm.validation.writeEvery');
-  if (!inRange(Number(idleFlush), 0, 48)) errors.idleFlush = t('memoryForm.validation.idleFlushHours');
-  if (!inRange(Number(retention), 3, 365)) errors.retention = t('memoryForm.validation.contextRetentionDays');
+  if (!inRange(recallK, 1, 20)) errors.recallK = t('memoryForm.validation.recallK');
+  if (!inRange(writeEvery, 1, 100)) errors.writeEvery = t('memoryForm.validation.writeEvery');
+  if (!inRange(idleFlush, 0, 48)) errors.idleFlush = t('memoryForm.validation.idleFlushHours');
+  if (!inRange(retention, 3, 365)) errors.retention = t('memoryForm.validation.contextRetentionDays');
   const shown = submitAttempted ? errors : {};
 
   const handleSubmit = async (e: React.FormEvent) => {

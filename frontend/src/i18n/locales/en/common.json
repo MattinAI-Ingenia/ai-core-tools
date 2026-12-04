@@ -4302,7 +4302,7 @@
       "recallKHelp": "Leave empty to use the memory's setting: {{value}}.",
       "writeEveryHelp": "Leave empty to use the memory's setting: every {{value}} turns.",
       "idleFlushHelp": "Leave empty to use the memory's setting: {{value}} h. 0 = off.",
-      "retentionHelp": "Leave empty to use the memory's setting: {{value}} days.",
+      "retentionHelp": "Leave empty to use the memory's setting: {{value}} days. Minimum 3.",
       "accessLabel": "Access for {{name}}",
       "accessInherit": "Inherit ({{access}})",
       "accessNeedsConversation": "Write and Read and write need conversation memory.",
