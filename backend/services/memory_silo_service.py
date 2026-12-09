@@ -5,6 +5,10 @@ with a thread-owned session. Memory silos are hidden from generic silo paths, so
 ``MemoryRepository``. Writers that must not race a purge take the shared per-silo advisory lock
 (``MemoryRepository.lock_silo_shared``).
 
+Vector layout: PGVector gives each silo its own ``silo_{id}`` collection (a row, cheap). Qdrant gives each memory ONE
+collection shared by all its silos (``memory_qdrant_target``): every point carries its silo's ``silo_key`` and every
+call filters by it, so a fact id of another silo is "not found".
+
 Callers that delete a parent row (Memory / User) after purging MUST also map a foreign-key ``IntegrityError`` on
 that delete to ``MemoryPurgeIncompleteError``: a writer can still create a silo between the final re-list of a
 purge and the parent delete (``Silo.memory_id`` / ``Silo.user_id`` are NO ACTION FKs); the operation is retryable.
@@ -26,7 +30,7 @@ from models.memory import Memory, MemoryScope
 from models.silo import Silo, SiloType
 from repositories.internal_chat_repository import set_local_timeouts
 from repositories.memory_repository import MemoryRepository
-from services.silo_service import COLLECTION_PREFIX, _get_vector_store
+from services.silo_service import MEMORY_COLLECTION_PREFIX, _get_vector_store, memory_qdrant_target
 from tools.embeddingTools import get_embeddings_model
 from tools.memory.settings import PURGE_TIME_BUDGET_S
 from tools.vector_stores.qdrant_store import is_qdrant_not_found
@@ -54,10 +58,11 @@ class PurgeResult:
     """Outcome of a purge: complete is False when any silo could not be fully removed."""
     failed_ids: List[int] = field(default_factory=list)
     purged_ids: List[int] = field(default_factory=list)
+    collection_failed: bool = False  # the memory's shared Qdrant collection could not be dropped
 
     @property
     def complete(self) -> bool:
-        return not self.failed_ids
+        return not self.failed_ids and not self.collection_failed
 
 
 def hash_external_id(value: object) -> Optional[str]:
@@ -99,6 +104,7 @@ def _invalidate_cache(silo_id: int) -> None:
 class _SiloSnapshot(NamedTuple):
     """Plain values needed to drop a collection without touching a live session."""
     silo_id: int
+    memory_id: int
     vector_db_type: Optional[str]
     embedding_service: object  # detached EmbeddingService (columns loaded), or None
 
@@ -186,7 +192,7 @@ class MemorySiloService:
         return MemorySiloService._read_silo(db, memory_id, app_id, key)
 
     @staticmethod
-    def list_facts(db: Session, silo_id: int, vector_db_type: Optional[str], limit: int,
+    def list_facts(db: Session, memory_id: int, silo_id: int, vector_db_type: Optional[str], limit: int,
                    cursor: Optional[str]) -> Tuple[List[Tuple[str, str, dict]], Optional[str]]:
         """One keyset page ``([(id, text, metadata)], next_cursor)`` of a silo, ascending id (AD-19).
 
@@ -195,14 +201,15 @@ class MemorySiloService:
         """
         if _is_qdrant(vector_db_type):
             db.commit()
+            collection, tenant = memory_qdrant_target(memory_id, silo_id)
             docs, nxt = _get_vector_store(vector_db_type=vector_db_type).scroll_page(
-                f"{COLLECTION_PREFIX}{silo_id}", limit, cursor)
+                collection, limit, cursor, tenant=tenant)
             return [(d.id, d.page_content, d.metadata or {}) for d in docs], nxt
         rows = MemoryRepository.list_pgvector_facts(db, silo_id, limit, cursor)
         return rows[:limit], (rows[limit][0] if len(rows) > limit else None)
 
     @staticmethod
-    def delete_fact(db: Session, silo_id: int, vector_db_type: Optional[str], fact_id: str) -> bool:
+    def delete_fact(db: Session, memory_id: int, silo_id: int, vector_db_type: Optional[str], fact_id: str) -> bool:
         """Delete one fact.
 
         PGVector: under the shared silo lock and bounded timeouts, in one transaction (like the writer: purge/reset
@@ -218,7 +225,8 @@ class MemorySiloService:
         """
         db.commit()  # end the caller's read transaction before any lock or network call
         if _is_qdrant(vector_db_type):
-            n = _get_vector_store(vector_db_type=vector_db_type).delete_ids(f"{COLLECTION_PREFIX}{silo_id}", [fact_id])
+            collection, tenant = memory_qdrant_target(memory_id, silo_id)
+            n = _get_vector_store(vector_db_type=vector_db_type).delete_ids(collection, [fact_id], tenant=tenant)
         else:
             try:
                 set_local_timeouts(db, 2000, 5000)
@@ -236,7 +244,7 @@ class MemorySiloService:
         return n > 0
 
     @staticmethod
-    def get_fact(db: Session, silo_id: int, vector_db_type: Optional[str],
+    def get_fact(db: Session, memory_id: int, silo_id: int, vector_db_type: Optional[str],
                  fact_id: str) -> Optional[Tuple[str, str, dict]]:
         """``(id, text, metadata)`` of one fact, or None when the silo/fact is gone.
 
@@ -245,8 +253,8 @@ class MemorySiloService:
         """
         if _is_qdrant(vector_db_type):
             db.commit()
-            doc = _get_vector_store(vector_db_type=vector_db_type).get_point(
-                f"{COLLECTION_PREFIX}{silo_id}", fact_id)
+            collection, tenant = memory_qdrant_target(memory_id, silo_id)
+            doc = _get_vector_store(vector_db_type=vector_db_type).get_point(collection, fact_id, tenant=tenant)
             return None if doc is None else (doc.id, doc.page_content, doc.metadata or {})
         try:
             return MemoryRepository.get_pgvector_fact(db, silo_id, fact_id)
@@ -273,9 +281,10 @@ class MemorySiloService:
             OperationalError: lock/statement timeout (mapped to 503 by the global handler). Any other error is
                 re-raised after rollback.
         """
-        silo_id, vector_db_type, embedding_service = silo.silo_id, silo.vector_db_type, silo.embedding_service
+        silo_id, memory_id, vector_db_type = silo.silo_id, silo.memory_id, silo.vector_db_type
+        embedding_service = silo.embedding_service
         # Plain values first: the commits below expire the ORM state.
-        current = MemorySiloService.get_fact(db, silo_id, vector_db_type, fact_id)
+        current = MemorySiloService.get_fact(db, memory_id, silo_id, vector_db_type, fact_id)
         db.commit()  # end the caller's read transaction: the embedding call must not idle it in-transaction
         if current is None:
             return False
@@ -284,18 +293,18 @@ class MemorySiloService:
         if _is_qdrant(vector_db_type):
             try:
                 store = _get_vector_store(vector_db_type=vector_db_type)
-                name = f"{COLLECTION_PREFIX}{silo_id}"
+                name, tenant = memory_qdrant_target(memory_id, silo_id)
                 set_local_timeouts(db, 2000, 5000)
                 MemoryRepository.lock_silo_shared(db, silo_id, 2000)
                 if not MemoryRepository.silo_exists(db, silo_id):
                     db.rollback()
                     return False
-                fresh = store.get_point(name, fact_id)
+                fresh = store.get_point(name, fact_id, tenant=tenant)
                 if fresh is None:  # deleted meanwhile: never resurrect it
                     db.rollback()
                     return False
                 store.index_precomputed(name, [Document(id=fact_id, page_content=text, metadata=fresh.metadata)],
-                                        [vector], embedding_service=embedding_service)
+                                        [vector], embedding_service=embedding_service, tenant=tenant)
                 db.commit()
                 n = 1
             except Exception:
@@ -325,25 +334,25 @@ class MemorySiloService:
             es = silo.embedding_service
             if es is not None and es in db:  # silos of one memory share a single eager-loaded object
                 db.expunge(es)
-            snaps.append(_SiloSnapshot(silo.silo_id, silo.vector_db_type, es))
+            snaps.append(_SiloSnapshot(silo.silo_id, silo.memory_id, silo.vector_db_type, es))
         db.rollback()
         return snaps
 
     @staticmethod
     def _drop_collection(db: Session, snap: _SiloSnapshot) -> None:
-        """Delete the silo's collection. Errors propagate (no silent leak); an already-missing one is a success.
+        """Delete the silo's vectors. Errors propagate (no silent leak); an already-missing collection is a success.
 
-        PGVector goes through plain SQL inside the caller's locked transaction (no embeddings client is built, so an
-        unbuildable embedding config can never block a purge). Qdrant is deleted unconditionally (fail closed on transport errors).
+        PGVector drops the silo's collection through plain SQL inside the caller's locked transaction (no embeddings
+        client is built, so an unbuildable embedding config can never block a purge). Qdrant deletes the silo's points
+        from the memory's shared collection by tenant filter, unconditionally (fail closed on transport errors).
         ponytail: the Qdrant store API takes no per-call timeout; the client's own timeout bounds each call.
         """
         if _is_qdrant(snap.vector_db_type):
             store = _get_vector_store(vector_db_type=snap.vector_db_type)
-            name = COLLECTION_PREFIX + str(snap.silo_id)
             # No collection_exists pre-check: the store swallows transport errors there and would report
             # "missing" during an outage. Only a confirmed not-found (404 / gRPC NOT_FOUND) is success.
             try:
-                store.delete_collection(name, snap.embedding_service)
+                store.delete_tenant(*memory_qdrant_target(snap.memory_id, snap.silo_id))
             except Exception as exc:
                 if not is_qdrant_not_found(exc):
                     raise
@@ -426,7 +435,7 @@ class MemorySiloService:
 
     @staticmethod
     def reset_memory(db: Session, memory: Memory, deadline: Optional[float] = None) -> PurgeResult:
-        """Empty every silo of a memory (drop collections, keep rows; recreated lazily on write).
+        """Empty every silo of a memory (vectors deleted, rows kept; written again lazily).
 
         Session contract: ``db`` MUST be a dedicated session with no pending work (it is rolled back and
         committed once per silo); never pass the request session.
@@ -437,17 +446,33 @@ class MemorySiloService:
 
     @staticmethod
     def delete_memory_silos(db: Session, memory: Memory, deadline: Optional[float] = None) -> PurgeResult:
-        """Purge every silo of a memory (re-listing after each pass to catch concurrent creations).
+        """Purge every silo of a memory (re-listing after each pass to catch concurrent creations), then drop the
+        memory's shared Qdrant collection.
+
+        The collection is dropped only after a complete purge; failing to drop it makes the result incomplete
+        (retryable). A writer that recreates it afterwards also creates a silo row, which blocks the Memory delete
+        (FK) until a retry purges it again.
 
         Session contract: ``db`` MUST be a dedicated session with no pending work (it is rolled back and
         committed once per silo); never pass the request session.
         """
-        memory_id, app_id = memory.memory_id, memory.app_id  # plain values: the ORM object may expire/vanish
+        # plain values: the ORM object may expire/vanish
+        memory_id, app_id, vector_db_type = memory.memory_id, memory.app_id, memory.vector_db_type
 
         def relist(session: Session) -> List[Silo]:
             return MemoryRepository.list_silos_for_memory(session, memory_id, app_id)
 
-        return MemorySiloService.purge_silos(db, relist(db), relist=relist, deadline=deadline)
+        result = MemorySiloService.purge_silos(db, relist(db), relist=relist, deadline=deadline)
+        if result.complete and _is_qdrant(vector_db_type):
+            try:
+                _get_vector_store(vector_db_type=vector_db_type).delete_collection(
+                    f"{MEMORY_COLLECTION_PREFIX}{memory_id}")
+            except Exception as exc:
+                if not is_qdrant_not_found(exc):
+                    logger.error("memory collection drop failed memory_id=%s error=%s", memory_id,
+                                 type(exc).__name__)
+                    result.collection_failed = True
+        return result
 
     @staticmethod
     def delete_user_silos(db: Session, user_id: int, app_id: Optional[int] = None,

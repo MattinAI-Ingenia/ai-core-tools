@@ -76,7 +76,7 @@ from repositories.memory_repository import MEMORY_CONTEXT_TURNS, MemoryRepositor
 from repositories.user_repository import UserRepository
 from services.agent_execution_context import _quota_user_id
 from services.memory_silo_service import MemorySiloService, SiloKey, _is_qdrant
-from services.silo_service import COLLECTION_PREFIX, _get_vector_store
+from services.silo_service import COLLECTION_PREFIX, _get_vector_store, memory_qdrant_target
 from tools.aiServiceTools import create_llm_from_service
 from tools.embeddingTools import get_embeddings_model
 from tools.memory.consolidation import build_consolidation_messages, parse_decisions, plan_consolidation
@@ -634,9 +634,10 @@ def _find_neighbours(db: Any, memory_id: int, app_id: int, key: SiloKey, vectors
         found: List[Tuple[str, str, Optional[str]]] = []
         if _is_qdrant(vector_db_type):
             store = _get_vector_store(vector_db_type=vector_db_type)
+            collection, tenant = memory_qdrant_target(memory_id, silo_id)
             for v in vectors:
                 found.extend((d.id, d.page_content, (d.metadata or {}).get("created_at"))
-                             for d in store.search_by_vector(f"{COLLECTION_PREFIX}{silo_id}", v, _NEIGHBOURS_PER_FACT))
+                             for d in store.search_by_vector(collection, v, _NEIGHBOURS_PER_FACT, tenant=tenant))
         else:
             per_vector = MemoryRepository.search_pgvector_facts(db, silo_id, vectors, _NEIGHBOURS_PER_FACT)
             db.commit()
@@ -733,13 +734,16 @@ def _write_group(db: Any, memory: Any, key: SiloKey, ids: List[int], facts: List
                 db.commit()
                 return "memory_gone", silo_id, 0
             store = _get_vector_store(vector_db_type=vector_db_type)
-            collection = f"{COLLECTION_PREFIX}{silo_id}"
-            store.index_precomputed(
-                collection, _fact_documents(silo_id, facts, memory.memory_id, agent_id, conversation_id), vectors,
-                embedding_service=embedding_service)
+            docs = _fact_documents(silo_id, facts, memory.memory_id, agent_id, conversation_id)
+            if _is_qdrant(vector_db_type):  # the memory's shared collection, this silo's tenant only
+                collection, tenant = memory_qdrant_target(memory.memory_id, silo_id)
+                store.index_precomputed(collection, docs, vectors, embedding_service=embedding_service, tenant=tenant)
+            else:
+                store.index_precomputed(f"{COLLECTION_PREFIX}{silo_id}", docs, vectors,
+                                        embedding_service=embedding_service)
             if delete_ids:  # insert first, then delete; a missing id is a no-op
                 if _is_qdrant(vector_db_type):
-                    n_deleted = store.delete_ids(collection, delete_ids)
+                    n_deleted = store.delete_ids(collection, delete_ids, tenant=tenant)
                 else:  # same transaction and commit as retire_processed
                     # sorted: one lock order for concurrent writers of the same silo (no deadlock)
                     n_deleted = sum(MemoryRepository.delete_pgvector_fact(db, silo_id, x) for x in sorted(delete_ids))

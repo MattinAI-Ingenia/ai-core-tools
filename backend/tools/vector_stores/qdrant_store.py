@@ -18,6 +18,10 @@ from tools.embeddingTools import get_embeddings_model
 
 logger = logging.getLogger(__name__)
 
+# Metadata field partitioning a shared collection by tenant (agent memory: one collection per memory, one tenant
+# per memory silo). Methods taking ``tenant`` only see, change or delete that tenant's points.
+TENANT_KEY = "silo_key"
+
 
 def is_qdrant_not_found(exc: BaseException) -> bool:
     """A confirmed missing collection: REST 404, gRPC NOT_FOUND, or the local client's ``Collection ... not found``."""
@@ -170,41 +174,86 @@ class QdrantStore(VectorStoreInterface):
     # default: 60 s).
     _PRECOMPUTED_TIMEOUT_S = 10
 
+    @staticmethod
+    def _tenant_filter(tenant: Optional[str]):
+        """Qdrant filter on ``metadata.<TENANT_KEY>``, or None without a tenant."""
+        if tenant is None:
+            return None
+        from qdrant_client.models import FieldCondition, Filter, MatchValue
+        return Filter(must=[FieldCondition(key=f"metadata.{TENANT_KEY}", match=MatchValue(value=tenant))])
+
+    @staticmethod
+    def _owned(point, tenant: Optional[str]) -> bool:
+        """Whether a retrieved point belongs to ``tenant`` (always True without one)."""
+        return tenant is None or ((point.payload or {}).get("metadata") or {}).get(TENANT_KEY) == tenant
+
+    def _create_tenant_index(self, collection_name: str) -> None:
+        """Tenant index on a freshly created shared collection. Fail-soft: without it filters stay correct, only slower.
+
+        ponytail: created only together with the collection; a failure here is never retried (WARNING logged).
+        """
+        from qdrant_client.models import KeywordIndexParams, KeywordIndexType
+        try:
+            self.client.create_payload_index(
+                collection_name=collection_name, field_name=f"metadata.{TENANT_KEY}",
+                field_schema=KeywordIndexParams(type=KeywordIndexType.KEYWORD, is_tenant=True),
+                timeout=self._PRECOMPUTED_TIMEOUT_S)
+        except Exception as exc:
+            logger.warning("Qdrant tenant index not created on %s: %s", collection_name, type(exc).__name__)
+
     def index_precomputed(
         self,
         collection_name: str,
         documents: List[Document],
         vectors: List[List[float]],
-        embedding_service=None
+        embedding_service=None,
+        tenant: Optional[str] = None,
     ) -> None:
         """Upsert points (id = ``Document.id``) with precomputed vectors: no embedding call.
 
         Same layout as QdrantVectorStore (``page_content`` / ``metadata`` payload keys, unnamed dense vector).
+        With ``tenant``, every point is stamped with ``metadata.<TENANT_KEY>`` and a new collection is created for
+        multitenancy (Qdrant's recipe: per-tenant HNSW graphs only, ``is_tenant`` keyword index).
         """
         if not documents:
             return
-        from qdrant_client.models import Distance, PointStruct, VectorParams
+        from qdrant_client.models import Distance, HnswConfigDiff, PointStruct, VectorParams
+        created = False
         try:  # one short call; an existing collection (409) is the normal case
             self.client.create_collection(
                 collection_name=collection_name,
                 vectors_config=VectorParams(size=len(vectors[0]), distance=Distance.COSINE),
+                hnsw_config=HnswConfigDiff(payload_m=16, m=0) if tenant is not None else None,
                 timeout=self._PRECOMPUTED_TIMEOUT_S)
+            created = True
         except Exception as exc:
             if getattr(exc, "status_code", None) != 409 and "already exists" not in str(exc).lower():
                 raise
+        if created and tenant is not None:
+            self._create_tenant_index(collection_name)
+        stamp = {TENANT_KEY: tenant} if tenant is not None else {}
         # Short per-call timeout (see _PRECOMPUTED_TIMEOUT_S): callers hold locks around this call.
         self.client.upsert(collection_name=collection_name, timeout=self._PRECOMPUTED_TIMEOUT_S, points=[
-            PointStruct(id=d.id, vector=v, payload={"page_content": d.page_content, "metadata": d.metadata})
+            PointStruct(id=d.id, vector=v,
+                        payload={"page_content": d.page_content, "metadata": {**(d.metadata or {}), **stamp}})
             for d, v in zip(documents, vectors)])
 
-    def scroll_page(self, collection_name: str, limit: int,
-                    offset: Optional[str] = None) -> Tuple[List[Document], Optional[str]]:
+    def delete_tenant(self, collection_name: str, tenant: str) -> None:
+        """Delete every point of ``tenant`` (filter delete, waits for completion). Errors propagate, a missing
+        collection included (callers decide whether not-found is success)."""
+        from qdrant_client.models import FilterSelector
+        self.client.delete(collection_name=collection_name, wait=True,
+                           points_selector=FilterSelector(filter=self._tenant_filter(tenant)))
+
+    def scroll_page(self, collection_name: str, limit: int, offset: Optional[str] = None,
+                    tenant: Optional[str] = None) -> Tuple[List[Document], Optional[str]]:
         """One page of points by ascending id (raw client, no embeddings): ``(documents, next offset or None)``.
 
         A missing collection is an empty page; any other error propagates.
         """
         try:
             points, nxt = self.client.scroll(collection_name=collection_name, limit=limit, offset=offset,
+                                             scroll_filter=self._tenant_filter(tenant),
                                              with_payload=True, with_vectors=False,
                                              timeout=self._PRECOMPUTED_TIMEOUT_S)
         except Exception as exc:
@@ -218,13 +267,15 @@ class QdrantStore(VectorStoreInterface):
                                  metadata=payload.get("metadata") or {}))
         return docs, (str(nxt) if nxt is not None else None)
 
-    def search_by_vector(self, collection_name: str, vector: List[float], k: int) -> List[Document]:
+    def search_by_vector(self, collection_name: str, vector: List[float], k: int,
+                         tenant: Optional[str] = None) -> List[Document]:
         """The ``k`` nearest points to a precomputed vector, closest first (raw client, no embeddings).
 
         A missing collection returns ``[]``; any other error propagates.
         """
         try:
             res = self.client.query_points(collection_name=collection_name, query=vector, limit=k,
+                                           query_filter=self._tenant_filter(tenant),
                                            with_payload=True, with_vectors=False,
                                            timeout=self._PRECOMPUTED_TIMEOUT_S)
         except Exception as exc:
@@ -234,12 +285,16 @@ class QdrantStore(VectorStoreInterface):
         return [Document(id=str(p.id), page_content=(p.payload or {}).get("page_content", ""),
                          metadata=(p.payload or {}).get("metadata") or {}) for p in res.points]
 
-    def delete_ids(self, collection_name: str, ids: List[str]) -> int:
-        """Delete points by id; returns how many existed (retrieve, then delete). Missing collection -> 0."""
+    def delete_ids(self, collection_name: str, ids: List[str], tenant: Optional[str] = None) -> int:
+        """Delete points by id; returns how many existed (retrieve, then delete). Missing collection -> 0.
+
+        With ``tenant``, points of another tenant count as missing and are never deleted.
+        """
         from qdrant_client.models import PointIdsList
         try:
-            found = self.client.retrieve(collection_name=collection_name, ids=ids, with_payload=False,
+            found = self.client.retrieve(collection_name=collection_name, ids=ids, with_payload=tenant is not None,
                                          with_vectors=False, timeout=self._PRECOMPUTED_TIMEOUT_S)
+            found = [p for p in found if self._owned(p, tenant)]
             if not found:
                 return 0
             self.client.delete(collection_name=collection_name, wait=True, timeout=self._PRECOMPUTED_TIMEOUT_S,
@@ -250,10 +305,10 @@ class QdrantStore(VectorStoreInterface):
             raise
         return len(found)
 
-    def get_point(self, collection_name: str, point_id: str) -> Optional[Document]:
+    def get_point(self, collection_name: str, point_id: str, tenant: Optional[str] = None) -> Optional[Document]:
         """One point's payload by id (raw client, no embeddings): a Document, or None when missing.
 
-        A missing collection is None; any other error propagates.
+        A missing collection is None; any other error propagates. With ``tenant``, another tenant's point is None.
         """
         try:
             found = self.client.retrieve(collection_name=collection_name, ids=[point_id], with_payload=True,
@@ -262,7 +317,7 @@ class QdrantStore(VectorStoreInterface):
             if is_qdrant_not_found(exc):
                 return None
             raise
-        if not found:
+        if not found or not self._owned(found[0], tenant):
             return None
         payload = found[0].payload or {}
         return Document(id=str(found[0].id), page_content=payload.get("page_content", ""),

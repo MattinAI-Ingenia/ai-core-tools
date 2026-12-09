@@ -178,7 +178,8 @@ class MemoryService:
             return page
         silo_id, vector_db_type = silo.silo_id, silo.vector_db_type
         try:
-            rows, page.next_cursor = MemorySiloService.list_facts(db, silo_id, vector_db_type, limit, cursor)
+            rows, page.next_cursor = MemorySiloService.list_facts(db, memory_id, silo_id, vector_db_type, limit,
+                                                                  cursor)
         except SQLAlchemyError:
             db.rollback()
             raise
@@ -219,7 +220,7 @@ class MemoryService:
             return False
         silo_id, vector_db_type = silo.silo_id, silo.vector_db_type
         try:
-            deleted = MemorySiloService.delete_fact(db, silo_id, vector_db_type, fact_id)
+            deleted = MemorySiloService.delete_fact(db, memory_id, silo_id, vector_db_type, fact_id)
         except SQLAlchemyError:
             raise
         except Exception as exc:
