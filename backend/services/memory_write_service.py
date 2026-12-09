@@ -21,8 +21,8 @@ Retiring: the key's previous context rows and all but the 2 newest rows are dele
 rows (``processed_at`` set), passed to the next extraction inside ``<context>`` and never extracted again. Each
 ``User:`` line carries the turn's date ``[YYYY-MM-DD]`` and each group receives only the context of its own key.
 
-The buffer is also extracted by the idle sweep (``memory_sweep_worker``): pairs idle past their effective
-``idle_flush_hours`` are extracted with threshold 1, which also retries skipped (``saturated``, ``claimed_elsewhere``)
+The buffer is also extracted by the idle sweep (``memory_sweep_worker``): pairs idle past the system setting
+``memory_idle_flush_hours`` are extracted with threshold 1, which also retries skipped (``saturated``, ``claimed_elsewhere``)
 or transiently failed extractions. "The next trigger" below includes the sweep. Every log line carries
 ``trigger=turn|idle``.
 

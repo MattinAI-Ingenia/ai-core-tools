@@ -667,10 +667,6 @@
     "extractionPromptHelp": "Instrucciones que sigue el modelo para decidir qué merece recordarse. También controla el idioma de los recuerdos.",
     "recallK": "Recuerdos recuperados",
     "writeEvery": "Extraer cada N turnos",
-    "idleFlushHours": "Vaciado por inactividad (horas)",
-    "idleFlushHoursHelp": "Memoriza los turnos pendientes de una conversación tras estas horas sin actividad. 0 = apagado.",
-    "contextRetentionDays": "Retención del contexto (días)",
-    "contextRetentionDaysHelp": "Borra el contexto de extracción de las conversaciones inactivas durante estos días.",
     "immutableHelp": "No se puede cambiar una vez creada la memoria.",
     "scopeHelp": {
       "user": "Cada usuario tiene sus propios recuerdos privados.",
@@ -682,9 +678,7 @@
       "embeddingRequired": "Selecciona un servicio de embeddings.",
       "promptInvalid": "El prompt de extracción es obligatorio y de hasta 10.000 caracteres.",
       "recallK": "Debe ser un entero entre 1 y 20.",
-      "writeEvery": "Debe ser un entero entre 1 y 100.",
-      "idleFlushHours": "Debe ser un entero entre 0 y 48.",
-      "contextRetentionDays": "Debe ser un entero entre 3 y 365."
+      "writeEvery": "Debe ser un entero entre 1 y 100."
     },
     "defaultAccess": "Acceso por defecto",
     "defaultAccessHelp": "Los agentes vinculados lo heredan salvo que su vínculo lo sobrescriba. La escritura requiere que el agente tenga memoria de conversación.",
@@ -3737,7 +3731,8 @@
     "resetSuccess": "Se restableció el ajuste \"{{key}}\" al valor predeterminado",
     "resetFailed": "No se pudo restablecer el ajuste \"{{key}}\"",
     "categories": {
-      "marketplace": "Marketplace"
+      "marketplace": "Marketplace",
+      "memory": "Memoria de agentes"
     },
     "sources": {
       "env": "Variable de entorno",
@@ -4301,8 +4296,6 @@
       "descriptionDefault": "Rellenada con la descripción actual de la memoria: se usa salvo que la cambies aquí. Si la vacías, vuelve a seguir a la memoria.",
       "recallKHelp": "Déjalo vacío para usar el ajuste de la memoria: {{value}}.",
       "writeEveryHelp": "Déjalo vacío para usar el ajuste de la memoria: cada {{value}} turnos.",
-      "idleFlushHelp": "Déjalo vacío para usar el ajuste de la memoria: {{value}} h. 0 = apagado.",
-      "retentionHelp": "Déjalo vacío para usar el ajuste de la memoria: {{value}} días. Mínimo 3.",
       "accessLabel": "Acceso de {{name}}",
       "accessInherit": "Heredar ({{access}})",
       "accessNeedsConversation": "Escritura y Lectura y escritura requieren memoria de conversación.",

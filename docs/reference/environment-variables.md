@@ -224,6 +224,8 @@ Sizing: the Chat's middleware chain costs about 3 graph steps per tool-using mod
 | `AICT_MEMORY_MAX_CHARS_PER_FACT` | No | `500` | Characters per fact (longer ones are trimmed). Same fallback rule |
 | `AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS` | No | `4` | Simultaneous background extractions; each extraction uses up to 4 pooled database connections (lease 1, worker session 1, silo writer and vector store up to 2 more; see the comment in `backend/db/database.py`), on top of the request pool: keep it well below `DB_POOL_SIZE`. Excess triggers are skipped. The buffer sweep's extractions share this bound (with a value above 1 it always leaves one slot to turns), and the replica that is sweeping uses 2 more connections while it sweeps (lock and sweep session). Same fallback rule |
 | `AICT_MEMORY_SWEEP_INTERVAL_SECONDS` | No | `3600` | Seconds between two buffer sweeps (inactive context deletion + idle extraction), counted from the end of the previous one. One replica sweeps at a time. Not an integer or below 1: warning and default |
+| `AICT_SYSTEM_MEMORY_IDLE_FLUSH_HOURS` | No | `1` | Hours without activity after which the sweep extracts a conversation's pending turns even below N. `0` = off. Overrides the system setting `memory_idle_flush_hours` (also editable on the System settings page). Read on every sweep; outside 0-48: warning and clamped |
+| `AICT_SYSTEM_MEMORY_CONTEXT_RETENTION_DAYS` | No | `7` | Days without activity after which the sweep deletes a conversation's context rows. Overrides the system setting `memory_context_retention_days`. Read on every sweep; outside 3-365: warning and clamped |
 
 See [Shared Agent Memory](../guides/shared-memory.md).
 

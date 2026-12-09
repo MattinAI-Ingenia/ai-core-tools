@@ -60,11 +60,9 @@ def test_save_and_detail_roundtrip(client, db, scene):
     assert body["memory_enabled"] is True
     assert body["available_memories"] == [
         {"memory_id": s["m1"], "name": "alpha", "scope": "user", "description": "A test memory",
-         "recall_k": 5, "write_every_n_turns": 5, "default_access": "read_write",
-         "idle_flush_hours": 1, "context_retention_days": 7},
+         "recall_k": 5, "write_every_n_turns": 5, "default_access": "read_write"},
         {"memory_id": s["m2"], "name": "beta", "scope": "open", "description": "A test memory",
-         "recall_k": 5, "write_every_n_turns": 5, "default_access": "read_write",
-         "idle_flush_hours": 1, "context_retention_days": 7},
+         "recall_k": 5, "write_every_n_turns": 5, "default_access": "read_write"},
     ]
     assert client.get(_url(s), headers=s["headers"]).json()["memories"] == body["memories"]
 
@@ -298,54 +296,6 @@ def test_description_required_only_with_effective_read(client, db, scene):  # AC
         r = client.post(_url(s), headers=s["headers"], json=_body(s, memories=[{**link, **extra}]))
         assert r.status_code == 422
         assert _access(db, s["agent"]) == {s["m1"]: "write"}
-
-
-def _link_timers(db, agent_id):
-    db.expire_all()
-    return {a.memory_id: (a.idle_flush_hours, a.context_retention_days)
-            for a in db.query(AgentMemory).filter_by(agent_id=agent_id)}
-
-
-def test_link_timers_roundtrip_and_validation(client, db, scene):  # AC-5
-    s = scene
-    db.get(Memory, s["m2"]).idle_flush_hours = 4
-    db.get(Memory, s["m2"]).context_retention_days = 60
-    db.commit()
-    resp = client.post(_url(s), headers=s["headers"], json=_body(
-        s, memories=[{"memory_id": s["m1"], "description": "a", "idle_flush_hours": 0, "context_retention_days": 30},
-                     {"memory_id": s["m2"], "description": "b"}]))
-    assert resp.status_code == 200, resp.text
-    assert _link_timers(db, s["agent"]) == {s["m1"]: (0, 30), s["m2"]: (None, None)}
-    got = client.get(_url(s), headers=s["headers"]).json()
-    assert {m["memory_id"]: (m["idle_flush_hours"], m["context_retention_days"]) for m in got["memories"]} == {
-        s["m1"]: (0, 30), s["m2"]: (None, None)}
-    assert {m["memory_id"]: (m["idle_flush_hours"], m["context_retention_days"])
-            for m in got["available_memories"]} == {s["m1"]: (1, 7), s["m2"]: (4, 60)}
-    # explicit null inherits again
-    resp = client.post(_url(s), headers=s["headers"], json=_body(
-        s, memories=[{"memory_id": s["m1"], "description": "a", "idle_flush_hours": None,
-                      "context_retention_days": None}]))
-    assert resp.status_code == 200 and _link_timers(db, s["agent"]) == {s["m1"]: (None, None)}
-    for bad in ({"idle_flush_hours": 49}, {"context_retention_days": 2}):
-        r = client.post(_url(s), headers=s["headers"], json=_body(
-            s, memories=[{"memory_id": s["m2"], "description": "b", **bad}]))
-        assert r.status_code == 422, r.text
-    assert _link_timers(db, s["agent"]) == {s["m1"]: (None, None)}
-
-
-def test_roles_link_timers(client, db, fake_app, app_viewer_headers, app_editor_headers):  # AC-6 (agent)
-    configure_factories(db)
-    ai = AIServiceFactory(app=fake_app)
-    agent = AgentFactory(app=fake_app, ai_service=ai)
-    memory = MemoryFactory(app=fake_app, embedding_service=EmbeddingServiceFactory(app=fake_app))
-    db.flush()
-    s = dict(app=fake_app.app_id, agent=agent.agent_id, ai=ai.service_id)
-    body = _body(s, memories=[{"memory_id": memory.memory_id, "description": "x", "idle_flush_hours": 0,
-                               "context_retention_days": 30}])
-    assert client.post(_url(s), headers=app_viewer_headers, json=body).status_code == 403
-    assert _link_timers(db, agent.agent_id) == {}
-    assert client.post(_url(s), headers=app_editor_headers, json=body).status_code == 200
-    assert _link_timers(db, agent.agent_id) == {memory.memory_id: (0, 30)}
 
 
 def test_lost_write_lock_timeout_is_503(client, db, scene, monkeypatch):  # AC-20

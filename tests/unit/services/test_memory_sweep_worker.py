@@ -1,11 +1,14 @@
-"""Unit tests of the memory buffer sweep worker (lock, retention and flush phases mocked)."""
+"""Unit tests of the memory buffer sweep worker (lock, settings, retention and flush phases mocked)."""
 import asyncio
 import logging
+import re
+from contextlib import ExitStack
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from services import memory_sweep_worker as worker
+from services.system_settings_service import SystemSettingsService
 
 LOCK = object()  # stands for the connection returned by try_session_lock
 
@@ -18,11 +21,12 @@ def _env(monkeypatch):
     monkeypatch.delenv("AICT_MEMORY_SWEEP_INTERVAL_SECONDS", raising=False)
 
 
-def _patched(lock=LOCK, expire=0, flush=None, run=None):
+def _patched(lock=LOCK, expire=0, flush=None, run=None, timers=(1, 7)):
     """Patch every collaborator of ``sweep_once``; returns the dict of mocks (``with`` over ``.values()``)."""
     return {
         "try": patch.object(worker.MemoryRepository, "try_session_lock", return_value=lock),
         "release": patch.object(worker.MemoryRepository, "release_session_lock"),
+        "timers": patch.object(worker, "_read_timers", return_value=timers),
         "expire": patch.object(worker, "_expire_batch",
                                **({"return_value": expire} if isinstance(expire, int) else {"side_effect": expire})),
         "flush": patch.object(worker, "_flush_batches", return_value=flush if flush is not None else []),
@@ -31,7 +35,6 @@ def _patched(lock=LOCK, expire=0, flush=None, run=None):
 
 
 def _sweep(mocks):
-    from contextlib import ExitStack
     with ExitStack() as stack:
         m = {k: stack.enter_context(v) for k, v in mocks.items()}
         result = asyncio.run(worker.sweep_once())
@@ -98,10 +101,56 @@ class TestSweepOnce:
 
     def test_exactly_one_info_line_per_sweep(self, caplog):  # AC-28
         with caplog.at_level(logging.INFO):
-            _sweep(_patched(expire=2))
+            _sweep(_patched(expire=2, timers=(4, 30)))
         (line,) = _sweep_lines(caplog)
-        import re
-        assert re.fullmatch(r"memory sweep: flushed=0 expired_rows=2 duration_ms=\d+", line.getMessage())
+        assert re.fullmatch(r"memory sweep: flushed=0 expired_rows=2 idle_flush_hours=4 context_retention_days=30 "
+                            r"duration_ms=\d+", line.getMessage())
+
+    def test_the_settings_of_the_sweep_reach_both_phases(self):
+        _, m = _sweep(_patched(expire=3, timers=(5, 30)))
+        m["expire"].assert_called_once_with(30)
+        m["flush"].assert_called_once_with(5)
+
+    def test_idle_flush_hours_zero_turns_the_flush_off(self):
+        result, m = _sweep(_patched(expire=3, timers=(0, 7)))
+        assert result is True
+        m["expire"].assert_called_once_with(7)
+        m["flush"].assert_not_called()
+        m["run"].assert_not_called()
+
+
+class TestSettings:
+    def _read(self, monkeypatch, values):
+        monkeypatch.setattr(SystemSettingsService, "get_setting", lambda self, key: values[key])
+        db = MagicMock()
+        return worker._setting(db, *worker.IDLE_FLUSH_HOURS), worker._setting(db, *worker.CONTEXT_RETENTION_DAYS)
+
+    def test_values_in_range_pass_through(self, monkeypatch):
+        assert self._read(monkeypatch, {"memory_idle_flush_hours": 0, "memory_context_retention_days": 365}) == (0, 365)
+
+    def test_out_of_range_values_are_clamped_with_a_warning(self, monkeypatch, caplog):
+        with caplog.at_level(logging.WARNING):
+            got = self._read(monkeypatch, {"memory_idle_flush_hours": 72, "memory_context_retention_days": 1})
+        assert got == (48, 3)
+        assert "memory_idle_flush_hours=72" in caplog.text and "memory_context_retention_days=1" in caplog.text
+
+    def test_unreadable_or_missing_values_use_the_defaults(self, monkeypatch, caplog):
+        def boom(self, key):
+            raise ValueError("not an integer")
+        monkeypatch.setattr(SystemSettingsService, "get_setting", boom)
+        db = MagicMock()
+        with caplog.at_level(logging.WARNING):
+            assert worker._setting(db, *worker.IDLE_FLUSH_HOURS) == 1
+        assert "ValueError" in caplog.text and "not an integer" not in caplog.text
+        db.rollback.assert_called_once()
+        monkeypatch.setattr(SystemSettingsService, "get_setting", lambda self, key: None)
+        assert worker._setting(db, *worker.CONTEXT_RETENTION_DAYS) == 7
+
+    def test_system_defaults_declare_both_settings_with_the_same_defaults(self):
+        defaults = SystemSettingsService(MagicMock()).load_defaults()
+        for key, default, _, _ in (worker.IDLE_FLUSH_HOURS, worker.CONTEXT_RETENTION_DAYS):
+            assert defaults[key]["type"] == "integer" and int(defaults[key]["value"]) == default
+            assert defaults[key]["category"] == "memory"
 
 
 class TestLoop:

@@ -278,15 +278,11 @@ class AgentMemoryRef(BaseModel):
     ``write_every_n_turns`` are optional per-agent overrides (null = inherit the memory's value).
     ``access`` is an optional override too: null or omitted inherits the memory's ``default_access``; a value
     outside read / write / read_write is a 422 from Pydantic, before anything is written.
-    ``idle_flush_hours`` and ``context_retention_days`` are optional overrides: null or omitted inherits the
-    memory's value; out of range is a Pydantic 422 before anything is written.
     """
     memory_id: int
     description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] = ""
     recall_k: Optional[int] = Field(default=None, ge=1, le=20)
     write_every_n_turns: Optional[int] = Field(default=None, ge=1, le=100)
-    idle_flush_hours: Optional[int] = Field(default=None, ge=0, le=48)
-    context_retention_days: Optional[int] = Field(default=None, ge=3, le=365)
     access: Optional[MemoryAccess] = None
 
     @field_validator("description", mode="before")

@@ -667,10 +667,6 @@
     "extractionPromptHelp": "Instructions the model follows to decide what is worth remembering. It also controls the language of the memories.",
     "recallK": "Memories recalled",
     "writeEvery": "Extract every N turns",
-    "idleFlushHours": "Idle flush (hours)",
-    "idleFlushHoursHelp": "Memorize a conversation's pending turns after this many hours without activity. 0 = off.",
-    "contextRetentionDays": "Context retention (days)",
-    "contextRetentionDaysHelp": "Deletes the extraction context of conversations inactive for this many days.",
     "immutableHelp": "This cannot be changed after the memory is created.",
     "scopeHelp": {
       "user": "Each user has their own private memories.",
@@ -682,9 +678,7 @@
       "embeddingRequired": "Select an embedding service.",
       "promptInvalid": "The extraction prompt is required and up to 10,000 characters.",
       "recallK": "Must be a whole number between 1 and 20.",
-      "writeEvery": "Must be a whole number between 1 and 100.",
-      "idleFlushHours": "Must be a whole number between 0 and 48.",
-      "contextRetentionDays": "Must be a whole number between 3 and 365."
+      "writeEvery": "Must be a whole number between 1 and 100."
     },
     "defaultAccess": "Default access",
     "defaultAccessHelp": "Linked agents inherit it unless their link overrides it. Writing requires the agent to have conversation memory.",
@@ -3737,7 +3731,8 @@
     "resetSuccess": "Setting \"{{key}}\" reset to default",
     "resetFailed": "Failed to reset setting \"{{key}}\"",
     "categories": {
-      "marketplace": "Marketplace"
+      "marketplace": "Marketplace",
+      "memory": "Agent memory"
     },
     "sources": {
       "env": "Environment variable",
@@ -4301,8 +4296,6 @@
       "descriptionDefault": "Prefilled with the memory's current description: it is used unless you change it here. Clearing it follows the memory again.",
       "recallKHelp": "Leave empty to use the memory's setting: {{value}}.",
       "writeEveryHelp": "Leave empty to use the memory's setting: every {{value}} turns.",
-      "idleFlushHelp": "Leave empty to use the memory's setting: {{value}} h. 0 = off.",
-      "retentionHelp": "Leave empty to use the memory's setting: {{value}} days. Minimum 3.",
       "accessLabel": "Access for {{name}}",
       "accessInherit": "Inherit ({{access}})",
       "accessNeedsConversation": "Write and Read and write need conversation memory.",

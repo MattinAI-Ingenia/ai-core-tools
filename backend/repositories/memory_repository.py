@@ -152,14 +152,11 @@ class MemoryRepository:
     def create_agent_association(db: Session, agent_id: int, memory_id: int, description: Optional[str] = None,
                                  recall_k: Optional[int] = None,
                                  write_every_n_turns: Optional[int] = None,
-                                 access: Optional[str] = None,
-                                 idle_flush_hours: Optional[int] = None,
-                                 context_retention_days: Optional[int] = None) -> AgentMemory:
-        """Add an agent-memory association (no commit). ``recall_k`` / ``write_every_n_turns`` / ``access`` /
-        ``idle_flush_hours`` / ``context_retention_days``: None = inherit."""
+                                 access: Optional[str] = None) -> AgentMemory:
+        """Add an agent-memory association (no commit). ``recall_k`` / ``write_every_n_turns`` / ``access``:
+        None = inherit."""
         assoc = AgentMemory(agent_id=agent_id, memory_id=memory_id, description=description,
-                            recall_k=recall_k, write_every_n_turns=write_every_n_turns, access=access,
-                            idle_flush_hours=idle_flush_hours, context_retention_days=context_retention_days)
+                            recall_k=recall_k, write_every_n_turns=write_every_n_turns, access=access)
         db.add(assoc)
         return assoc
 
@@ -462,30 +459,26 @@ class MemoryRepository:
     # ---- agent form / detail reads ----
 
     @staticmethod
-    def list_agent_memory_refs(
-        db: Session, agent_id: int, app_id: int,
-    ) -> List[Tuple[int, str, Optional[int], Optional[int], Optional[str], Optional[int], Optional[int]]]:
-        """``(memory_id, description, recall_k, write_every_n_turns, access, idle_flush_hours,
-        context_retention_days)`` of an agent's associations (overrides are None when not set), one join,
-        app-scoped."""
+    def list_agent_memory_refs(db: Session, agent_id: int,
+                               app_id: int) -> List[Tuple[int, str, Optional[int], Optional[int], Optional[str]]]:
+        """``(memory_id, description, recall_k, write_every_n_turns, access)`` of an agent's associations
+        (overrides are None when not set), one join, app-scoped."""
         rows = db.query(AgentMemory.memory_id, AgentMemory.description, AgentMemory.recall_k,
-                        AgentMemory.write_every_n_turns, AgentMemory.access, AgentMemory.idle_flush_hours,
-                        AgentMemory.context_retention_days).join(
+                        AgentMemory.write_every_n_turns, AgentMemory.access).join(
             Memory, Memory.memory_id == AgentMemory.memory_id).filter(
             AgentMemory.agent_id == agent_id, Memory.app_id == app_id).order_by(Memory.name, Memory.memory_id).all()
-        return [tuple(row) for row in rows]
+        return [(memory_id, description, recall_k, write_every, access)
+                for memory_id, description, recall_k, write_every, access in rows]
 
     @staticmethod
-    def list_app_memory_options(
-        db: Session, app_id: int,
-    ) -> List[Tuple[int, str, str, Optional[str], int, int, str, int, int]]:
-        """``(memory_id, name, scope, description, recall_k, write_every_n_turns, default_access,
-        idle_flush_hours, context_retention_days)`` of every memory of an app (agent form options)."""
+    def list_app_memory_options(db: Session, app_id: int) -> List[Tuple[int, str, str, Optional[str], int, int, str]]:
+        """``(memory_id, name, scope, description, recall_k, write_every_n_turns, default_access)`` of every
+        memory of an app (agent form options)."""
         rows = db.query(Memory.memory_id, Memory.name, Memory.scope, Memory.description,
-                        Memory.recall_k, Memory.write_every_n_turns, Memory.default_access,
-                        Memory.idle_flush_hours, Memory.context_retention_days).filter(
+                        Memory.recall_k, Memory.write_every_n_turns, Memory.default_access).filter(
             Memory.app_id == app_id).order_by(Memory.name, Memory.memory_id).all()
-        return [tuple(row) for row in rows]
+        return [(memory_id, name, scope, description, recall_k, write_every, default_access)
+                for memory_id, name, scope, description, recall_k, write_every, default_access in rows]
 
     @staticmethod
     def delete_pending_for_inheriting_links(db: Session, memory_id: int) -> None:
@@ -721,54 +714,45 @@ class MemoryRepository:
     @staticmethod
     def _buffer_pairs():
         """One row per (conversation, memory) pair of the buffer: ``last_activity`` (newest ``create_date`` of ANY of
-        its rows: pending, paused or context), ``complete`` (completed pending turns), the conversation's agent and
-        exclusion, and the effective timers / access (link override, else the memory's; ``link_agent_id`` NULL = no
-        link). ponytail: one full aggregate of the bounded table (200 rows per pair) per call, no index; add one if
-        the sweep is measured to matter."""
+        its rows: pending, paused or context) and ``complete`` (completed pending turns). ponytail: one full aggregate
+        of the bounded table (200 rows per pair) per call, no index; add one if the sweep is measured to matter."""
         t = MemoryPendingTurn
-        agg = (select(t.conversation_id, t.memory_id, func.max(t.create_date).label("last_activity"),
-                      func.count().filter(t.assistant_text.isnot(None), t.processed_at.is_(None)).label("complete"))
-               .group_by(t.conversation_id, t.memory_id).subquery())
-        return (select(agg.c.conversation_id, agg.c.memory_id, agg.c.last_activity, agg.c.complete,
-                       Conversation.agent_id, Conversation.memory_excluded,
-                       AgentMemory.agent_id.label("link_agent_id"),
-                       func.coalesce(AgentMemory.idle_flush_hours, Memory.idle_flush_hours).label("flush_hours"),
-                       func.coalesce(AgentMemory.context_retention_days,
-                                     Memory.context_retention_days).label("retention_days"),
-                       func.coalesce(AgentMemory.access, Memory.default_access).label("access"))
-                .select_from(agg)
-                .join(Conversation, Conversation.conversation_id == agg.c.conversation_id)
-                .join(Memory, Memory.memory_id == agg.c.memory_id)
-                .outerjoin(AgentMemory, and_(AgentMemory.agent_id == Conversation.agent_id,
-                                             AgentMemory.memory_id == agg.c.memory_id))
-                .subquery())
+        return (select(t.conversation_id, t.memory_id, func.max(t.create_date).label("last_activity"),
+                       func.count().filter(t.assistant_text.isnot(None), t.processed_at.is_(None)).label("complete"))
+                .group_by(t.conversation_id, t.memory_id).subquery())
 
     @staticmethod
-    def list_idle_flush_candidates(db: Session) -> List[Tuple[int, int]]:
-        """``(conversation_id, memory_id)`` pairs eligible for the idle flush, oldest last activity first (ties by
-        ids). No commit. A pair without a link (leftover of a race) is not flushed."""
+    def list_idle_flush_candidates(db: Session, idle_hours: int) -> List[Tuple[int, int]]:
+        """``(conversation_id, memory_id)`` pairs idle for more than ``idle_hours`` with completed pending turns, whose
+        conversation is not excluded, whose agent has conversation memory and memory on, and whose link exists with
+        write access; oldest last activity first (ties by ids). No commit."""
         p = MemoryRepository._buffer_pairs()
         rows = db.execute(
             select(p.c.conversation_id, p.c.memory_id)
-            .join(Agent, Agent.agent_id == p.c.agent_id)
-            .where(p.c.complete > 0, p.c.link_agent_id.isnot(None), p.c.flush_hours > 0,
-                   p.c.last_activity < func.now() - func.make_interval(0, 0, 0, 0, p.c.flush_hours),
-                   p.c.memory_excluded.is_(False), Agent.has_memory.is_(True), Agent.memory_enabled.is_(True),
-                   p.c.access.in_(WRITE_ACCESS))
+            .join(Conversation, Conversation.conversation_id == p.c.conversation_id)
+            .join(Agent, Agent.agent_id == Conversation.agent_id)
+            .join(AgentMemory, and_(AgentMemory.agent_id == Conversation.agent_id,
+                                    AgentMemory.memory_id == p.c.memory_id))
+            .join(Memory, Memory.memory_id == p.c.memory_id)
+            .where(p.c.complete > 0,
+                   p.c.last_activity < func.now() - func.make_interval(0, 0, 0, 0, idle_hours),
+                   Conversation.memory_excluded.is_(False), Agent.has_memory.is_(True),
+                   Agent.memory_enabled.is_(True),
+                   func.coalesce(AgentMemory.access, Memory.default_access).in_(WRITE_ACCESS))
             .order_by(p.c.last_activity, p.c.conversation_id, p.c.memory_id)).all()
         return [tuple(r) for r in rows]
 
     @staticmethod
-    def delete_expired_context(db: Session, batch: int) -> int:
-        """Delete up to ``batch`` CONTEXT rows (``processed_at`` set) of pairs whose last activity is older than their
-        effective ``context_retention_days`` (the memory's when the link is gone). Inactivity is evaluated in the
-        same statement as the delete. Never touches pending or paused rows. No commit; returns the rows deleted."""
+    def delete_expired_context(db: Session, batch: int, retention_days: int) -> int:
+        """Delete up to ``batch`` CONTEXT rows (``processed_at`` set) of pairs inactive for more than
+        ``retention_days``. Inactivity is evaluated in the same statement as the delete. Never touches pending or
+        paused rows. No commit; returns the rows deleted."""
         p = MemoryRepository._buffer_pairs()
         t = aliased(MemoryPendingTurn, name="t")  # alias: no auto-correlation with the DELETE target
         ids = (select(t.id)
                .join(p, and_(p.c.conversation_id == t.conversation_id, p.c.memory_id == t.memory_id))
                .where(t.processed_at.isnot(None),
-                      p.c.last_activity < func.now() - func.make_interval(0, 0, 0, p.c.retention_days))
+                      p.c.last_activity < func.now() - func.make_interval(0, 0, 0, retention_days))
                .limit(batch)
                .with_for_update(of=t, skip_locked=True))
         return db.query(MemoryPendingTurn).filter(MemoryPendingTurn.id.in_(ids)).delete(synchronize_session=False)

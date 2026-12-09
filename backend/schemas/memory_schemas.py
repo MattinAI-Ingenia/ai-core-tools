@@ -41,8 +41,6 @@ class MemoryCreateSchema(BaseModel):
     extraction_prompt: str
     recall_k: int = Field(default=5, ge=1, le=20)
     write_every_n_turns: int = Field(default=5, ge=1, le=100)
-    idle_flush_hours: int = Field(default=1, ge=0, le=48)
-    context_retention_days: int = Field(default=7, ge=3, le=365)
     default_access: MemoryAccess = 'read_write'
 
     model_config = ConfigDict(extra='forbid')
@@ -57,8 +55,7 @@ class MemoryUpdateSchema(BaseModel):
 
     scope/vector_db_type/embedding_service_id are immutable: sending a different value is rejected
     (the same value is accepted). An explicit ``ai_service_id: null`` removes the override
-    (distinguish with ``model_fields_set``). ``default_access``, ``idle_flush_hours`` and
-    ``context_retention_days`` omitted or null keep the stored value.
+    (distinguish with ``model_fields_set``). ``default_access`` omitted or null keeps the stored value.
     """
     name: Optional[str] = None
     description: Optional[str] = Field(default=None, max_length=2000)
@@ -69,8 +66,6 @@ class MemoryUpdateSchema(BaseModel):
     extraction_prompt: Optional[str] = None
     recall_k: Optional[int] = Field(default=None, ge=1, le=20)
     write_every_n_turns: Optional[int] = Field(default=None, ge=1, le=100)
-    idle_flush_hours: Optional[int] = Field(default=None, ge=0, le=48)
-    context_retention_days: Optional[int] = Field(default=None, ge=3, le=365)
     default_access: Optional[MemoryAccess] = None
 
     model_config = ConfigDict(extra='forbid')
@@ -107,8 +102,6 @@ class MemoryListItemSchema(BaseModel):
     ai_service_id: Optional[int] = None
     recall_k: int
     write_every_n_turns: int
-    idle_flush_hours: int
-    context_retention_days: int
     default_access: MemoryAccess
     silo_count: int = 0
     agent_count: int = 0

@@ -7,15 +7,15 @@ import { buildMemoryLinksPayload, toggleMemoryLink } from '../../src/components/
 import { renderWithProviders, tr } from './testUtils';
 
 const MEMORIES = [
-  { memory_id: 1, name: 'Team notes', scope: 'open' as const, description: 'Own team notes', idle_flush_hours: 2, context_retention_days: 30 },
+  { memory_id: 1, name: 'Team notes', scope: 'open' as const, description: 'Own team notes' },
   { memory_id: 2, name: 'Preferences', scope: 'user' as const },
 ];
 
 const changes: AgentMemoryLink[][] = [];
 const enabledChanges: boolean[] = [];
 
-function Harness({ hasMemory = true, showErrors = false, initial = [] }: Readonly<{ hasMemory?: boolean; showErrors?: boolean; initial?: AgentMemoryLink[] }>) {
-  const [links, setLinks] = useState<AgentMemoryLink[]>(initial);
+function Harness({ hasMemory = true, showErrors = false }: Readonly<{ hasMemory?: boolean; showErrors?: boolean }>) {
+  const [links, setLinks] = useState<AgentMemoryLink[]>([]);
   const [enabled, setEnabled] = useState(true);
   const [drafts, setDrafts] = useState<Record<number, AgentMemoryLink>>({});
   return (
@@ -126,37 +126,6 @@ describe('AgentMemoriesCard', () => {
     expect(changes.at(-1)).toEqual([{ memory_id: 1, description: 'Own team notes', recall_k: null, write_every_n_turns: 2 }]);
     await user.clear(screen.getByLabelText('Extract every N turns'));
     expect(changes.at(-1)).toEqual([{ memory_id: 1, description: 'Own team notes', recall_k: null, write_every_n_turns: null }]);
-  });
-
-  it('shows the idle flush and retention fields only where the link can write, with the memory values as placeholders', async () => {
-    const hours = tr('memoryForm.idleFlushHours');
-    const days = tr('memoryForm.contextRetentionDays');
-    for (const access of ['read_write', 'write'] as const) {
-      const { unmount } = renderWithProviders(<Harness initial={[{ memory_id: 1, description: 'x', access }]} />);
-      expect(screen.getByLabelText(hours)).toHaveAttribute('placeholder', '2');
-      expect(screen.getByLabelText(days)).toHaveAttribute('placeholder', '30');
-      unmount();
-    }
-    renderWithProviders(<Harness initial={[{ memory_id: 1, description: 'x', access: 'read' }]} />);
-    expect(screen.queryByLabelText(hours)).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(days)).not.toBeInTheDocument();
-  });
-
-  it('clamps the retention days only on blur and the idle hours while typing', async () => {
-    changes.length = 0;
-    const { user } = renderWithProviders(<Harness initial={[{ memory_id: 1, description: 'x' }]} />);
-    const days = screen.getByLabelText(tr('memoryForm.contextRetentionDays'));
-    await user.type(days, '1');
-    expect(changes.at(-1)?.[0].context_retention_days).toBe(1);
-    await user.type(days, '4');
-    expect(changes.at(-1)?.[0].context_retention_days).toBe(14);
-    await user.clear(days);
-    await user.type(days, '2');
-    await user.tab();
-    expect(changes.at(-1)?.[0].context_retention_days).toBe(3);
-
-    await user.type(screen.getByLabelText(tr('memoryForm.idleFlushHours')), '0');
-    expect(changes.at(-1)?.[0].idle_flush_hours).toBe(0);
   });
 
   it('warns that generating memories needs conversation memory only when it is off', () => {

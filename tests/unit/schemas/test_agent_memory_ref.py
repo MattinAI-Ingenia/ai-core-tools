@@ -36,14 +36,3 @@ def test_overrides_ranges():
         AgentMemoryRef(memory_id=1, write_every_n_turns=0)
     with pytest.raises(ValidationError):
         AgentMemoryRef(memory_id=1, write_every_n_turns=101)
-
-
-def test_timer_overrides_default_to_none_and_ranges():  # AC-5 (schema)
-    ref = AgentMemoryRef(memory_id=1)
-    assert ref.idle_flush_hours is None and ref.context_retention_days is None
-    ref = AgentMemoryRef(memory_id=1, idle_flush_hours=0, context_retention_days=30)
-    assert ref.idle_flush_hours == 0 and ref.context_retention_days == 30
-    for field, bad in (("idle_flush_hours", -1), ("idle_flush_hours", 49),
-                       ("context_retention_days", 2), ("context_retention_days", 366)):
-        with pytest.raises(ValidationError):
-            AgentMemoryRef(memory_id=1, **{field: bad})

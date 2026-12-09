@@ -23,8 +23,8 @@ agent turn ──► recall_<name>(query) ──► similarity search ┘
 
 | Entity | Purpose |
 |---|---|
-| `Memory` | App-scoped: `name` (unique per App, case-insensitive), `scope` (`user`/`open`), `vector_db_type`, `embedding_service_id`, optional `ai_service_id` (extraction LLM; empty = the agent's own), `extraction_prompt`, `write_every_n_turns` (1-100, default 5), `recall_k` (1-20, default 5), `default_access` (`read`/`write`/`read_write`, NOT NULL, default `read_write`), `idle_flush_hours` (0-48, default 1, 0 = off) and `context_retention_days` (3-365, default 7), see [Buffer timers](#buffer-timers) |
-| `AgentMemory` (`agent_memories`) | Agent-Memory association (N:M) with an optional `description` (0-1000 chars) that overrides the memory's own (see [Effective description](#effective-description)) and optional per-agent overrides `recall_k` (1-20), `write_every_n_turns` (1-100), `access` (`read`/`write`/`read_write`), `idle_flush_hours` (0-48) and `context_retention_days` (3-365); `NULL` inherits the memory's value (`access`: its `default_access`) |
+| `Memory` | App-scoped: `name` (unique per App, case-insensitive), `scope` (`user`/`open`), `vector_db_type`, `embedding_service_id`, optional `ai_service_id` (extraction LLM; empty = the agent's own), `extraction_prompt`, `write_every_n_turns` (1-100, default 5), `recall_k` (1-20, default 5), `default_access` (`read`/`write`/`read_write`, NOT NULL, default `read_write`) |
+| `AgentMemory` (`agent_memories`) | Agent-Memory association (N:M) with an optional `description` (0-1000 chars) that overrides the memory's own (see [Effective description](#effective-description)) and optional per-agent overrides `recall_k` (1-20), `write_every_n_turns` (1-100) and `access` (`read`/`write`/`read_write`); `NULL` inherits the memory's value (`access`: its `default_access`) |
 | Memory silo | Hidden `Silo` with `Silo.memory_id` set, named `memory_{id}_{u\|e\|o}_{suffix}`, one vector collection `silo_{id}` each (created on first write) |
 | `memory_pending_turn` | Buffer: one row per (turn, active memory with write) with the user text, the final answer and the silo key at record time. After a successful extraction the 2 newest rows of each (conversation, memory, silo key) are kept as **context rows** (`processed_at` set, migration `agmem003`); the other rows are deleted |
 | `Agent.memory_enabled` | Per-agent switch (default `true`); off keeps the associations but disables read and write |
@@ -33,7 +33,7 @@ agent turn ──► recall_<name>(query) ──► similarity search ┘
 
 `scope`, `vector_db_type` and `embedding_service_id` are **immutable** after creation (sending the same value is accepted). The extraction prompt is mandatory; the create form preloads the default from `backend/system_defaults.yaml` (`memory.default_extraction_prompt`, also `GET /internal/apps/{id}/memories/default-prompt`). The input description, the fact format, the JSON output format and the safety rules are appended by the code (a fixed suffix) and cannot be edited. The current default prompt applies only to **new** memories: existing ones keep their prompt.
 
-Memory silos are hidden: they never appear in silo lists, quotas, tier counters, freeze, exports or "used by", cannot be assigned to an agent and answer 404 by id, like [App Chat](../ai/app-chat.md) temp silos. Migrations: `agmem001` (tables), `agmem002` (per-agent overrides), `agmem003` (`memory_pending_turn.processed_at`), `agmem004` (`Conversation.memory_updated_at`), `agmem005` (`Memory.default_access`, `agent_memories.access`; existing memories end up `read_write` and links `NULL`, so nothing changes; the downgrade drops both columns and their CHECKs), `agmem006` (the two buffer timers on `Memory` and `agent_memories`; existing memories end up with 1 and 7, so the sweep becomes active for them, and links `NULL`; the downgrade drops the four columns and their CHECKs).
+Memory silos are hidden: they never appear in silo lists, quotas, tier counters, freeze, exports or "used by", cannot be assigned to an agent and answer 404 by id, like [App Chat](../ai/app-chat.md) temp silos. Migrations: `agmem001` (tables), `agmem002` (per-agent overrides), `agmem003` (`memory_pending_turn.processed_at`), `agmem004` (`Conversation.memory_updated_at`), `agmem005` (`Memory.default_access`, `agent_memories.access`; existing memories end up `read_write` and links `NULL`, so nothing changes; the downgrade drops both columns and their CHECKs).
 
 ## Access per link
 
@@ -114,7 +114,7 @@ Sub-agents (agent-as-tool) get their own memory tools with the identity of the t
 - Only agents with **conversation memory** (`has_memory`) and `memory_enabled` record turns, and only for links with effective write (`write` / `read_write`); with `has_memory` off the agent can only read.
 - Each completed turn (user text + final answer, no tool traces) adds one buffer row per active memory with effective write. Failed, cancelled, step-limited and unanswered approval turns record nothing.
 - When a memory has at least `write_every_n_turns` completed turns for a conversation, an in-process job extracts facts from the oldest `max(N, 20)` turns. Each memory counts independently.
-- A conversation that goes quiet is also extracted: the [buffer sweep](#buffer-sweep) memorizes the pending turns of a pair idle for `idle_flush_hours`, even below N. The sweep is also the retry of extractions that were skipped (`saturated`, `claimed_elsewhere`) or failed transiently.
+- A conversation that goes quiet is also extracted: the [buffer sweep](#buffer-sweep) memorizes the pending turns of a pair idle for [`memory_idle_flush_hours`](#buffer-timers), even below N. The sweep is also the retry of extractions that were skipped (`saturated`, `claimed_elsewhere`) or failed transiently.
 - The extraction is serialised per (conversation, memory) with a session-level advisory lease: rows are read and the transaction is committed, the **LLM is called with no open transaction**, embeddings are computed before taking the shared silo lock, and each key group is written in a short transaction that re-checks the memory and the buffer rows. If the call fails, the rows stay and the next trigger includes them. No row locks are held during extraction.
 - Each `User:` line reaches the LLM with the turn's date, `[YYYY-MM-DD]` (the database date, no time or zone). The fixed suffix tells the model to turn relative dates ("tomorrow", "last week") into absolute ones computed from that date.
 - **Context.** After a successful extraction, the 2 newest rows of the batch for each (conversation, memory, silo key) stay in `memory_pending_turn` as context rows (1 if the batch had 1 turn, as with N=1). The next extraction for that key receives them in a `<context>` block, only to understand the conversation: no facts are extracted from them. Context rows do not count toward the N-turn cadence.
@@ -157,7 +157,7 @@ The cadence count and the batch read filter `processed_at IS NULL`; the context 
 - Excluding the conversation.
 - Unlinking the memory from the agent, or deleting the memory.
 - Deleting the user or removing a member from the App.
-- The [buffer sweep](#buffer-sweep): context rows of a pair idle longer than `context_retention_days`.
+- The [buffer sweep](#buffer-sweep): context rows of a pair idle longer than [`memory_context_retention_days`](#buffer-timers).
 
 A memory **reset does not** delete them (deliberate): retention does, later.
 
@@ -167,14 +167,14 @@ A memory **reset does not** delete them (deliberate): retention does, later.
 
 #### Buffer timers
 
-Two settings per memory, each overridable per link (`NULL` = inherit). Effective value = the link's, else the memory's, read on every sweep.
+Two global system settings, the same for every memory and agent (they are buffer housekeeping, not agent behaviour). An omniadmin changes them on the **System settings** page (category "Agent memory"); an `AICT_SYSTEM_*` environment variable overrides the page, and `backend/system_defaults.yaml` holds the defaults.
 
-| Setting | Range | Default | Effect |
-|---|---|---|---|
-| `idle_flush_hours` | 0-48 | 1 | Hours without activity before pending turns are extracted. 0 = off |
-| `context_retention_days` | 3-365 | 7 | Days without activity before context rows are deleted |
+| System setting | Env override | Range | Default | Effect |
+|---|---|---|---|---|
+| `memory_idle_flush_hours` | `AICT_SYSTEM_MEMORY_IDLE_FLUSH_HOURS` | 0-48 | 1 | Hours without activity before pending turns are extracted. 0 = off |
+| `memory_context_retention_days` | `AICT_SYSTEM_MEMORY_CONTEXT_RETENTION_DAYS` | 3-365 | 7 | Days without activity before context rows are deleted |
 
-Both are set on the memory form and on each agent link (an empty link field inherits). Changing a timer deletes and extracts nothing at save time: it applies at the next sweep.
+The sweep reads both at its start, so a change applies at the next sweep; nothing is deleted or extracted at save time. A value outside its range is clamped (WARNING in the log); an unreadable one falls back to the default. The minimum retention (3 days) is above the maximum flush (48 h), so the context of a pair is not expired before its pending turns are flushed.
 
 #### Buffer sweep
 
@@ -184,14 +184,14 @@ One background worker (`backend/services/memory_sweep_worker.py`, started in the
 
 | Phase | What it does | Runs when |
 |---|---|---|
-| 1. Retention | Deletes **context rows** of pairs idle longer than `context_retention_days`. Never pending or paused rows | Always: also with the kill switch off, a disabled agent, an excluded conversation or a link without W. A pair without a link uses the memory's value |
-| 2. Idle flush | Extracts the pending turns of eligible pairs | Only with the kill switch on |
+| 1. Retention | Deletes **context rows** of pairs idle longer than `memory_context_retention_days`. Never pending or paused rows | Always: also with the kill switch off, a disabled agent, an excluded conversation, a link without W or no link |
+| 2. Idle flush | Extracts the pending turns of eligible pairs | Only with the kill switch on and `memory_idle_flush_hours` > 0 |
 
 Retention deletes in batches of 1000 (`FOR UPDATE SKIP LOCKED`), each in its own short transaction with timeouts; idleness is evaluated in the same statement as the delete. A shutdown stops after the batch in flight.
 
 **A pair is eligible for the flush** when all of these hold:
 
-- effective `idle_flush_hours` > 0 and the pair is idle longer than that;
+- the pair is idle longer than `memory_idle_flush_hours`;
 - at least one completed pending turn;
 - the conversation is not excluded;
 - the agent has `has_memory` and `memory_enabled`;
@@ -203,7 +203,7 @@ Every eligible pair is processed on every sweep, with no cap, grouped by convers
 
 **Lock.** A session advisory lock (`pg_try_advisory_lock`, dedicated connection, no open transaction) lets one replica or worker sweep at a time. PostgreSQL releases it if the process dies. The replica that sweeps uses 2 extra database connections while it sweeps (the lock and the sweep session); its extractions use the usual ones.
 
-**Logs.** One INFO line per sweep, `memory sweep: flushed=<conversations> expired_rows=<n> duration_ms=<n>`, and `trigger=turn|idle` on every `memory extraction:` line. A failed phase logs a WARNING with the exception class name only. Batches already committed still count in `expired_rows` if a later one fails.
+**Logs.** One INFO line per sweep, `memory sweep: flushed=<conversations> expired_rows=<n> idle_flush_hours=<h> context_retention_days=<d> duration_ms=<n>` (the settings that sweep applied), and `trigger=turn|idle` on every `memory extraction:` line. A failed phase logs a WARNING with the exception class name only. Batches already committed still count in `expired_rows` if a later one fails.
 
 ### Failure behaviour
 
@@ -220,14 +220,15 @@ Every eligible pair is processed on every sweep, with no cap, grouped by convers
 ## Known limits
 
 - Sweep granularity is hourly: a 1 h idle flush can take about 2 h.
-- A pair that always fails transiently is retried on every sweep (up to 2 LLM calls per pair and sweep; rows are capped at 200 and the batch is `max(N, 20)`). Set `idle_flush_hours = 0` to stop it.
+- A pair that always fails transiently is retried on every sweep (up to 2 LLM calls per pair and sweep; rows are capped at 200 and the batch is `max(N, 20)`). Setting `memory_idle_flush_hours` to 0 stops it, for every memory.
+- The timers are global: they cannot differ per memory or per agent.
 - A pair with a retired service is re-checked on every sweep (cheap, no LLM call).
 - Every sweep phase, and every retention batch, runs the buffer aggregate (no index, bounded table). Fine in steady state; a large first-deploy backlog of expired context takes many batches.
 - The first deploy flushes the backlog of every idle conversation with pending turns (an LLM cost, once).
 - The sweep holds its lock connection for the whole sweep, including the LLM-bound flush.
 - With `AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS=1` the sweep and the turn trigger compete for the single slot.
 - A turn that arrives between the sweep query and the extraction can make a pair be extracted once below N (accepted).
-- On shutdown, queued extractions are dropped and running ones finish within their LLM client timeouts.
+- On shutdown, queued extractions are dropped and running ones keep their thread until their LLM call returns.
 - `memory_pending_turn` has no index on `memory_id` alone (the index is `conversation_id, memory_id, id`), so deleting a memory scans the table.
 - The PGVector neighbour search still reads every row of the collection. The `collection_id` index (migration `pgvidx001`) keeps it to that silo's rows, but there is no HNSW: the embedding column has no fixed dimension. On a timeout, consolidation is skipped and everything is `add`.
 - The Qdrant neighbour search runs one query per candidate.
@@ -395,7 +396,7 @@ Agent export/import does not include memories.
 - **Replacement in `open` memories.** [Consolidation](#consolidation) can delete existing facts, so a user can cause the replacement (deletion) of facts shared with everyone, not only add new ones.
 - **Mitigation: give `read` to exposed agents.** Poisoning and replacement need write. Agents exposed to third parties (public API, customer chatbots) should link `open` memories with `read`, and only trusted agents (internal assistants) with `write` / `read_write`, see [Access per link](#access-per-link).
 - **Inference through the public stream.** On `/call/stream` the `done.memory_update` marker carries `updated_at`, which moves only when an extraction inserts facts, not when [consolidation](#consolidation) finds a duplicate. A caller of a write-only agent that shares an `open` memory can compare the `updated_at` of consecutive markers to infer, noisily and one bit per extraction, whether a fact was already stored. Accepted; do not link sensitive `open` memories to agents exposed to untrusted callers.
-- **Context rows.** After an extraction, the 2 newest turns per key stay in the buffer until the next extraction, the conversation is deleted or excluded, the agent is unlinked, or `context_retention_days` pass without activity. They are only context, never extracted, and their text already exists in the checkpointer: no new exposure.
+- **Context rows.** After an extraction, the 2 newest turns per key stay in the buffer until the next extraction, the conversation is deleted or excluded, the agent is unlinked, or `memory_context_retention_days` pass without activity. They are only context, never extracted, and their text already exists in the checkpointer: no new exposure.
 - **LangSmith.** Extraction calls are not traced; agent traces of an App's LangSmith project do include recalled memory content.
 - **A client can change `external_id` between turns of one conversation**: the history of the earlier id is visible to the extractor writing for the new one.
 - **Quota.** Extraction with a system LLM is not quota-checked beforehand; it is counted afterwards.
@@ -407,8 +408,9 @@ Agent export/import does not include memories.
 
 | Area | Reference |
 |---|---|
-| Memories CRUD (incl. `default_access`, `idle_flush_hours`, `context_retention_days`), reset, default prompt, facts list/edit/delete | [Internal API](../api/internal-api.md#memories) |
-| Agent links (`memories[].access`, `.idle_flush_hours`, `.context_retention_days`, `available_memories[].default_access`) | [Internal API](../api/internal-api.md#agents) |
+| Memories CRUD (incl. `default_access`), reset, default prompt, facts list/edit/delete | [Internal API](../api/internal-api.md#memories) |
+| Agent links (`memories[].access`, `available_memories[].default_access`) | [Internal API](../api/internal-api.md#agents) |
+| Buffer timers (`memory_idle_flush_hours`, `memory_context_retention_days`) | System settings page, [Environment Variables](../reference/environment-variables.md#shared-agent-memory) |
 | `memories`, `exclude_from_memory` | [Public API](../api/public-api.md#shared-memory-parameters) |
 | Variables | [Environment Variables](../reference/environment-variables.md#shared-agent-memory) |
 

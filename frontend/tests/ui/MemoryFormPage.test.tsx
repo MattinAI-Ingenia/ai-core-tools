@@ -18,8 +18,6 @@ const MEMORY = {
   ai_service_id: null,
   recall_k: 7,
   write_every_n_turns: 4,
-  idle_flush_hours: 3,
-  context_retention_days: 21,
   silo_count: 1,
   agent_count: 2,
   create_date: '2026-01-01T00:00:00Z',
@@ -62,7 +60,6 @@ function setup(role: string, path: string, memoryError?: Error, detail: object =
 }
 
 const promptBox = () => screen.getByRole('textbox', { name: new RegExp(tr('memoryForm.extractionPrompt')) });
-const spin = (key: string) => tr(key);
 const recallBox = () => screen.findByRole('spinbutton', { name: new RegExp(tr('memoryForm.recallK')) });
 
 describe('Memory form page', () => {
@@ -141,8 +138,6 @@ describe('Memory form page', () => {
       extraction_prompt: 'Default prompt',
       recall_k: 5,
       write_every_n_turns: 5,
-      idle_flush_hours: 1,
-      context_retention_days: 7,
     }]);
     expect(await screen.findByText('LIST PAGE')).toBeInTheDocument();
   });
@@ -166,45 +161,7 @@ describe('Memory form page', () => {
       extraction_prompt: 'Saved prompt',
       recall_k: 9,
       write_every_n_turns: 4,
-      idle_flush_hours: 3,
-      context_retention_days: 21,
     }]);
-  });
-
-  it('shows the idle flush and retention fields with defaults, limits and help', async () => {
-    setup('editor', '/apps/7/memories/new');
-    const hours = await screen.findByRole('spinbutton', { name: spin('memoryForm.idleFlushHours') });
-    const days = screen.getByRole('spinbutton', { name: spin('memoryForm.contextRetentionDays') });
-    expect(hours).toHaveValue(1);
-    expect(hours).toHaveAttribute('min', '0');
-    expect(hours).toHaveAttribute('max', '48');
-    expect(days).toHaveValue(7);
-    expect(days).toHaveAttribute('min', '3');
-    expect(days).toHaveAttribute('max', '365');
-    expect(screen.getByText(tr('memoryForm.idleFlushHoursHelp'))).toBeInTheDocument();
-    expect(screen.getByText(tr('memoryForm.contextRetentionDaysHelp'))).toBeInTheDocument();
-  });
-
-  it('loads the saved idle flush and retention when editing', async () => {
-    setup('editor', '/apps/7/memories/3');
-    expect(await screen.findByRole('spinbutton', { name: spin('memoryForm.idleFlushHours') })).toHaveValue(3);
-    expect(screen.getByRole('spinbutton', { name: spin('memoryForm.contextRetentionDays') })).toHaveValue(21);
-  });
-
-  it.each([
-    ['idleFlushHours', '49', 'memoryForm.validation.idleFlushHours'],
-    ['idleFlushHours', '', 'memoryForm.validation.idleFlushHours'], // blank is not 0 (off)
-    ['contextRetentionDays', '2', 'memoryForm.validation.contextRetentionDays'],
-  ])('blocks saving and shows the error for an out-of-range or blank %s', async (key, value, errorKey) => {
-    apiMock.updateMemory.mockResolvedValue(DETAIL as never);
-    const { user } = setup('editor', '/apps/7/memories/3');
-    const box = await screen.findByRole('spinbutton', { name: spin(`memoryForm.${key}`) });
-    await user.clear(box);
-    if (value) await user.type(box, value);
-    await user.click(screen.getByRole('button', { name: tr('formActions.update') }));
-    const error = await screen.findByText(tr(errorKey));
-    expect(box).toHaveAttribute('aria-describedby', expect.stringContaining(error.id));
-    expect(apiMock.updateMemory).not.toHaveBeenCalled();
   });
 
   it('hides reset and delete for an editor and shows them to an administrator', async () => {

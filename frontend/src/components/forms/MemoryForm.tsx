@@ -27,7 +27,7 @@ export interface MemoryFormProps {
   readonly readOnly?: boolean;
 }
 
-type FieldKey = 'name' | 'embedding' | 'prompt' | 'recallK' | 'writeEvery' | 'idleFlush' | 'retention';
+type FieldKey = 'name' | 'embedding' | 'prompt' | 'recallK' | 'writeEvery';
 
 const FIELD_IDS: Record<FieldKey, string> = {
   name: 'mem-name',
@@ -35,14 +35,10 @@ const FIELD_IDS: Record<FieldKey, string> = {
   prompt: 'mem-prompt',
   recallK: 'mem-recall-k',
   writeEvery: 'mem-write-every',
-  idleFlush: 'mem-idle-flush',
-  retention: 'mem-retention',
 };
 
-/** A typed integer within [min, max]; blank is invalid (Number('') would be 0). */
-function inRange(raw: string, min: number, max: number): boolean {
-  const v = Number(raw);
-  return raw.trim() !== '' && Number.isInteger(v) && v >= min && v <= max;
+function inRange(v: number, min: number, max: number): boolean {
+  return Number.isInteger(v) && v >= min && v <= max;
 }
 
 function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly = false }: MemoryFormProps) {
@@ -59,8 +55,6 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
   const [prompt, setPrompt] = useState(memory?.extraction_prompt ?? '');
   const [recallK, setRecallK] = useState(String(memory?.recall_k ?? 5));
   const [writeEvery, setWriteEvery] = useState(String(memory?.write_every_n_turns ?? 5));
-  const [idleFlush, setIdleFlush] = useState(String(memory?.idle_flush_hours ?? 1));
-  const [retention, setRetention] = useState(String(memory?.context_retention_days ?? 7));
 
   const [embeddings, setEmbeddings] = useState<EmbeddingService[]>([]);
   const [aiServices, setAiServices] = useState<AIService[]>([]);
@@ -89,7 +83,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
   }, [appId, isEditing]);
 
   // Unsaved changes = values differ from the ones the form opened with (the preloaded default is not a change).
-  const snapshot = JSON.stringify({ name, description, scope, defaultAccess, vectorDb, embeddingId, aiServiceId, prompt, recallK, writeEvery, idleFlush, retention });
+  const snapshot = JSON.stringify({ name, description, scope, defaultAccess, vectorDb, embeddingId, aiServiceId, prompt, recallK, writeEvery });
   const [initialSnapshot, setInitialSnapshot] = useState(isEditing ? snapshot : '');
   useEffect(() => {
     if (defaultPromptLoaded) setInitialSnapshot((prev) => (prev === '' ? snapshot : prev));
@@ -106,10 +100,8 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
   if (!embeddingId) errors.embedding = t('memoryForm.validation.embeddingRequired');
   const trimmedPrompt = prompt.trim();
   if (!trimmedPrompt || trimmedPrompt.length > MAX_PROMPT) errors.prompt = t('memoryForm.validation.promptInvalid');
-  if (!inRange(recallK, 1, 20)) errors.recallK = t('memoryForm.validation.recallK');
-  if (!inRange(writeEvery, 1, 100)) errors.writeEvery = t('memoryForm.validation.writeEvery');
-  if (!inRange(idleFlush, 0, 48)) errors.idleFlush = t('memoryForm.validation.idleFlushHours');
-  if (!inRange(retention, 3, 365)) errors.retention = t('memoryForm.validation.contextRetentionDays');
+  if (!inRange(Number(recallK), 1, 20)) errors.recallK = t('memoryForm.validation.recallK');
+  if (!inRange(Number(writeEvery), 1, 100)) errors.writeEvery = t('memoryForm.validation.writeEvery');
   const shown = submitAttempted ? errors : {};
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -135,8 +127,6 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
         extraction_prompt: trimmedPrompt,
         recall_k: Number(recallK),
         write_every_n_turns: Number(writeEvery),
-        idle_flush_hours: Number(idleFlush),
-        context_retention_days: Number(retention),
       });
     } catch (err) {
       setServerError(err instanceof Error && err.message ? err.message : t('memoriesPage.saveFailed'));
@@ -291,34 +281,6 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
           disabled={isSubmitting}
         readOnly={readOnly}
           error={shown.writeEvery}
-        />
-        <FormField
-          id="mem-idle-flush"
-          type="number"
-          label={t('memoryForm.idleFlushHours')}
-          helpText={t('memoryForm.idleFlushHoursHelp')}
-          min={0}
-          max={48}
-          step={1}
-          value={idleFlush}
-          onChange={(e) => setIdleFlush(e.target.value)}
-          disabled={isSubmitting}
-          readOnly={readOnly}
-          error={shown.idleFlush}
-        />
-        <FormField
-          id="mem-retention"
-          type="number"
-          label={t('memoryForm.contextRetentionDays')}
-          helpText={t('memoryForm.contextRetentionDaysHelp')}
-          min={3}
-          max={365}
-          step={1}
-          value={retention}
-          onChange={(e) => setRetention(e.target.value)}
-          disabled={isSubmitting}
-          readOnly={readOnly}
-          error={shown.retention}
         />
       </div>
 

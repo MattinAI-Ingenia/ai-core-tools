@@ -24,8 +24,6 @@ class Memory(Base):
         CheckConstraint('recall_k BETWEEN 1 AND 20', name='ck_memory_recall_k'),
         CheckConstraint("scope IN ('user','open')", name='ck_memory_scope'),
         CheckConstraint("default_access IN ('read','write','read_write')", name='ck_memory_default_access'),
-        CheckConstraint('idle_flush_hours BETWEEN 0 AND 48', name='ck_memory_idle_flush_hours'),
-        CheckConstraint('context_retention_days BETWEEN 3 AND 365', name='ck_memory_context_retention_days'),
     )
 
     memory_id = Column(Integer, primary_key=True)
@@ -41,8 +39,6 @@ class Memory(Base):
                            nullable=True, index=True)
     extraction_prompt = Column(Text, nullable=False)
     write_every_n_turns = Column(Integer, nullable=False, default=5, server_default=text('5'))
-    idle_flush_hours = Column(Integer, nullable=False, default=1, server_default=text('1'))  # 0 = idle flush off; links with NULL inherit it
-    context_retention_days = Column(Integer, nullable=False, default=7, server_default=text('7'))
     recall_k = Column(Integer, nullable=False, default=5, server_default=text('5'))
     default_access = Column(String(10), nullable=False, default='read_write', server_default='read_write')  # read | write | read_write; inherited by links with access NULL
     create_date = Column(DateTime, default=datetime.now)
@@ -65,10 +61,6 @@ class AgentMemory(Base):
                         name='ck_agent_memory_write_every_n_turns'),
         CheckConstraint("access IS NULL OR access IN ('read','write','read_write')",
                         name='ck_agent_memory_access'),
-        CheckConstraint('idle_flush_hours IS NULL OR idle_flush_hours BETWEEN 0 AND 48',
-                        name='ck_agent_memory_idle_flush_hours'),
-        CheckConstraint('context_retention_days IS NULL OR context_retention_days BETWEEN 3 AND 365',
-                        name='ck_agent_memory_context_retention_days'),
     )
     agent_id = Column(Integer, ForeignKey('Agent.agent_id', ondelete='CASCADE'), primary_key=True)
     memory_id = Column(Integer, ForeignKey('Memory.memory_id', ondelete='CASCADE'), primary_key=True, index=True)
@@ -77,8 +69,6 @@ class AgentMemory(Base):
     recall_k = Column(Integer, nullable=True)
     write_every_n_turns = Column(Integer, nullable=True)
     access = Column(String(10), nullable=True)  # read | write | read_write
-    idle_flush_hours = Column(Integer, nullable=True)
-    context_retention_days = Column(Integer, nullable=True)
 
     agent = relationship('Agent', foreign_keys=[agent_id], back_populates='memory_associations')
     memory = relationship('Memory', foreign_keys=[memory_id], back_populates='agent_associations')

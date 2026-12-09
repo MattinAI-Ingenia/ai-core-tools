@@ -9,7 +9,6 @@ import logging
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select, text
@@ -17,14 +16,13 @@ from sqlalchemy import select, text
 from db.database import SessionLocal, engine
 from models.agent import Agent
 from models.ai_service import AIService
-from models.app import App
 from models.conversation import Conversation
 from models.memory import AgentMemory, Memory, MemoryPendingTurn
+from models.system_setting import SystemSetting
 from repositories.memory_repository import MemoryRepository
 from services import memory_sweep_worker
 from services import memory_write_service as mws
 from services.memory_sweep_worker import SWEEP_LOCK_KEY
-from tests.factories import AgentFactory, configure_factories
 from tests.integration.services.test_memory_write_service import (  # noqa: F401  (fixtures are used by name)
     SENTINEL, FakeLLM, _add, _context, _ctx, _propagate_logs, _resolved, _rows, _unprocessed, _update, fakes, world,
 )
@@ -61,10 +59,6 @@ def _age(conv, age):
     _update(MemoryPendingTurn, MemoryPendingTurn.conversation_id, conv, create_date=_now() - age)
 
 
-def _of(conv):
-    return SimpleNamespace(conv=conv)
-
-
 def _new_conv(w, agent_id=None):
     s = SessionLocal()
     try:
@@ -76,36 +70,32 @@ def _new_conv(w, agent_id=None):
         s.close()
 
 
-def _other_agent_conv(w, **link):
-    """Another agent of the same App with the same memory (``w.m3``) linked with ``link`` overrides, plus its conversation."""
+def _candidates(*convs, hours=1):
     s = SessionLocal()
     try:
-        configure_factories(s)
-        agent = AgentFactory(app=s.get(App, w.app), ai_service=s.get(AIService, w.ai), has_memory=True)
-        s.flush()
-        s.add(AgentMemory(agent_id=agent.agent_id, memory_id=w.m3, description="d", **link))
-        conv = Conversation(agent_id=agent.agent_id, user_id=w.owner, session_id=f"other_{time.monotonic_ns()}")
-        s.add(conv)
-        s.commit()
-        return conv.conversation_id
-    finally:
-        s.close()
-
-
-def _candidates(*convs):
-    s = SessionLocal()
-    try:
-        pairs = MemoryRepository.list_idle_flush_candidates(s)
+        pairs = MemoryRepository.list_idle_flush_candidates(s, hours)
         s.rollback()
     finally:
         s.close()
     return [p for p in pairs if p[0] in convs]
 
 
-def _expire_all():
+def _expire_all(days=7):
     """Run the retention batches the way ``sweep_once`` does (without the lock and the flush phase)."""
-    while memory_sweep_worker._expire_batch() >= memory_sweep_worker._BATCH:
+    while memory_sweep_worker._expire_batch(days) >= memory_sweep_worker._BATCH:
         pass
+
+
+def _set_system_setting(key, value):
+    """Store (or with None remove) a system setting override in the database, as the System settings page does."""
+    s = SessionLocal()
+    try:
+        s.query(SystemSetting).filter(SystemSetting.key == key).delete()
+        if value is not None:
+            s.add(SystemSetting(key=key, value=str(value), type="integer", category="memory"))
+        s.commit()
+    finally:
+        s.close()
 
 
 def _delete_link(w):
@@ -148,9 +138,9 @@ def _clean_executor():
 def test_sweep_queries_run_and_lock_is_released(test_engine, no_flush):
     s = SessionLocal()
     try:
-        assert isinstance(MemoryRepository.list_idle_flush_candidates(s), list)
+        assert isinstance(MemoryRepository.list_idle_flush_candidates(s, 1), list)
         s.rollback()
-        assert isinstance(MemoryRepository.delete_expired_context(s, 10), int)
+        assert isinstance(MemoryRepository.delete_expired_context(s, 10, 7), int)
         s.rollback()
     finally:
         s.close()
@@ -173,15 +163,27 @@ def test_retention_deletes_only_context_rows(world):  # AC-11
     assert {r.id for r in rows} == before and len(rows) == 3 and all(r.processed_at is None for r in rows)
 
 
-def test_retention_uses_the_effective_days_of_each_link(world):  # AC-12
+def test_retention_uses_the_given_days(world):  # AC-12
     w = world
-    inheriting = w.conv  # memory: 7 days
-    overriding = _other_agent_conv(w, context_retention_days=30)
-    for conv in (inheriting, overriding):
-        _seed(conv, w.m3, ctx=2, age=10 * DAY)
-    _expire_all()
-    assert _rows(_of(inheriting), w.m3) == []
-    assert len(_rows(_of(overriding), w.m3)) == 2
+    _seed(w.conv, w.m3, ctx=2, age=10 * DAY)
+    _expire_all(days=30)
+    assert len(_rows(w, w.m3)) == 2
+    _expire_all(days=7)
+    assert _rows(w, w.m3) == []
+
+
+def test_sweep_applies_the_system_setting_from_the_database(world, no_flush, caplog):  # AC-12
+    w = world
+    _seed(w.conv, w.m3, ctx=2, age=10 * DAY)
+    _set_system_setting("memory_context_retention_days", 30)  # what the System settings page stores
+    try:
+        with caplog.at_level(logging.INFO):
+            assert asyncio.run(memory_sweep_worker.sweep_once()) is True
+        assert len(_rows(w, w.m3)) == 2 and "context_retention_days=30" in caplog.text
+    finally:
+        _set_system_setting("memory_context_retention_days", None)
+    asyncio.run(memory_sweep_worker.sweep_once())  # back to the default 7 days
+    assert _rows(w, w.m3) == []
 
 
 @pytest.mark.parametrize("case", ["kill_switch", *BREAKERS])
@@ -210,9 +212,9 @@ def test_retention_runs_in_batches_until_done(world, monkeypatch, no_flush):  # 
     calls = []
     real = MemoryRepository.delete_expired_context
 
-    def counting(db, batch):
+    def counting(db, batch, days):
         calls.append(batch)
-        return real(db, batch)
+        return real(db, batch, days)
 
     monkeypatch.setattr(MemoryRepository, "delete_expired_context", staticmethod(counting))
     assert asyncio.run(memory_sweep_worker.sweep_once()) is True
@@ -226,12 +228,12 @@ def test_retention_skips_locked_rows_without_waiting(world):  # AC-14
     s2 = SessionLocal()
     try:
         s2.execute(select(MemoryPendingTurn.id).where(MemoryPendingTurn.id == locked).with_for_update())
-        memory_sweep_worker._expire_batch()  # without SKIP LOCKED it would hit the 2 s lock_timeout and raise
+        memory_sweep_worker._expire_batch(7)  # without SKIP LOCKED it would hit the 2 s lock_timeout and raise
         assert [r.id for r in _rows(w, w.m3)] == [locked]
     finally:
         s2.rollback()
         s2.close()
-    memory_sweep_worker._expire_batch()
+    memory_sweep_worker._expire_batch(7)
     assert _rows(w, w.m3) == []
 
 
@@ -253,19 +255,11 @@ def test_candidate_only_after_the_idle_hours(world):  # AC-17
     assert _candidates(w.conv) == [(w.conv, w.m3)]
 
 
-@pytest.mark.parametrize("memory_hours,link_hours,age,expected", [
-    (1, 3, 2 * H, False),   # the link's 3 h wins over the memory's 1 h
-    (1, 3, 4 * H, True),
-    (0, None, 100 * H, False),  # memory off
-    (1, 0, 100 * H, False),     # link off over a memory that is on
-    (0, 2, 3 * H, True),        # link on over a memory that is off
-])
-def test_effective_idle_hours(world, memory_hours, link_hours, age, expected):  # AC-18
+@pytest.mark.parametrize("hours,age,expected", [(1, 2 * H, True), (3, 2 * H, False), (3, 4 * H, True)])
+def test_candidates_use_the_given_hours(world, hours, age, expected):  # AC-18
     w = world
-    _update(Memory, Memory.memory_id, w.m3, idle_flush_hours=memory_hours)
-    _update(AgentMemory, AgentMemory.memory_id, w.m3, idle_flush_hours=link_hours)
     _seed(w.conv, w.m3, complete=3, age=age)
-    assert (_candidates(w.conv) == [(w.conv, w.m3)]) is expected
+    assert (_candidates(w.conv, hours=hours) == [(w.conv, w.m3)]) is expected
 
 
 @pytest.mark.parametrize("how", list(BREAKERS))
@@ -370,7 +364,7 @@ def test_full_sweep_flushes_and_logs_one_line(world, fakes, kill_switch_on, monk
     _seed(w.conv, w.m3, complete=2, age=2 * H)
     real = MemoryRepository.list_idle_flush_candidates
     monkeypatch.setattr(MemoryRepository, "list_idle_flush_candidates",
-                        staticmethod(lambda db: [p for p in real(db) if p[0] == w.conv]))
+                        staticmethod(lambda db, hours: [p for p in real(db, hours) if p[0] == w.conv]))
     with caplog.at_level(logging.INFO):
         assert asyncio.run(memory_sweep_worker.sweep_once()) is True
     assert fakes.store.all_facts() == ["likes tea"] and _unprocessed(w, w.m3) == []
@@ -399,7 +393,7 @@ def test_lock_holder_is_idle_while_the_sweep_works(test_engine, no_flush, monkey
                "WHERE l.locktype = 'advisory' AND l.classid = :hi AND l.objid = :lo AND l.objsubid = 1")
     states = []
 
-    def peek():
+    def peek(_days):
         s = SessionLocal()
         try:
             states.extend(s.execute(sql, {"hi": SWEEP_LOCK_KEY >> 32, "lo": SWEEP_LOCK_KEY & 0xFFFFFFFF}).scalars())
@@ -415,7 +409,7 @@ def test_lock_holder_is_idle_while_the_sweep_works(test_engine, no_flush, monkey
 def test_stopping_the_worker_mid_sweep_releases_the_lock(test_engine, no_flush, monkeypatch):  # AC-9
     started = threading.Event()
 
-    def slow_batch():
+    def slow_batch(_days):
         started.set()
         time.sleep(0.5)
         return 0

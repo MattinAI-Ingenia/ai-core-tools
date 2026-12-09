@@ -40,6 +40,18 @@ settings:
     category: "services"
     description: "Days before an AI, embedding or sandbox service's end-of-service date during which it is shown as deprecated. 0 = no deprecated phase."
 
+  memory_idle_flush_hours:
+    value: "1"
+    type: "integer"
+    category: "memory"
+    description: "Agent memory: hours without activity after which a conversation's pending turns are memorized even below the memory's N (also retries skipped or failed extractions). 0 = off. Range 0-48, read on every hourly sweep."
+
+  memory_context_retention_days:
+    value: "7"
+    type: "integer"
+    category: "memory"
+    description: "Agent memory: days without activity after which the context turns kept per conversation for the next extraction are deleted. Range 3-365, read on every hourly sweep."
+
 # System (platform) skill packages, seeded create-if-missing on startup by
 # backend/services/system_skills_seeder.py. `path` is relative to backend/system_skills/.
 skills:
