@@ -34,7 +34,7 @@ STORE = "services.memory_silo_service._get_vector_store"
 
 def _failing_store():
     store = MagicMock()
-    store.delete_collection.side_effect = RuntimeError("boom")
+    store.delete_tenant.side_effect = store.delete_collection.side_effect = RuntimeError("boom")
     return store
 
 

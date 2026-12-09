@@ -108,7 +108,7 @@ def test_external_silo_name_uses_hash_prefix_only():
 
 
 def silo(i):
-    return SimpleNamespace(silo_id=i, vector_db_type="PGVECTOR", embedding_service=None)
+    return SimpleNamespace(silo_id=i, memory_id=1, vector_db_type="PGVECTOR", embedding_service=None)
 
 
 def test_purge_isolates_failures_and_keeps_failed_row():
@@ -155,25 +155,25 @@ def test_pgvector_drop_uses_sql_not_a_store():
     assert repo.drop_pgvector_collection.call_count == 2 and inv.call_count == 2
 
 
-@pytest.mark.parametrize("ret,exc", [(True, None), (False, None), (None, _Qdrant404())])
-def test_qdrant_drop_is_idempotent_and_missing_collection_is_success(ret, exc):
+@pytest.mark.parametrize("exc", [None, _Qdrant404()])
+def test_qdrant_drop_deletes_the_tenant_and_missing_collection_is_success(exc):
     store = MagicMock()
-    store.delete_collection.return_value = ret
-    store.delete_collection.side_effect = exc
-    snap_silo = SimpleNamespace(silo_id=5, vector_db_type="QDRANT", embedding_service=None)
+    store.delete_tenant.side_effect = exc
+    snap_silo = SimpleNamespace(silo_id=5, memory_id=9, vector_db_type="QDRANT", embedding_service=None)
     with patch(f"{SVC}._get_vector_store", return_value=store), patch(f"{SVC}._invalidate_cache"), \
             patch(f"{SVC}.MemoryRepository") as repo:
         repo.silo_exists.return_value = True
         res = MemorySiloService.purge_silos(MagicMock(), [snap_silo])
     assert res.complete and not res.failed_ids
     store.collection_exists.assert_not_called()
-    assert store.delete_collection.call_count == 1
+    store.delete_tenant.assert_called_once_with("memory_9", "5")  # the memory's shared collection: never dropped
+    store.delete_collection.assert_not_called()
 
 
 def test_qdrant_outage_fails_closed_and_keeps_row():
     store = MagicMock()
-    store.delete_collection.side_effect = ConnectionError('down')
-    qsilo = SimpleNamespace(silo_id=3, vector_db_type='QDRANT', embedding_service=None)
+    store.delete_tenant.side_effect = ConnectionError('down')
+    qsilo = SimpleNamespace(silo_id=3, memory_id=1, vector_db_type='QDRANT', embedding_service=None)
     with patch(f'{SVC}._get_vector_store', return_value=store), patch(f'{SVC}.MemoryRepository') as repo:
         repo.silo_exists.return_value = True
         res = MemorySiloService.purge_silos(MagicMock(), [qsilo])
@@ -195,8 +195,8 @@ def test_non_404_errors_fail_the_silo():
     store = MagicMock()
     err = RuntimeError("boom")
     err.status_code = 500
-    store.delete_collection.side_effect = err
-    qsilo = SimpleNamespace(silo_id=1, vector_db_type="QDRANT", embedding_service=None)
+    store.delete_tenant.side_effect = err
+    qsilo = SimpleNamespace(silo_id=1, memory_id=1, vector_db_type="QDRANT", embedding_service=None)
     with patch(f"{SVC}._get_vector_store", return_value=store), patch(f"{SVC}.MemoryRepository") as repo:
         repo.silo_exists.return_value = True
         res = MemorySiloService.purge_silos(MagicMock(), [qsilo])
@@ -240,6 +240,40 @@ def test_reset_and_delete_memory_scope_by_app():
         MemorySiloService.reset_memory(MagicMock(), m)
         MemorySiloService.delete_memory_silos(MagicMock(), m)
         assert all(c.args[1:] == (1, 7) for c in repo.list_silos_for_memory.call_args_list)
+
+
+def qmem():
+    return SimpleNamespace(memory_id=4, app_id=7, vector_db_type="QDRANT")
+
+
+@pytest.mark.parametrize("exc,complete", [(None, True), (_Qdrant404(), True), (ConnectionError("down"), False)])
+def test_delete_memory_silos_drops_the_shared_qdrant_collection(exc, complete):
+    store = MagicMock()
+    store.delete_collection.side_effect = exc
+    with patch(f"{SVC}._get_vector_store", return_value=store), patch(f"{SVC}.MemoryRepository") as repo:
+        repo.list_silos_for_memory.return_value = []
+        res = MemorySiloService.delete_memory_silos(MagicMock(), qmem())
+    store.delete_collection.assert_called_once_with("memory_4")
+    assert res.complete is complete and res.failed_ids == []  # a failed drop is retryable, never silent
+
+
+def test_delete_memory_silos_keeps_the_collection_when_a_silo_failed_and_on_reset():
+    store = MagicMock()
+    with patch(f"{SVC}._get_vector_store", return_value=store), patch(f"{SVC}.MemoryRepository") as repo, \
+            patch.object(MemorySiloService, "purge_silos", return_value=PurgeResult(failed_ids=[3])):
+        repo.list_silos_for_memory.return_value = []
+        assert not MemorySiloService.delete_memory_silos(MagicMock(), qmem()).complete
+    with patch(f"{SVC}._get_vector_store", return_value=store), patch(f"{SVC}.MemoryRepository") as repo:
+        repo.list_silos_for_memory.return_value = []
+        MemorySiloService.reset_memory(MagicMock(), qmem())
+    store.delete_collection.assert_not_called()
+
+
+def test_delete_memory_silos_pgvector_drops_no_shared_collection():
+    with patch(f"{SVC}._get_vector_store") as gvs, patch(f"{SVC}.MemoryRepository") as repo:
+        repo.list_silos_for_memory.return_value = []
+        assert MemorySiloService.delete_memory_silos(MagicMock(), mem("open")).complete
+    gvs.assert_not_called()
 
 
 def test_snapshot_failure_returns_all_failed_instead_of_raising():

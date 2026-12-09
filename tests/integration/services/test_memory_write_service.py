@@ -1442,3 +1442,38 @@ def test_paused_rows_of_a_link_losing_write_are_purged_and_resume_is_a_noop(worl
     finally:
         s.close()
     assert _rows(w, w.m3) == [] and calls == []
+
+
+# ---- Qdrant: one collection per memory, keys partitioned by silo_key ------------------------------------
+
+def test_qdrant_keys_share_one_collection_and_stay_isolated(world, fakes, monkeypatch):
+    from qdrant_client import QdrantClient
+    from services.memory_silo_service import MemorySiloService
+    from tools.vector_stores.qdrant_store import QdrantStore
+
+    w = world
+    _update(Memory, Memory.memory_id, w.m3, vector_db_type="QDRANT")
+    qs = QdrantStore.__new__(QdrantStore)
+    qs.client = QdrantClient(location=":memory:")
+    monkeypatch.setattr(mws, "_get_vector_store", lambda **kw: qs)
+    monkeypatch.setattr("services.memory_silo_service._get_vector_store", lambda **kw: qs)
+    fakes.llm.answer = lambda msgs: json.dumps({"facts": ["likes tea" if "ua0" in _human(msgs) else "likes coffee"]})
+    A, B = "a" * 64, "b" * 64
+    _add(w, w.m3, 3, ext=A, user_text="ua")
+    mws._extract_conversation(w.conv)
+    _add(w, w.m3, 3, ext=B, user_text="ub")
+    mws._extract_conversation(w.conv)
+
+    assert [c.name for c in qs.client.get_collections().collections] == [f"memory_{w.m3}"]
+    # B's neighbour search never sees A's fact: two extractions, no consolidation call
+    assert len(fakes.llm.calls) == 2
+    s = SessionLocal()
+    try:
+        silos = {sl.external_id: sl.silo_id for sl in s.query(Silo).filter(Silo.memory_id == w.m3)}
+        facts = {k: [t for _i, t, _m in MemorySiloService.list_facts(s, w.m3, sid, "QDRANT", 10, None)[0]]
+                 for k, sid in silos.items()}
+        assert facts == {A: ["likes tea"], B: ["likes coffee"]}
+        assert MemorySiloService.delete_memory_silos(s, s.get(Memory, w.m3)).complete
+    finally:
+        s.close()
+    assert qs.client.get_collections().collections == []  # deleting the memory drops its collection

@@ -348,7 +348,9 @@ def test_find_neighbours_qdrant_dedupes_in_first_appearance_order():  # AC-12
             patch.object(mws.MemoryRepository, "search_pgvector_facts") as pg:
         got = mws._find_neighbours(MagicMock(), 1, 2, _KEY, [[1.0], [2.0]], "QDRANT")
     assert got == (7, [("a", "A", "2026-01-01"), ("b", "B", None), ("c", "C", None)], False)
-    assert [c.args for c in store.search_by_vector.call_args_list] == [("silo_7", [1.0], 5), ("silo_7", [2.0], 5)]
+    # the memory's shared collection, this silo's tenant only
+    assert [(c.args, c.kwargs) for c in store.search_by_vector.call_args_list] == [
+        (("memory_1", [1.0], 5), {"tenant": "7"}), (("memory_1", [2.0], 5), {"tenant": "7"})]
     pg.assert_not_called()
 
 
