@@ -71,3 +71,47 @@ def test_blank_description_becomes_none():
     assert _create(description="   ").description is None
     assert _create(description="  x ").description == "x"
     assert MemoryUpdateSchema(description="   ").description is None
+
+
+# ---- fact cap fields (max_facts / cap_strategy) ----
+
+def test_cap_defaults():  # AC-4
+    m = _create()
+    assert (m.max_facts, m.cap_strategy) == (None, "oldest")
+
+
+@pytest.mark.parametrize("value", [10, 1000])
+def test_max_facts_bounds_accepted(value):  # AC-4
+    assert _create(max_facts=value).max_facts == value
+    assert MemoryUpdateSchema(max_facts=value).max_facts == value
+
+
+@pytest.mark.parametrize("strategy", ["oldest", "merge_oldest", "llm_forget"])
+def test_cap_strategies_accepted(strategy):  # AC-4
+    assert _create(cap_strategy=strategy).cap_strategy == strategy
+    assert MemoryUpdateSchema(cap_strategy=strategy).cap_strategy == strategy
+
+
+@pytest.mark.parametrize("bad", [9, 1001, 10.5, "abc"])
+def test_max_facts_rejects_bad_values(bad):  # AC-4
+    with pytest.raises(ValidationError):
+        _create(max_facts=bad)
+    with pytest.raises(ValidationError):
+        MemoryUpdateSchema(max_facts=bad)
+
+
+def test_cap_strategy_rejects_unknown():  # AC-4
+    with pytest.raises(ValidationError):
+        _create(cap_strategy="lru")
+    with pytest.raises(ValidationError):
+        MemoryUpdateSchema(cap_strategy="lru")
+
+
+def test_update_distinguishes_null_max_facts():  # AC-4
+    assert "max_facts" not in MemoryUpdateSchema().model_fields_set
+    explicit = MemoryUpdateSchema(max_facts=None)
+    assert "max_facts" in explicit.model_fields_set and explicit.max_facts is None
+
+
+def test_update_cap_strategy_null_is_valid():  # AC-4
+    assert MemoryUpdateSchema(cap_strategy=None).cap_strategy is None
