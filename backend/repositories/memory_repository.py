@@ -15,10 +15,6 @@ from tools.memory.settings import WRITE_ACCESS
 # Namespace (first int4 key) of the per-silo advisory lock shared by purge/reset and the memory writer.
 MEMORY_SILO_LOCK_NS = 0x4D454D53
 
-# Processed turns kept per (conversation, memory, silo key) as extraction context (rows with ``processed_at`` set).
-# Fixed value, not configurable.
-MEMORY_CONTEXT_TURNS = 2
-
 # k nearest facts of a PGVector collection for several precomputed vectors, in ONE statement. MATERIALIZED makes the
 # collection's rows be scanned once even though the LATERAL runs per vector: the WHERE rides the collection_id B-tree
 # index (migration pgvidx001; PGVectorStore._ensure_collection_index on a fresh install). Tables and columns must stay
@@ -626,27 +622,27 @@ class MemoryRepository:
     @staticmethod
     def retire_processed(
         db: Session, conversation_id: int, memory_id: int, silo_user_id: Optional[int],
-        external_id: Optional[str], ids: List[int],
+        external_id: Optional[str], ids: List[int], context_turns: int,
     ) -> None:
-        """Success path of an extraction (no commit): drop the silo key's old context rows, keep the newest
-        ``MEMORY_CONTEXT_TURNS`` of ``ids`` as context (``processed_at`` set) and delete the rest.
+        """Success path of an extraction (no commit): of the silo key's context rows plus the processed ``ids``, the
+        newest ``context_turns`` stay as context (``processed_at`` set) and the rest are deleted. Old context rows
+        are counted too: a batch smaller than ``context_turns`` keeps the older context instead of dropping it.
 
         The old context rows were not locked by the caller: SKIP LOCKED avoids a lock-order inversion (deadlock)
         with purges/cascades that lock them first; a skipped row is being deleted by that purge anyway."""
-        old_context = select(MemoryPendingTurn.id).where(
+        old_context = db.execute(select(MemoryPendingTurn.id).where(
             MemoryPendingTurn.conversation_id == conversation_id,
             MemoryPendingTurn.memory_id == memory_id,
             MemoryPendingTurn.silo_user_id.is_not_distinct_from(silo_user_id),
             MemoryPendingTurn.external_id.is_not_distinct_from(external_id),
             MemoryPendingTurn.processed_at.isnot(None),
-        ).with_for_update(skip_locked=True)
-        db.execute(delete(MemoryPendingTurn).where(MemoryPendingTurn.id.in_(old_context))
-                   .execution_options(synchronize_session=False))
-        keep = sorted(ids, reverse=True)[:MEMORY_CONTEXT_TURNS]
-        if keep:
-            db.execute(update(MemoryPendingTurn).where(MemoryPendingTurn.id.in_(keep))
+        ).order_by(MemoryPendingTurn.id).with_for_update(skip_locked=True)).scalars().all()  # id order, as lock_existing_pending
+        keep = set(sorted([*old_context, *ids], reverse=True)[:max(0, context_turns)])
+        new_context = [i for i in ids if i in keep]
+        if new_context:
+            db.execute(update(MemoryPendingTurn).where(MemoryPendingTurn.id.in_(new_context))
                        .values(processed_at=func.now()).execution_options(synchronize_session=False))
-        rest = [i for i in ids if i not in keep]
+        rest = [i for i in (*old_context, *ids) if i not in keep]
         if rest:
             db.execute(delete(MemoryPendingTurn).where(MemoryPendingTurn.id.in_(rest))
                        .execution_options(synchronize_session=False))

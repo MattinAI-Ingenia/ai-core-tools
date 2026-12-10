@@ -17,8 +17,9 @@ Nothing holds a row lock or a transaction while the LLM runs, so reset / unlink 
     AD-8 shared silo lock with the PRECOMPUTED vectors (no embedding call under the lock; the only network call left
     is the vector-store write, with a short client timeout), retire those rows, commit.
 
-Retiring: the key's previous context rows and all but the 2 newest rows are deleted; the 2 newest stay as context
-rows (``processed_at`` set), passed to the next extraction inside ``<context>`` and never extracted again. Each
+Retiring: of the key's previous context rows plus the processed rows, the newest ``Memory.context_turns`` (default 2,
+0 = none) stay as context rows (``processed_at`` set) and the rest are deleted; a batch smaller than that keeps the
+older context. Context rows are passed to the next extraction inside ``<context>`` and never extracted again. Each
 ``User:`` line carries the turn's date ``[YYYY-MM-DD]`` and each group receives only the context of its own key.
 
 The buffer is also extracted by the idle sweep (``memory_sweep_worker``): pairs idle past the system setting
@@ -77,7 +78,7 @@ from models.embedding_service import EmbeddingService
 from models.conversation import Conversation
 from repositories.app_collaboration_repository import AppCollaborationRepository
 from repositories.internal_chat_repository import set_local_timeouts
-from repositories.memory_repository import MEMORY_CONTEXT_TURNS, MemoryRepository
+from repositories.memory_repository import MemoryRepository
 from repositories.user_repository import UserRepository
 from services.agent_execution_context import _quota_user_id
 from services.memory_silo_service import MemorySiloService, SiloKey, _is_qdrant
@@ -391,12 +392,12 @@ def build_extraction_messages(extraction_prompt: str, rows: List[Any],
             HumanMessage(content=build_conversation_block(rows, context_rows=context_rows))]
 
 
-def _context_by_key(rows: List[Any]) -> Dict[Tuple[Optional[int], Optional[str]], List[Any]]:
-    """Group context rows (ascending id) by silo key, keeping the last ``MEMORY_CONTEXT_TURNS`` of each."""
+def _context_by_key(rows: List[Any], keep: int) -> Dict[Tuple[Optional[int], Optional[str]], List[Any]]:
+    """Group context rows (ascending id) by silo key, keeping the last ``keep`` of each (0 = none)."""
     out: Dict[Tuple[Optional[int], Optional[str]], List[Any]] = {}
     for r in rows:
         out.setdefault((r.silo_user_id, r.external_id), []).append(r)
-    return {k: v[-MEMORY_CONTEXT_TURNS:] for k, v in out.items()}
+    return {k: v[max(0, len(v) - keep):] for k, v in out.items() if keep > 0}
 
 
 def _normalise_fact(fact: str) -> str:
@@ -496,7 +497,7 @@ def _extract_conversation(conversation_id: int, idle_memory_ids: frozenset = fro
                                                         if assoc.write_every_n_turns is not None
                                                         else m.write_every_n_turns), app_id=m.app_id, scope=m.scope,
             extraction_prompt=m.extraction_prompt, vector_db_type=m.vector_db_type, description=m.description,
-            ai_service_id=m.ai_service_id, embedding_service_id=m.embedding_service_id)
+            ai_service_id=m.ai_service_id, embedding_service_id=m.embedding_service_id, context_turns=m.context_turns)
             for assoc, m in MemoryRepository.list_active_associations(db, agent_id, app_id)
             if can_write(effective_access(assoc.access, m.default_access))]
         db.commit()  # no transaction open from here on, except inside a short step
@@ -554,7 +555,8 @@ def _extract_memory(db: Any, conversation_id: int, agent_id: int, agent_service_
             db.rollback()
             return _log("below_threshold", start=start, **ctxlog)
         context = _context_by_key(
-            [_snapshot(r) for r in MemoryRepository.read_context_turns(db, conversation_id, memory_id)])
+            [_snapshot(r) for r in MemoryRepository.read_context_turns(db, conversation_id, memory_id)],
+            memory.context_turns)
 
         embedding_service = db.get(EmbeddingService, memory.embedding_service_id)
         if embedding_service is None:  # the memory was deleted meanwhile
@@ -791,7 +793,7 @@ def _write_group(db: Any, memory: Any, key: SiloKey, ids: List[int], facts: List
                     # sorted: one lock order for concurrent writers of the same silo (no deadlock)
                     n_deleted = sum(MemoryRepository.delete_pgvector_fact(db, silo_id, x) for x in sorted(delete_ids))
         MemoryRepository.retire_processed(
-            db, conversation_id, memory.memory_id, key.user_id, key.external_id, alive)
+            db, conversation_id, memory.memory_id, key.user_id, key.external_id, alive, memory.context_turns)
         db.commit()
         return "written", silo_id, n_deleted
     except Exception:

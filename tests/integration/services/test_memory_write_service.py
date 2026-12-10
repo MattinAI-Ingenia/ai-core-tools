@@ -786,6 +786,64 @@ def test_context_is_per_key(world, fakes):  # AC-6
     assert "ua1" in ctx and "ua2" in ctx and "ub" not in call_a
 
 
+def _texts(rows):
+    return [r.user_text for r in rows]
+
+
+def test_small_batches_never_shrink_the_context(world, fakes):
+    """Batches smaller than context_turns (N=1 here) keep the older context: once K turns were processed there are
+    always exactly the last K, and the next extraction receives all of them."""
+    w = world
+    _update(Memory, Memory.memory_id, w.m3, context_turns=4, write_every_n_turns=1)
+    for i in range(7):
+        _add(w, w.m3, 1, start=i)
+        mws._extract_conversation(w.conv)
+        assert _texts(_context(w, w.m3)) == [f"u{j}" for j in range(max(0, i - 3), i + 1)]
+        assert _unprocessed(w, w.m3) == []
+    ctx = _human(fakes.llm.calls[-1]).split("<conversation>", 1)[0]
+    assert all(f"User: u{j}" in ctx for j in (2, 3, 4, 5)) and "User: u1" not in ctx
+
+
+def test_a_batch_bigger_than_k_keeps_its_newest_k(world, fakes):
+    w = world
+    _update(Memory, Memory.memory_id, w.m3, context_turns=4)
+    _add(w, w.m3, 2)
+    mws._extract_conversation(w.conv)  # below N=3: nothing happens
+    _add(w, w.m3, 1, start=2)
+    mws._extract_conversation(w.conv)
+    assert _texts(_context(w, w.m3)) == ["u0", "u1", "u2"]  # fewer than K processed: all of them stay
+    _add(w, w.m3, 6, start=3)
+    mws._extract_conversation(w.conv)
+    assert _texts(_context(w, w.m3)) == ["u5", "u6", "u7", "u8"]
+
+
+def test_changing_context_turns_applies_on_the_next_extraction(world, fakes):
+    w = world
+    _update(Memory, Memory.memory_id, w.m3, context_turns=4)
+    _add(w, w.m3, 6)
+    mws._extract_conversation(w.conv)
+    assert _texts(_context(w, w.m3)) == ["u2", "u3", "u4", "u5"]
+
+    _update(Memory, Memory.memory_id, w.m3, context_turns=1)  # lowered: read and retire use it at once
+    _add(w, w.m3, 3, start=6)
+    mws._extract_conversation(w.conv)
+    ctx = _human(fakes.llm.calls[-1]).split("<conversation>", 1)[0]
+    assert "User: u5" in ctx and "User: u4" not in ctx
+    assert _texts(_context(w, w.m3)) == ["u8"]
+
+    _update(Memory, Memory.memory_id, w.m3, context_turns=3)  # raised: grows back as turns are processed
+    _add(w, w.m3, 3, start=9)
+    mws._extract_conversation(w.conv)
+    assert "User: u8" in _human(fakes.llm.calls[-1]).split("<conversation>", 1)[0]
+    assert _texts(_context(w, w.m3)) == ["u9", "u10", "u11"]
+
+    _update(Memory, Memory.memory_id, w.m3, context_turns=0)  # 0 = no context at all
+    _add(w, w.m3, 3, start=12)
+    mws._extract_conversation(w.conv)
+    assert "<context>" not in _human(fakes.llm.calls[-1])
+    assert _rows(w, w.m3) == []
+
+
 def test_exclusion_unlink_and_reset_on_context_rows(world, fakes):  # AC-7
     from schemas.agent_schemas import AgentMemoryRef
     from services.agent_service import AgentService

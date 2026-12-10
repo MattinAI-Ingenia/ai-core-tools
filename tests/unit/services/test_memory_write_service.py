@@ -114,12 +114,18 @@ def test_build_extraction_messages():  # AC-2
     assert msgs[1].content.startswith("<context>") and "User: c" in msgs[1].content
 
 
-def test_context_by_key_keeps_last_two_per_key():  # AC-6
+def test_context_by_key_keeps_the_last_k_per_key():  # AC-6
     A = "a" * 64
     keys = {1: (7, None), 2: (None, A), 3: (7, None), 4: (None, None), 5: (7, None), 6: (None, A)}
     rows = [SimpleNamespace(id=i, silo_user_id=k[0], external_id=k[1]) for i, k in keys.items()]
-    out = mws._context_by_key(rows)
-    assert {k: [r.id for r in v] for k, v in out.items()} == {(7, None): [3, 5], (None, A): [2, 6], (None, None): [4]}
+
+    def ids(keep):
+        return {k: [r.id for r in v] for k, v in mws._context_by_key(rows, keep).items()}
+
+    assert ids(2) == {(7, None): [3, 5], (None, A): [2, 6], (None, None): [4]}
+    assert ids(1) == {(7, None): [5], (None, A): [6], (None, None): [4]}
+    assert ids(10) == {(7, None): [1, 3, 5], (None, A): [2, 6], (None, None): [4]}
+    assert ids(0) == {}  # 0 = no context (a [-0:] slice would keep everything)
 
 
 def test_schedule_is_bounded_and_does_not_wait(monkeypatch, caplog):
