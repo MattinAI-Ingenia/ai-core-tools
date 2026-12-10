@@ -25,6 +25,8 @@ class Memory(Base):
         CheckConstraint("scope IN ('user','open')", name='ck_memory_scope'),
         CheckConstraint("default_access IN ('read','write','read_write')", name='ck_memory_default_access'),
         CheckConstraint('context_turns BETWEEN 0 AND 10', name='ck_memory_context_turns'),
+        CheckConstraint('max_facts IS NULL OR max_facts BETWEEN 10 AND 1000', name='ck_memory_max_facts'),
+        CheckConstraint("cap_strategy IN ('oldest','merge_oldest','llm_forget')", name='ck_memory_cap_strategy'),
     )
 
     memory_id = Column(Integer, primary_key=True)
@@ -44,6 +46,9 @@ class Memory(Base):
     default_access = Column(String(10), nullable=False, default='read_write', server_default='read_write')  # read | write | read_write; inherited by links with access NULL
     # Processed turns kept per (conversation, silo key) as extraction context (0 = none); migration agmem007
     context_turns = Column(Integer, nullable=False, default=2, server_default=text('2'))
+    # Fact cap per silo key (NULL = no cap) and how to trim; migration agmem008
+    max_facts = Column(Integer, nullable=True)
+    cap_strategy = Column(String(20), nullable=False, default='oldest', server_default='oldest')  # oldest | merge_oldest | llm_forget
     create_date = Column(DateTime, default=datetime.now)
     update_date = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
