@@ -579,15 +579,15 @@ Indexes of `"Conversation"` added by `ichat004` (plain `CREATE INDEX IF NOT EXIS
 
 ### Shared Agent Memory tables
 
-Added by migrations `agmem001` (tables, `Silo.memory_id/user_id/external_id`, `Agent.memory_enabled`, `Conversation.memory_excluded`), `agmem002` (per-agent overrides on `agent_memories`), `agmem003` (`memory_pending_turn.processed_at`), `agmem004` (`Conversation.memory_updated_at`) and `agmem005` (link access). Behavior: [Shared Agent Memory](../guides/shared-memory.md).
+Added by migrations `agmem001` (tables, `Silo.memory_id/user_id/external_id`, `Agent.memory_enabled`, `Conversation.memory_excluded`), `agmem002` (per-agent overrides on `agent_memories`), `agmem003` (`memory_pending_turn.processed_at`), `agmem004` (`Conversation.memory_updated_at`), `agmem005` (link access) and `agmem007` (`Memory.context_turns`). Behavior: [Shared Agent Memory](../guides/shared-memory.md).
 
 | Table | Purpose |
 |-------|---------|
-| `Memory` | App-scoped definition: `scope` (`user`/`open`), `vector_db_type`, embedding / extraction services, `extraction_prompt`, `write_every_n_turns`, `recall_k`, `default_access` (`VARCHAR(10)` NOT NULL, server default `read_write`, CHECK `ck_memory_default_access` in `read`/`write`/`read_write`); unique `(app_id, lower(name))` |
+| `Memory` | App-scoped definition: `scope` (`user`/`open`), `vector_db_type`, embedding / extraction services, `extraction_prompt`, `write_every_n_turns`, `recall_k`, `default_access` (`VARCHAR(10)` NOT NULL, server default `read_write`, CHECK `ck_memory_default_access` in `read`/`write`/`read_write`), `context_turns` (`INTEGER` NOT NULL, server default 2, CHECK `ck_memory_context_turns` 0-10: processed turns kept as extraction context); unique `(app_id, lower(name))` |
 | `agent_memories` | Agent-Memory link (PK `agent_id, memory_id`, both CASCADE) with `description` and nullable `recall_k` / `write_every_n_turns` / `access` overrides (`access`: `VARCHAR(10)`, CHECK `ck_agent_memory_access` = NULL or one of the three values; NULL inherits `default_access`) |
 | `memory_pending_turn` | Turn buffer: one row per (turn, active memory with write). FKs to `Conversation`, `Memory` and `User` (`silo_user_id`) are CASCADE. `processed_at` NULL = pending, set = context row kept for the next extraction. Indexes: `(conversation_id, memory_id, id)` and partial `silo_user_id`; none on `memory_id` alone |
 
-Memory silos are `Silo` rows with `memory_id` set. Downgrading `agmem003` first deletes the context rows (otherwise the old code would extract them again), then drops `processed_at`. `agmem005` leaves existing memories at `read_write` and links at `NULL` (no behavior change); its downgrade drops both CHECKs and both columns, losing only the access settings.
+Memory silos are `Silo` rows with `memory_id` set. Downgrading `agmem003` first deletes the context rows (otherwise the old code would extract them again), then drops `processed_at`. `agmem005` leaves existing memories at `read_write` and links at `NULL` (no behavior change); its downgrade drops both CHECKs and both columns, losing only the access settings. `agmem007` gives existing memories 2 (the previous fixed value); its downgrade drops the column and its CHECK, context rows stay.
 
 ## Migrations
 

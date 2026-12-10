@@ -179,8 +179,8 @@ Agent create/update/detail also carry `memories` (`[{memory_id, description, rec
 | GET | `/` | List memories (with `silo_count`, `agent_count`, `default_access`) | viewer |
 | GET | `/default-prompt` | Default extraction prompt | viewer |
 | GET | `/{memory_id}` | Memory details (prompt, `default_access`, `agents[]` with `access` and `effective_access`) | viewer |
-| POST | `/` | Create memory (`default_access` optional, default `read_write`; 409 duplicate name, 400 invalid or retired service) | editor |
-| PUT | `/{memory_id}` | Update (`scope`, `vector_db_type`, `embedding_service_id` immutable: 400 if changed; `default_access` omitted or null keeps the value; 422 and 503 below) | editor |
+| POST | `/` | Create memory (`default_access` optional, default `read_write`; `context_turns` optional, 0-10, default 2; 409 duplicate name, 400 invalid or retired service) | editor |
+| PUT | `/{memory_id}` | Update (`scope`, `vector_db_type`, `embedding_service_id` immutable: 400 if changed; `default_access` or `context_turns` omitted or null keeps the value; 422 and 503 below) | editor |
 | DELETE | `/{memory_id}` | Delete memory and all its data | administrator |
 | POST | `/{memory_id}/reset` | Erase all stored facts, keep the memory | administrator |
 | GET | `/{memory_id}/facts` | Facts of the caller's visible silo (see below) | viewer |
