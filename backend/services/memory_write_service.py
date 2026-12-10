@@ -107,8 +107,8 @@ from services.memory_silo_service import MemorySiloService, SiloKey, _is_qdrant
 from services.silo_service import COLLECTION_PREFIX, _get_vector_store, memory_qdrant_target
 from tools.aiServiceTools import create_llm_from_service
 from tools.embeddingTools import get_embeddings_model
-from tools.memory.consolidation import (  # noqa: F401  (ExtractedFacts, _UNSAFE_FACT: re-exported, kept for importers)
-    ExtractedFacts, UNSAFE_FACT as _UNSAFE_FACT, build_consolidation_messages, clean_facts, load_facts,
+from tools.memory.consolidation import (
+    build_consolidation_messages, clean_facts, load_facts,
     normalise_fact as _normalise_fact, parse_decisions, plan_consolidation,
 )
 from tools.memory.fact_cap import (
