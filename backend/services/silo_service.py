@@ -18,6 +18,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from tools.pdf_loader import PdfLoader
 from tools.vector_store_factory import VectorStoreFactory
 from tools.vector_stores.vector_store_interface import VectorStoreInterface
+from tools.vector_stores.qdrant_store import TENANT_KEY
 from models.silo import SiloType
 from services.output_parser_service import OutputParserService
 from langchain_core.vectorstores.base import VectorStoreRetriever
@@ -44,6 +45,7 @@ from utils.service_lifecycle import (
 
 REPO_BASE_FOLDER = os.path.abspath(os.getenv("REPO_BASE_FOLDER"))
 COLLECTION_PREFIX = 'silo_'
+MEMORY_COLLECTION_PREFIX = 'memory_'
 DEFAULT_SEARCH_LIMIT = 100
 MAX_SEARCH_LIMIT = 200
 
@@ -95,6 +97,12 @@ def _get_vector_store(silo: Optional[Silo] = None, vector_db_type: Optional[str]
 
     resolved_type = _resolve_vector_db_type(silo, vector_db_type)
     return VectorStoreFactory.get_vector_store(db_obj, resolved_type)
+
+
+def memory_qdrant_target(memory_id: int, silo_id: int) -> tuple[str, str]:
+    """``(collection, tenant)`` of a Qdrant memory silo: one collection per memory, the silo's points tagged with
+    ``metadata.silo_key = str(silo_id)``. PGVector memory silos keep their own ``silo_{id}`` collection."""
+    return f"{MEMORY_COLLECTION_PREFIX}{memory_id}", str(silo_id)
 
 
 # Patterns produced by PDF loaders when they encounter fonts with non-standard
@@ -410,7 +418,12 @@ class SiloService:
                         merged_search_kwargs['filter'] = filter_fields
                 
                 logger.debug(f"Merged search_kwargs: {merged_search_kwargs}")
-            
+
+            if silo.memory_id is not None and _resolve_vector_db_type(silo) == 'QDRANT':
+                # Shared per-memory collection: the tenant filter is applied last so no caller filter can widen it.
+                collection_name, tenant = memory_qdrant_target(silo.memory_id, silo_id)
+                merged_search_kwargs['filter'] = {**(merged_search_kwargs.get('filter') or {}), TENANT_KEY: tenant}
+
             # Extract search_type before passing search_kwargs — it must be a top-level
             # kwarg to `as_retriever`, not nested inside search_kwargs.
             retriever_search_type = merged_search_kwargs.pop("search_type", "similarity")

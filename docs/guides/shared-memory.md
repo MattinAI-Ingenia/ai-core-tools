@@ -25,7 +25,7 @@ agent turn ──► recall_<name>(query) ──► similarity search ┘
 |---|---|
 | `Memory` | App-scoped: `name` (unique per App, case-insensitive), `scope` (`user`/`open`), `vector_db_type`, `embedding_service_id`, optional `ai_service_id` (extraction LLM; empty = the agent's own), `extraction_prompt`, `write_every_n_turns` (1-100, default 5), `recall_k` (1-20, default 5), `default_access` (`read`/`write`/`read_write`, NOT NULL, default `read_write`) |
 | `AgentMemory` (`agent_memories`) | Agent-Memory association (N:M) with an optional `description` (0-1000 chars) that overrides the memory's own (see [Effective description](#effective-description)) and optional per-agent overrides `recall_k` (1-20), `write_every_n_turns` (1-100) and `access` (`read`/`write`/`read_write`); `NULL` inherits the memory's value (`access`: its `default_access`) |
-| Memory silo | Hidden `Silo` with `Silo.memory_id` set, named `memory_{id}_{u\|e\|o}_{suffix}`, one vector collection `silo_{id}` each (created on first write) |
+| Memory silo | Hidden `Silo` with `Silo.memory_id` set, named `memory_{id}_{u\|e\|o}_{suffix}`. Its vectors (created on first write) live in its own collection `silo_{id}` with PGVector; with Qdrant, all silos of a memory share one collection, see [Vector layout](#vector-layout) |
 | `memory_pending_turn` | Buffer: one row per (turn, active memory with write) with the user text, the final answer and the silo key at record time. After a successful extraction the 2 newest rows of each (conversation, memory, silo key) are kept as **context rows** (`processed_at` set, migration `agmem003`); the other rows are deleted |
 | `Agent.memory_enabled` | Per-agent switch (default `true`); off keeps the associations but disables read and write |
 | `Conversation.memory_excluded` | Conversation excluded from memory writes |
@@ -88,6 +88,15 @@ Each memory has one silo per key. A key never mixes with another:
 | Public API without `external_id` | Memory inactive for the turn (an API key is not a user) | The common silo (same one as the playground) |
 
 A silo is created on the first **write**. Reading a key with no silo returns "no memories" and creates nothing.
+
+### Vector layout
+
+| Store | Collections | Isolation between keys |
+|---|---|---|
+| PGVector | One collection `silo_{id}` per silo (a row in `langchain_pg_collection`, so practically free) | Separate collections |
+| Qdrant | One collection `memory_{memory_id}` per memory, shared by all its silos | Every fact carries `metadata.silo_key` = its silo id. Search, listing, edit and delete filter by it, so a fact id of another key is "not found". `is_tenant` keyword index on `metadata.silo_key`, HNSW per tenant only (`m=0`, `payload_m=16`) |
+
+In Qdrant every collection costs memory, disk and start-up time whatever its size, so one per key degraded with thousands of keys. With one per memory, the cost grows with the number of memories, not keys. Reset, member removal and user deletion delete a key's points by filter; deleting the memory drops its collection. The public API is unchanged.
 
 ## Channels
 
@@ -351,7 +360,7 @@ Agent export/import does not include memories.
 - **LangSmith.** Extraction calls are not traced; agent traces of an App's LangSmith project do include recalled memory content.
 - **A client can change `external_id` between turns of one conversation**: the history of the earlier id is visible to the extractor writing for the new one.
 - **Quota.** Extraction with a system LLM is not quota-checked beforehand; it is counted afterwards.
-- **One collection per silo.** Cheap in PGVector; Qdrant degrades with thousands of collections, so prefer PGVector for memories with many keys. A future escape route is one collection per memory with a tenant filter, without changing the API.
+- **Qdrant: one collection per memory.** Keys are isolated by a payload filter, not by separate collections (see [Vector layout](#vector-layout)). Each memory still adds one collection, so thousands of memories still weigh on Qdrant. Collections from the earlier per-silo layout (`silo_{id}` of memory silos) are not migrated.
 - **Residual race.** A member removed between the access check and the write may get one last write; revoked API keys' buffered turns are still written.
 - **Rename.** Renaming a memory breaks API clients that send the old name (422).
 
