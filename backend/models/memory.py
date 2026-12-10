@@ -24,6 +24,7 @@ class Memory(Base):
         CheckConstraint('recall_k BETWEEN 1 AND 20', name='ck_memory_recall_k'),
         CheckConstraint("scope IN ('user','open')", name='ck_memory_scope'),
         CheckConstraint("default_access IN ('read','write','read_write')", name='ck_memory_default_access'),
+        CheckConstraint('context_turns BETWEEN 0 AND 10', name='ck_memory_context_turns'),
     )
 
     memory_id = Column(Integer, primary_key=True)
@@ -41,6 +42,8 @@ class Memory(Base):
     write_every_n_turns = Column(Integer, nullable=False, default=5, server_default=text('5'))
     recall_k = Column(Integer, nullable=False, default=5, server_default=text('5'))
     default_access = Column(String(10), nullable=False, default='read_write', server_default='read_write')  # read | write | read_write; inherited by links with access NULL
+    # Processed turns kept per (conversation, silo key) as extraction context (0 = none); migration agmem007
+    context_turns = Column(Integer, nullable=False, default=2, server_default=text('2'))
     create_date = Column(DateTime, default=datetime.now)
     update_date = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
@@ -75,7 +78,7 @@ class AgentMemory(Base):
 
 
 class MemoryPendingTurn(Base):
-    """Turn buffered for extraction: one row per (turn, active memory), deleted once processed, except the last 2 kept as context."""
+    """Turn buffered for extraction: one row per (turn, active memory), deleted once processed, except the newest ``Memory.context_turns`` kept as context."""
     __tablename__ = 'memory_pending_turn'
     __table_args__ = (
         CheckConstraint('NOT (silo_user_id IS NOT NULL AND external_id IS NOT NULL)',

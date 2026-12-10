@@ -184,6 +184,9 @@ async def lifespan(app: FastAPI):
         from services.hitl_expiry_worker import start_hitl_expiry_worker
         app.state.hitl_expiry_task = start_hitl_expiry_worker()
 
+        from services.memory_sweep_worker import start_memory_sweep_worker
+        app.state.memory_sweep_task = start_memory_sweep_worker()
+
         print("✅ Application startup complete")
     except Exception as e:
         logger.error(f"❌ Error during startup: {e}", exc_info=True)
@@ -220,8 +223,14 @@ async def lifespan(app: FastAPI):
             logger.warning("File cleanup worker shutdown failed: %s", exc, exc_info=True)
 
         try:
+            from services.memory_sweep_worker import stop_memory_sweep_worker
+            await stop_memory_sweep_worker(getattr(app.state, 'memory_sweep_task', None))
+        except Exception as exc:
+            logger.warning("Memory sweep worker shutdown failed: %s", exc, exc_info=True)
+
+        try:
             from services.memory_write_service import shutdown_extraction_executor
-            shutdown_extraction_executor()  # wait=False, cancel_futures=True: a hung provider call must not block exit
+            shutdown_extraction_executor()  # drops queued extractions; running ones keep their thread until their LLM call returns
         except Exception as exc:
             logger.warning("Memory extraction executor shutdown failed: %s", exc, exc_info=True)
 

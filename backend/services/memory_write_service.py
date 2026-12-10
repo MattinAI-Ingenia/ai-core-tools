@@ -17,9 +17,15 @@ Nothing holds a row lock or a transaction while the LLM runs, so reset / unlink 
     AD-8 shared silo lock with the PRECOMPUTED vectors (no embedding call under the lock; the only network call left
     is the vector-store write, with a short client timeout), retire those rows, commit.
 
-Retiring: the key's previous context rows and all but the 2 newest rows are deleted; the 2 newest stay as context
-rows (``processed_at`` set), passed to the next extraction inside ``<context>`` and never extracted again. Each
+Retiring: of the key's previous context rows plus the processed rows, the newest ``Memory.context_turns`` (default 2,
+0 = none) stay as context rows (``processed_at`` set) and the rest are deleted; a batch smaller than that keeps the
+older context. Context rows are passed to the next extraction inside ``<context>`` and never extracted again. Each
 ``User:`` line carries the turn's date ``[YYYY-MM-DD]`` and each group receives only the context of its own key.
+
+The buffer is also extracted by the idle sweep (``memory_sweep_worker``): pairs idle past the system setting
+``memory_idle_flush_hours`` are extracted with threshold 1, which also retries skipped (``saturated``, ``claimed_elsewhere``)
+or transiently failed extractions. "The next trigger" below includes the sweep. Every log line carries
+``trigger=turn|idle``.
 
 A failure before the write leaves the rows for the next trigger; a deterministic ``invalid_output`` drops that
 batch (poison pill). Facts have deterministic ids (an identical fact is upserted, never duplicated).
@@ -72,7 +78,7 @@ from models.embedding_service import EmbeddingService
 from models.conversation import Conversation
 from repositories.app_collaboration_repository import AppCollaborationRepository
 from repositories.internal_chat_repository import set_local_timeouts
-from repositories.memory_repository import MEMORY_CONTEXT_TURNS, MemoryRepository
+from repositories.memory_repository import MemoryRepository
 from repositories.user_repository import UserRepository
 from services.agent_execution_context import _quota_user_id
 from services.memory_silo_service import MemorySiloService, SiloKey, _is_qdrant
@@ -134,7 +140,8 @@ def _get_executor() -> ThreadPoolExecutor:
 
 
 def shutdown_extraction_executor() -> None:
-    """App lifespan shutdown: do not wait for a (possibly hung) provider call, drop what was queued."""
+    """App lifespan shutdown: drop what was queued and do not wait here. Python still joins the running threads at
+    interpreter exit, so a running extraction ends within its LLM client timeouts."""
     global _executor
     executor, _executor = _executor, None
     if executor is not None:
@@ -149,14 +156,14 @@ class ExtractedFacts(BaseModel):
 def _log(reason: str, *, memory_id: Any = None, silo_id: Any = None, conversation_id: Any = None,
          turns: int = 0, facts: int = 0, dropped: int = 0, duplicates: int = 0, replaced: int = 0,
          consolidations: int = 0, consolidation_invalid: int = 0, consolidation_skipped: int = 0,
-         start: Optional[float] = None, level: str = "info") -> None:
+         start: Optional[float] = None, level: str = "info", trigger: str = "turn") -> None:
     duration_ms = int((time.monotonic() - start) * 1000) if start is not None else 0
     getattr(logger, level)(
-        "memory extraction: reason=%s memory_id=%s silo_id=%s conversation_id=%s turns=%d facts=%d "
+        "memory extraction: reason=%s trigger=%s memory_id=%s silo_id=%s conversation_id=%s turns=%d facts=%d "
         "facts_dropped=%d duplicates=%d replaced=%d consolidations=%d consolidation_invalid=%d "
         "consolidation_skipped=%d duration_ms=%d",
-        reason, memory_id, silo_id, conversation_id, turns, facts, dropped, duplicates, replaced, consolidations,
-        consolidation_invalid, consolidation_skipped, duration_ms)
+        reason, trigger, memory_id, silo_id, conversation_id, turns, facts, dropped, duplicates, replaced,
+        consolidations, consolidation_invalid, consolidation_skipped, duration_ms)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -300,14 +307,50 @@ def schedule_extraction(conversation_id: int) -> None:
     if len(_pending) >= max_concurrent_extractions():
         _log("saturated", conversation_id=conversation_id)
         return
-    task = loop.create_task(_run(loop, conversation_id))
+    _start(loop, conversation_id)
+
+
+def _start(loop: asyncio.AbstractEventLoop, conversation_id: int,
+           idle_memory_ids: frozenset = frozenset()) -> asyncio.Task:
+    task = loop.create_task(_run(loop, conversation_id, idle_memory_ids))
     _pending.add(task)
     task.add_done_callback(_pending.discard)
+    return task
 
 
-async def _run(loop: asyncio.AbstractEventLoop, conversation_id: int) -> None:
+IDLE_FLUSH_BUDGET_S = 900
+
+
+async def run_idle_extractions(batches: Sequence[Tuple[int, frozenset]],
+                               budget_s: float = IDLE_FLUSH_BUDGET_S) -> int:
+    """Idle sweep side of the pool: one extraction per conversation, in the given order, sharing the turn
+    trigger's bound (``_pending``). Waits for a free slot instead of skipping; with a bound > 1 it never takes the
+    last slot (the turn trigger can always start one). Waits for its own extractions, but ``budget_s`` at most in
+    all: then it stops starting new ones and returns, so the sweep releases its lock even if an LLM never answers
+    (a provider that trickles bytes never hits the client's read timeout). Extractions still running keep their
+    thread and their per-pair lease; the pairs not reached wait for the next sweep. Returns how many started."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + budget_s
+    busy = max(1, max_concurrent_extractions() - 1)
+    started, own = 0, set()  # only the sweep's in-flight tasks are kept
+    for conversation_id, memory_ids in batches:
+        while len(_pending) >= busy and loop.time() < deadline:
+            await asyncio.wait(set(_pending), timeout=deadline - loop.time(), return_when=asyncio.FIRST_COMPLETED)
+        if len(_pending) >= busy:
+            break  # out of budget
+        task = _start(loop, conversation_id, memory_ids)
+        own.add(task)
+        task.add_done_callback(own.discard)
+        started += 1
+    if own and loop.time() < deadline:
+        await asyncio.wait(set(own), timeout=deadline - loop.time())
+    return started
+
+
+async def _run(loop: asyncio.AbstractEventLoop, conversation_id: int,
+               idle_memory_ids: frozenset = frozenset()) -> None:
     try:
-        await loop.run_in_executor(_get_executor(), _extract_conversation, conversation_id)
+        await loop.run_in_executor(_get_executor(), _extract_conversation, conversation_id, idle_memory_ids)
     except Exception as exc:  # never raises into the loop
         logger.warning("memory extraction task failed: %s", type(exc).__name__)
 
@@ -349,12 +392,12 @@ def build_extraction_messages(extraction_prompt: str, rows: List[Any],
             HumanMessage(content=build_conversation_block(rows, context_rows=context_rows))]
 
 
-def _context_by_key(rows: List[Any]) -> Dict[Tuple[Optional[int], Optional[str]], List[Any]]:
-    """Group context rows (ascending id) by silo key, keeping the last ``MEMORY_CONTEXT_TURNS`` of each."""
+def _context_by_key(rows: List[Any], keep: int) -> Dict[Tuple[Optional[int], Optional[str]], List[Any]]:
+    """Group context rows (ascending id) by silo key, keeping the last ``keep`` of each (0 = none)."""
     out: Dict[Tuple[Optional[int], Optional[str]], List[Any]] = {}
     for r in rows:
         out.setdefault((r.silo_user_id, r.external_id), []).append(r)
-    return {k: v[-MEMORY_CONTEXT_TURNS:] for k, v in out.items()}
+    return {k: v[max(0, len(v) - keep):] for k, v in out.items() if keep > 0}
 
 
 def _normalise_fact(fact: str) -> str:
@@ -428,38 +471,42 @@ def _key_for(row: Any, scope: str) -> Optional[SiloKey]:
     return SiloKey("o", None, None) if scope == "open" else None
 
 
-def _extract_conversation(conversation_id: int) -> None:
-    """Process every memory associated with the conversation's agent whose link has effective write. Never raises."""
+def _extract_conversation(conversation_id: int, idle_memory_ids: frozenset = frozenset()) -> None:
+    """Process every memory associated with the conversation's agent whose link has effective write. Never raises.
+    ``idle_memory_ids``: memories chosen by the idle sweep (threshold 1); the others keep their N."""
     from db.database import SessionLocal  # noqa: PLC0415
+
+    trigger = "idle" if idle_memory_ids else "turn"
 
     start = time.monotonic()
     db = SessionLocal()
     try:
         if not memory_feature_enabled():
-            return _log("kill_switch", conversation_id=conversation_id, start=start)
+            return _log("kill_switch", conversation_id=conversation_id, start=start, trigger=trigger)
         conversation = db.get(Conversation, conversation_id)
         if conversation is None:
-            return _log("memory_gone", conversation_id=conversation_id, start=start)
+            return _log("memory_gone", conversation_id=conversation_id, start=start, trigger=trigger)
         if conversation.memory_excluded:  # OQ-4: not processed while excluded
-            return _log("excluded", conversation_id=conversation_id, start=start)
+            return _log("excluded", conversation_id=conversation_id, start=start, trigger=trigger)
         agent = db.get(Agent, conversation.agent_id)
         if agent is None or not agent.has_memory or not agent.memory_enabled:
-            return _log("disabled", conversation_id=conversation_id, start=start)
+            return _log("disabled", conversation_id=conversation_id, start=start, trigger=trigger)
         agent_id, agent_service_id, app_id = agent.agent_id, agent.service_id, agent.app_id
         memories = [SimpleNamespace(
             memory_id=m.memory_id, write_every_n_turns=(assoc.write_every_n_turns
                                                         if assoc.write_every_n_turns is not None
                                                         else m.write_every_n_turns), app_id=m.app_id, scope=m.scope,
             extraction_prompt=m.extraction_prompt, vector_db_type=m.vector_db_type, description=m.description,
-            ai_service_id=m.ai_service_id, embedding_service_id=m.embedding_service_id)
+            ai_service_id=m.ai_service_id, embedding_service_id=m.embedding_service_id, context_turns=m.context_turns)
             for assoc, m in MemoryRepository.list_active_associations(db, agent_id, app_id)
             if can_write(effective_access(assoc.access, m.default_access))]
         db.commit()  # no transaction open from here on, except inside a short step
         for memory in memories:
-            _extract_memory(db, conversation_id, agent_id, agent_service_id, memory)
+            _extract_memory(db, conversation_id, agent_id, agent_service_id, memory,
+                            force=memory.memory_id in idle_memory_ids, trigger=trigger)
     except Exception as exc:
         _rollback(db)
-        _log("error", conversation_id=conversation_id, start=start, level="warning")
+        _log("error", conversation_id=conversation_id, start=start, level="warning", trigger=trigger)
         logger.warning("memory extraction aborted: %s", type(exc).__name__)
     finally:
         db.close()
@@ -484,17 +531,18 @@ def _read_batch(db: Any, conversation_id: int, memory_id: int, limit: int) -> Li
 
 
 def _extract_memory(db: Any, conversation_id: int, agent_id: int, agent_service_id: Optional[int],
-                    memory: Any) -> None:
+                    memory: Any, force: bool = False, trigger: str = "turn") -> None:
     start = time.monotonic()
     # ``memory`` is a plain snapshot (ORM state expires at every commit and a deleted memory must not abort others).
     memory_id, n, app_id = memory.memory_id, memory.write_every_n_turns, memory.app_id
     scope, extraction_prompt = memory.scope, memory.extraction_prompt
-    ctxlog = dict(memory_id=memory_id, conversation_id=conversation_id)
+    ctxlog = dict(memory_id=memory_id, conversation_id=conversation_id, trigger=trigger)
     lease = None
     try:
         limit = max(n, _BATCH_MIN_TURNS)
+        threshold = 1 if force else n
         _short_tx(db)
-        due = MemoryRepository.count_complete_pending(db, conversation_id, memory_id) >= n
+        due = MemoryRepository.count_complete_pending(db, conversation_id, memory_id) >= threshold
         db.commit()
         if not due:  # cheap pre-check: no lease, no connection, no rows loaded
             return _log("below_threshold", start=start, **ctxlog)
@@ -503,11 +551,12 @@ def _extract_memory(db: Any, conversation_id: int, agent_id: int, agent_service_
             return _log("claimed_elsewhere", start=start, **ctxlog)
         _short_tx(db)
         rows = [_snapshot(r) for r in MemoryRepository.read_complete_batch(db, conversation_id, memory_id, limit)]
-        if len(rows) < n:  # the previous holder finished meanwhile
+        if len(rows) < threshold:  # the previous holder finished meanwhile
             db.rollback()
             return _log("below_threshold", start=start, **ctxlog)
         context = _context_by_key(
-            [_snapshot(r) for r in MemoryRepository.read_context_turns(db, conversation_id, memory_id)])
+            [_snapshot(r) for r in MemoryRepository.read_context_turns(db, conversation_id, memory_id)],
+            memory.context_turns)
 
         embedding_service = db.get(EmbeddingService, memory.embedding_service_id)
         if embedding_service is None:  # the memory was deleted meanwhile
@@ -748,7 +797,7 @@ def _write_group(db: Any, memory: Any, key: SiloKey, ids: List[int], facts: List
                     # sorted: one lock order for concurrent writers of the same silo (no deadlock)
                     n_deleted = sum(MemoryRepository.delete_pgvector_fact(db, silo_id, x) for x in sorted(delete_ids))
         MemoryRepository.retire_processed(
-            db, conversation_id, memory.memory_id, key.user_id, key.external_id, alive)
+            db, conversation_id, memory.memory_id, key.user_id, key.external_id, alive, memory.context_turns)
         db.commit()
         return "written", silo_id, n_deleted
     except Exception:

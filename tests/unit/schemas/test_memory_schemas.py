@@ -14,7 +14,7 @@ def _create(**kw):
 def test_create_defaults_and_trim():
     m = _create(name="  My Memory-1 ", extraction_prompt="  hi  ")
     assert (m.name, m.extraction_prompt) == ("My Memory-1", "hi")
-    assert (m.write_every_n_turns, m.recall_k, m.ai_service_id) == (5, 5, None)
+    assert (m.write_every_n_turns, m.recall_k, m.context_turns, m.ai_service_id) == (5, 5, 2, None)
 
 
 @pytest.mark.parametrize("prompt", ["", "   ", "x" * 10001])
@@ -35,7 +35,8 @@ def test_create_rejects_bad_name(name):
 
 
 @pytest.mark.parametrize("field,bad", [("write_every_n_turns", 0), ("write_every_n_turns", 101),
-                                       ("recall_k", 0), ("recall_k", 21)])
+                                       ("recall_k", 0), ("recall_k", 21), ("context_turns", -1),
+                                       ("context_turns", 11)])
 def test_bounds(field, bad):
     with pytest.raises(ValidationError):
         _create(**{field: bad})

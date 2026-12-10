@@ -54,7 +54,7 @@ def test_create_get_list_update(client, db, fake_app, owner_headers, emb):
     assert r.status_code == 201, r.text
     body = r.json()
     mid = body["memory_id"]
-    assert body["recall_k"] == 5 and body["ai_service_id"] is None and body["agents"] == []
+    assert (body["recall_k"], body["context_turns"], body["ai_service_id"], body["agents"]) == (5, 2, None, [])
     configure_factories(db)
     AgentMemoryFactory(memory=db.get(Memory, mid), agent__app=fake_app)
     ai = AIServiceFactory(app=fake_app)
@@ -66,10 +66,10 @@ def test_create_get_list_update(client, db, fake_app, owner_headers, emb):
     assert len(detail["agents"]) == 1 and detail["extraction_prompt"] == "Extract facts."
 
     r = client.put(url(fake_app.app_id, f"/{mid}"), headers=owner_headers,
-                   json={"recall_k": 9, "ai_service_id": ai.service_id, "scope": "user"})
+                   json={"recall_k": 9, "context_turns": 0, "ai_service_id": ai.service_id, "scope": "user"})
     assert r.status_code == 200 and r.json()["recall_k"] == 9 and r.json()["ai_service_id"] == ai.service_id
     r = client.put(url(fake_app.app_id, f"/{mid}"), headers=owner_headers, json={"ai_service_id": None})
-    assert r.json()["ai_service_id"] is None and r.json()["recall_k"] == 9
+    assert r.json()["ai_service_id"] is None and (r.json()["recall_k"], r.json()["context_turns"]) == (9, 0)
 
 
 def test_duplicate_name_case_insensitive_and_other_app(client, db, fake_app, owner_headers, emb):

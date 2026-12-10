@@ -271,7 +271,8 @@ def _build_custom_llm(ai_service, temperature, lim=None):
         base_url=ai_service.endpoint,
         client_kwargs=client_kwargs,
     )
-    logger.info(f"Service: {service}")
+    # never log the client itself: its repr carries the Authorization header and the endpoint's credentials
+    logger.info("Custom LLM built: service_id=%s", getattr(ai_service, "service_id", None))
     return service
 
 

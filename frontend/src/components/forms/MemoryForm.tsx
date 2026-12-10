@@ -27,7 +27,7 @@ export interface MemoryFormProps {
   readonly readOnly?: boolean;
 }
 
-type FieldKey = 'name' | 'embedding' | 'prompt' | 'recallK' | 'writeEvery';
+type FieldKey = 'name' | 'embedding' | 'prompt' | 'recallK' | 'writeEvery' | 'contextTurns';
 
 const FIELD_IDS: Record<FieldKey, string> = {
   name: 'mem-name',
@@ -35,10 +35,13 @@ const FIELD_IDS: Record<FieldKey, string> = {
   prompt: 'mem-prompt',
   recallK: 'mem-recall-k',
   writeEvery: 'mem-write-every',
+  contextTurns: 'mem-context-turns',
 };
 
-function inRange(v: number, min: number, max: number): boolean {
-  return Number.isInteger(v) && v >= min && v <= max;
+// A blank input is invalid, not 0 (Number('') is 0, which is in range for context turns).
+function inRange(v: string, min: number, max: number): boolean {
+  const n = Number(v);
+  return v.trim() !== '' && Number.isInteger(n) && n >= min && n <= max;
 }
 
 function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly = false }: MemoryFormProps) {
@@ -55,6 +58,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
   const [prompt, setPrompt] = useState(memory?.extraction_prompt ?? '');
   const [recallK, setRecallK] = useState(String(memory?.recall_k ?? 5));
   const [writeEvery, setWriteEvery] = useState(String(memory?.write_every_n_turns ?? 5));
+  const [contextTurns, setContextTurns] = useState(String(memory?.context_turns ?? 2));
 
   const [embeddings, setEmbeddings] = useState<EmbeddingService[]>([]);
   const [aiServices, setAiServices] = useState<AIService[]>([]);
@@ -83,7 +87,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
   }, [appId, isEditing]);
 
   // Unsaved changes = values differ from the ones the form opened with (the preloaded default is not a change).
-  const snapshot = JSON.stringify({ name, description, scope, defaultAccess, vectorDb, embeddingId, aiServiceId, prompt, recallK, writeEvery });
+  const snapshot = JSON.stringify({ name, description, scope, defaultAccess, vectorDb, embeddingId, aiServiceId, prompt, recallK, writeEvery, contextTurns });
   const [initialSnapshot, setInitialSnapshot] = useState(isEditing ? snapshot : '');
   useEffect(() => {
     if (defaultPromptLoaded) setInitialSnapshot((prev) => (prev === '' ? snapshot : prev));
@@ -100,8 +104,9 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
   if (!embeddingId) errors.embedding = t('memoryForm.validation.embeddingRequired');
   const trimmedPrompt = prompt.trim();
   if (!trimmedPrompt || trimmedPrompt.length > MAX_PROMPT) errors.prompt = t('memoryForm.validation.promptInvalid');
-  if (!inRange(Number(recallK), 1, 20)) errors.recallK = t('memoryForm.validation.recallK');
-  if (!inRange(Number(writeEvery), 1, 100)) errors.writeEvery = t('memoryForm.validation.writeEvery');
+  if (!inRange(recallK, 1, 20)) errors.recallK = t('memoryForm.validation.recallK');
+  if (!inRange(writeEvery, 1, 100)) errors.writeEvery = t('memoryForm.validation.writeEvery');
+  if (!inRange(contextTurns, 0, 10)) errors.contextTurns = t('memoryForm.validation.contextTurns');
   const shown = submitAttempted ? errors : {};
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -127,6 +132,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
         extraction_prompt: trimmedPrompt,
         recall_k: Number(recallK),
         write_every_n_turns: Number(writeEvery),
+        context_turns: Number(contextTurns),
       });
     } catch (err) {
       setServerError(err instanceof Error && err.message ? err.message : t('memoriesPage.saveFailed'));
@@ -255,7 +261,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
         helpText={t('memoryForm.extractionPromptHelp')}
       />
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <FormField
           id="mem-recall-k"
           type="number"
@@ -281,6 +287,20 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
           disabled={isSubmitting}
         readOnly={readOnly}
           error={shown.writeEvery}
+        />
+        <FormField
+          id="mem-context-turns"
+          type="number"
+          label={t('memoryForm.contextTurns')}
+          helpText={t('memoryForm.contextTurnsHelp')}
+          min={0}
+          max={10}
+          step={1}
+          value={contextTurns}
+          onChange={(e) => setContextTurns(e.target.value)}
+          disabled={isSubmitting}
+          readOnly={readOnly}
+          error={shown.contextTurns}
         />
       </div>
 

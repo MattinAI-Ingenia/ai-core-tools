@@ -667,6 +667,8 @@
     "extractionPromptHelp": "Instructions the model follows to decide what is worth remembering. It also controls the language of the memories.",
     "recallK": "Memories recalled",
     "writeEvery": "Extract every N turns",
+    "contextTurns": "Context turns",
+    "contextTurnsHelp": "Last already-extracted turns sent with the next extraction for continuity (0 = none). More turns give more context but less text per turn.",
     "immutableHelp": "This cannot be changed after the memory is created.",
     "scopeHelp": {
       "user": "Each user has their own private memories.",
@@ -678,7 +680,8 @@
       "embeddingRequired": "Select an embedding service.",
       "promptInvalid": "The extraction prompt is required and up to 10,000 characters.",
       "recallK": "Must be a whole number between 1 and 20.",
-      "writeEvery": "Must be a whole number between 1 and 100."
+      "writeEvery": "Must be a whole number between 1 and 100.",
+      "contextTurns": "Must be a whole number between 0 and 10."
     },
     "defaultAccess": "Default access",
     "defaultAccessHelp": "Linked agents inherit it unless their link overrides it. Writing requires the agent to have conversation memory.",
@@ -3731,7 +3734,8 @@
     "resetSuccess": "Setting \"{{key}}\" reset to default",
     "resetFailed": "Failed to reset setting \"{{key}}\"",
     "categories": {
-      "marketplace": "Marketplace"
+      "marketplace": "Marketplace",
+      "memory": "Agent memory"
     },
     "sources": {
       "env": "Environment variable",

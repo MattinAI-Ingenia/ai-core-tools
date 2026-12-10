@@ -60,3 +60,23 @@ def test_effective_access_table(access, default, effective, read, write):
     assert got == effective
     assert settings.can_read(got) is read
     assert settings.can_write(got) is write
+
+
+def test_sweep_interval_default_and_invalid(monkeypatch, caplog):  # AC-9 (settings)
+    import logging
+    monkeypatch.setattr(logging.getLogger("tools.memory.settings"), "propagate", True)
+    monkeypatch.delenv("AICT_MEMORY_SWEEP_INTERVAL_SECONDS", raising=False)
+    assert settings.memory_sweep_interval_seconds() == 3600
+    monkeypatch.setenv("AICT_MEMORY_SWEEP_INTERVAL_SECONDS", "120")
+    assert settings.memory_sweep_interval_seconds() == 120
+    for bad in ("abc", "0"):
+        caplog.clear()
+        monkeypatch.setenv("AICT_MEMORY_SWEEP_INTERVAL_SECONDS", bad)
+        with caplog.at_level(logging.WARNING, logger="tools.memory.settings"):
+            assert settings.memory_sweep_interval_seconds() == 3600
+        assert "AICT_MEMORY_SWEEP_INTERVAL_SECONDS" in caplog.text
+
+
+def test_write_access_values():
+    assert settings.WRITE_ACCESS == ("write", "read_write")
+    assert [settings.can_write(a) for a in ("read", "write", "read_write")] == [False, True, True]

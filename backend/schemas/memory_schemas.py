@@ -41,6 +41,7 @@ class MemoryCreateSchema(BaseModel):
     extraction_prompt: str
     recall_k: int = Field(default=5, ge=1, le=20)
     write_every_n_turns: int = Field(default=5, ge=1, le=100)
+    context_turns: int = Field(default=2, ge=0, le=10)
     default_access: MemoryAccess = 'read_write'
 
     model_config = ConfigDict(extra='forbid')
@@ -66,6 +67,7 @@ class MemoryUpdateSchema(BaseModel):
     extraction_prompt: Optional[str] = None
     recall_k: Optional[int] = Field(default=None, ge=1, le=20)
     write_every_n_turns: Optional[int] = Field(default=None, ge=1, le=100)
+    context_turns: Optional[int] = Field(default=None, ge=0, le=10)
     default_access: Optional[MemoryAccess] = None
 
     model_config = ConfigDict(extra='forbid')
@@ -102,6 +104,7 @@ class MemoryListItemSchema(BaseModel):
     ai_service_id: Optional[int] = None
     recall_k: int
     write_every_n_turns: int
+    context_turns: int
     default_access: MemoryAccess
     silo_count: int = 0
     agent_count: int = 0

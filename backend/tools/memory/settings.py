@@ -20,6 +20,7 @@ PURGE_TIME_BUDGET_S = 20  # purge/reset stops after this; the rest is reported a
 MAX_PENDING_TURNS_PER_CONVERSATION = 200
 MAX_TURN_TEXT_CHARS = 8000
 MAX_TOOL_DESCRIPTION_CHARS = 1000  # v1 cap of the recall tool description (Memory.description allows 2000)
+WRITE_ACCESS = ("write", "read_write")  # the only access values with W (also used by the sweep's SQL)
 
 
 def effective_description(link_description: Optional[str], memory_description: Optional[str]) -> str:
@@ -39,7 +40,7 @@ def can_read(access: str) -> bool:
 
 def can_write(access: str) -> bool:
     """``write`` / ``read_write``: the agent's turns are buffered and extracted (it also needs ``has_memory``)."""
-    return access in ("write", "read_write")
+    return access in WRITE_ACCESS
 
 
 def _env_int(name: str, default: int) -> int:
@@ -70,6 +71,11 @@ def max_chars_per_fact() -> int:
 def max_concurrent_extractions() -> int:
     """AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS (default 4)."""
     return _env_int("AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS", 4)
+
+
+def memory_sweep_interval_seconds() -> int:
+    """AICT_MEMORY_SWEEP_INTERVAL_SECONDS (default 3600): pause between two buffer sweeps, counted from the end of the previous one."""
+    return _env_int("AICT_MEMORY_SWEEP_INTERVAL_SECONDS", 3600)
 
 
 # Used only if system_defaults.yaml is unreadable.

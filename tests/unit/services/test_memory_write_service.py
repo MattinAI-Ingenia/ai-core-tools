@@ -114,12 +114,18 @@ def test_build_extraction_messages():  # AC-2
     assert msgs[1].content.startswith("<context>") and "User: c" in msgs[1].content
 
 
-def test_context_by_key_keeps_last_two_per_key():  # AC-6
+def test_context_by_key_keeps_the_last_k_per_key():  # AC-6
     A = "a" * 64
     keys = {1: (7, None), 2: (None, A), 3: (7, None), 4: (None, None), 5: (7, None), 6: (None, A)}
     rows = [SimpleNamespace(id=i, silo_user_id=k[0], external_id=k[1]) for i, k in keys.items()]
-    out = mws._context_by_key(rows)
-    assert {k: [r.id for r in v] for k, v in out.items()} == {(7, None): [3, 5], (None, A): [2, 6], (None, None): [4]}
+
+    def ids(keep):
+        return {k: [r.id for r in v] for k, v in mws._context_by_key(rows, keep).items()}
+
+    assert ids(2) == {(7, None): [3, 5], (None, A): [2, 6], (None, None): [4]}
+    assert ids(1) == {(7, None): [5], (None, A): [6], (None, None): [4]}
+    assert ids(10) == {(7, None): [1, 3, 5], (None, A): [2, 6], (None, None): [4]}
+    assert ids(0) == {}  # 0 = no context (a [-0:] slice would keep everything)
 
 
 def test_schedule_is_bounded_and_does_not_wait(monkeypatch, caplog):
@@ -128,7 +134,7 @@ def test_schedule_is_bounded_and_does_not_wait(monkeypatch, caplog):
     monkeypatch.setattr(mws.logger, "propagate", True)
     started = []
 
-    def slow(conv_id):
+    def slow(conv_id, *_):
         started.append(conv_id)
         import time
         time.sleep(0.3)
@@ -452,3 +458,104 @@ def test_silo_read_failure_is_skipped_too(caplog, monkeypatch):  # AC-23 / D-9 (
         assert mws._find_neighbours(db, 1, 2, _KEY, [[1.0]], "PGVECTOR") == (None, [], True)
     db.rollback.assert_called()
     assert "SECRET" not in caplog.text
+
+
+# ---- memory buffer lifecycle: idle sweep side of the pool -------------------------------------
+
+def test_saturated_log_carries_trigger_turn(caplog, monkeypatch):
+    monkeypatch.setattr(mws.logger, "propagate", True)
+    with caplog.at_level(logging.INFO):
+        mws._log("saturated", conversation_id=1)
+    assert "reason=saturated trigger=turn" in caplog.text
+
+
+class _Probe:
+    """Counts simultaneous runs of a fake ``_extract_conversation`` and records which conversations ran."""
+
+    def __init__(self):
+        import threading
+        self._lock = threading.Lock()
+        self.now = self.peak = 0
+        self.ran = []
+
+    def __call__(self, conversation_id, idle_ids=frozenset()):
+        import time
+        with self._lock:
+            self.now += 1
+            self.peak = max(self.peak, self.now)
+            self.ran.append(conversation_id)
+        time.sleep(0.05)
+        with self._lock:
+            self.now -= 1
+
+
+def test_idle_sweep_respects_order_and_bound(monkeypatch):  # AC-22
+    monkeypatch.setenv("AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS", "4")
+    mws.shutdown_extraction_executor()
+    probe, order = _Probe(), []
+    real_start = mws._start
+    monkeypatch.setattr(mws, "_extract_conversation", probe)
+    monkeypatch.setattr(mws, "_start", lambda loop, cid, ids=frozenset(): (order.append(cid), real_start(loop, cid, ids))[1])
+    try:
+        started = asyncio.run(mws.run_idle_extractions([(i, frozenset({1})) for i in range(10)]))
+    finally:
+        mws.shutdown_extraction_executor()
+    assert started == 10 and order == list(range(10))
+    assert sorted(probe.ran) == list(range(10)) and probe.peak <= 3
+    assert mws._pending == set()
+
+
+def test_turn_trigger_still_starts_during_a_sweep(monkeypatch, caplog):  # AC-23
+    monkeypatch.setenv("AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS", "4")
+    mws.shutdown_extraction_executor()
+    monkeypatch.setattr(mws.logger, "propagate", True)
+    probe = _Probe()
+    monkeypatch.setattr(mws, "_extract_conversation", probe)
+
+    async def go():
+        sweep = asyncio.create_task(mws.run_idle_extractions([(i, frozenset({1})) for i in range(10)]))
+        await asyncio.sleep(0.02)  # the sweep holds its 3 slots; the last one stays free for the turn
+        mws.schedule_extraction(99)
+        await sweep
+        await asyncio.gather(*list(mws._pending))
+
+    try:
+        with caplog.at_level(logging.INFO):
+            asyncio.run(go())
+    finally:
+        mws.shutdown_extraction_executor()
+    assert "reason=saturated" not in caplog.text and 99 in probe.ran and len(probe.ran) == 11
+
+
+def test_idle_sweep_with_bound_one_still_finishes(monkeypatch):  # AC-23
+    monkeypatch.setenv("AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS", "1")
+    mws.shutdown_extraction_executor()
+    probe = _Probe()
+    monkeypatch.setattr(mws, "_extract_conversation", probe)
+    try:
+        started = asyncio.run(mws.run_idle_extractions([(1, frozenset({1})), (2, frozenset({1}))]))
+    finally:
+        mws.shutdown_extraction_executor()
+    assert started == 2 and probe.peak == 1 and mws._pending == set()
+
+
+def test_idle_sweep_returns_at_its_budget_when_extractions_hang(monkeypatch):
+    import threading
+    monkeypatch.setenv("AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS", "4")
+    mws.shutdown_extraction_executor()
+    gate = threading.Event()  # an LLM that never answers
+    monkeypatch.setattr(mws, "_extract_conversation", lambda cid, ids=frozenset(): gate.wait(10))
+
+    async def go():
+        started = await mws.run_idle_extractions([(i, frozenset({1})) for i in range(10)], budget_s=0.2)
+        hung = len(mws._pending)
+        gate.set()
+        await asyncio.gather(*list(mws._pending))
+        return started, hung
+
+    try:
+        started, hung = asyncio.run(go())
+    finally:
+        gate.set()
+        mws.shutdown_extraction_executor()
+    assert started == 3 and hung == 3  # stopped starting at the deadline and returned without the hung ones

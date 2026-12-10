@@ -2,21 +2,18 @@ from typing import Dict, List, Optional, Tuple
 
 from sqlalchemy import and_, column, delete, func, select, table, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 
 from models.agent import Agent
 from models.conversation import Conversation
 from models.memory import AgentMemory, Memory, MemoryPendingTurn
 from models.silo import Silo
 from repositories.internal_chat_repository import set_local_timeouts
+from tools.memory.settings import WRITE_ACCESS
 
 
 # Namespace (first int4 key) of the per-silo advisory lock shared by purge/reset and the memory writer.
 MEMORY_SILO_LOCK_NS = 0x4D454D53
-
-# Processed turns kept per (conversation, memory, silo key) as extraction context (rows with ``processed_at`` set).
-# Fixed value, not configurable.
-MEMORY_CONTEXT_TURNS = 2
 
 # k nearest facts of a PGVector collection for several precomputed vectors, in ONE statement. MATERIALIZED makes the
 # collection's rows be scanned once even though the LATERAL runs per vector: the WHERE rides the collection_id B-tree
@@ -591,13 +588,15 @@ class MemoryRepository:
 
     @staticmethod
     def pending_counts(db: Session, conversation_id: int, memory_ids: List[int]) -> Dict[int, Tuple[int, int]]:
-        """``{memory_id: (buffered, completed)}`` for a conversation, context rows excluded (one grouped query)."""
+        """``{memory_id: (rows, completed)}`` for a conversation (one grouped query). ``rows`` counts every row of
+        the pair (pending, paused and context) for the 200 cap; ``completed`` only the completed pending ones
+        (the cadence N)."""
         rows = db.query(
             MemoryPendingTurn.memory_id, func.count(MemoryPendingTurn.id),
-            func.count(MemoryPendingTurn.assistant_text),
+            func.count(MemoryPendingTurn.id).filter(MemoryPendingTurn.assistant_text.isnot(None),
+                                                    MemoryPendingTurn.processed_at.is_(None)),
         ).filter(MemoryPendingTurn.conversation_id == conversation_id,
-                 MemoryPendingTurn.memory_id.in_(memory_ids),
-                 MemoryPendingTurn.processed_at.is_(None)).group_by(MemoryPendingTurn.memory_id).all()
+                 MemoryPendingTurn.memory_id.in_(memory_ids)).group_by(MemoryPendingTurn.memory_id).all()
         return {memory_id: (total, complete) for memory_id, total, complete in rows}
 
     @staticmethod
@@ -623,27 +622,27 @@ class MemoryRepository:
     @staticmethod
     def retire_processed(
         db: Session, conversation_id: int, memory_id: int, silo_user_id: Optional[int],
-        external_id: Optional[str], ids: List[int],
+        external_id: Optional[str], ids: List[int], context_turns: int,
     ) -> None:
-        """Success path of an extraction (no commit): drop the silo key's old context rows, keep the newest
-        ``MEMORY_CONTEXT_TURNS`` of ``ids`` as context (``processed_at`` set) and delete the rest.
+        """Success path of an extraction (no commit): of the silo key's context rows plus the processed ``ids``, the
+        newest ``context_turns`` stay as context (``processed_at`` set) and the rest are deleted. Old context rows
+        are counted too: a batch smaller than ``context_turns`` keeps the older context instead of dropping it.
 
         The old context rows were not locked by the caller: SKIP LOCKED avoids a lock-order inversion (deadlock)
         with purges/cascades that lock them first; a skipped row is being deleted by that purge anyway."""
-        old_context = select(MemoryPendingTurn.id).where(
+        old_context = db.execute(select(MemoryPendingTurn.id).where(
             MemoryPendingTurn.conversation_id == conversation_id,
             MemoryPendingTurn.memory_id == memory_id,
             MemoryPendingTurn.silo_user_id.is_not_distinct_from(silo_user_id),
             MemoryPendingTurn.external_id.is_not_distinct_from(external_id),
             MemoryPendingTurn.processed_at.isnot(None),
-        ).with_for_update(skip_locked=True)
-        db.execute(delete(MemoryPendingTurn).where(MemoryPendingTurn.id.in_(old_context))
-                   .execution_options(synchronize_session=False))
-        keep = sorted(ids, reverse=True)[:MEMORY_CONTEXT_TURNS]
-        if keep:
-            db.execute(update(MemoryPendingTurn).where(MemoryPendingTurn.id.in_(keep))
+        ).order_by(MemoryPendingTurn.id).with_for_update(skip_locked=True)).scalars().all()  # id order, as lock_existing_pending
+        keep = set(sorted([*old_context, *ids], reverse=True)[:max(0, context_turns)])
+        new_context = [i for i in ids if i in keep]
+        if new_context:
+            db.execute(update(MemoryPendingTurn).where(MemoryPendingTurn.id.in_(new_context))
                        .values(processed_at=func.now()).execution_options(synchronize_session=False))
-        rest = [i for i in ids if i not in keep]
+        rest = [i for i in (*old_context, *ids) if i not in keep]
         if rest:
             db.execute(delete(MemoryPendingTurn).where(MemoryPendingTurn.id.in_(rest))
                        .execution_options(synchronize_session=False))
@@ -663,17 +662,13 @@ class MemoryRepository:
             Conversation.conversation_id == conversation_id)).scalar_one_or_none()
 
     @staticmethod
-    def try_acquire_lease(db: Session, conversation_id: int, memory_id: int):
-        """Non-blocking SESSION-level advisory lock for one (conversation, memory) extraction.
-
-        Pinned to a dedicated connection (a pooled session would hand the lock to another checkout) that is NOT in
-        a transaction while held. Returns that connection, or ``None`` when another worker holds the lease. The
-        caller must pass it to :meth:`release_lease`. Key space: the single-bigint form never overlaps the
-        two-int ``MEMORY_SILO_LOCK_NS`` locks.
-        """
-        conn = db.get_bind().connect()
+    def try_session_lock(bind, key: int):
+        """Non-blocking SESSION-level advisory lock on a dedicated connection of ``bind`` (an Engine), with no
+        transaction left open (committed right after acquiring). Returns that connection, or None when someone else
+        holds ``key``. Release with :meth:`release_session_lock`."""
+        conn = bind.connect()
         try:
-            got = conn.execute(select(func.pg_try_advisory_lock(_lease_key(conversation_id, memory_id)))).scalar()
+            got = conn.execute(select(func.pg_try_advisory_lock(key))).scalar()
             conn.commit()  # end the transaction; a session-level lock survives it
         except Exception:
             conn.invalidate()
@@ -685,16 +680,78 @@ class MemoryRepository:
         return conn
 
     @staticmethod
-    def release_lease(conn, conversation_id: int, memory_id: int) -> None:
-        """Release the lease and return the connection; a failed unlock drops the physical connection (which
+    def release_session_lock(conn, key: int) -> None:
+        """Release the lock and return the connection; a failed unlock drops the physical connection (which
         releases every session lock it holds)."""
         try:
-            conn.execute(select(func.pg_advisory_unlock(_lease_key(conversation_id, memory_id))))
+            conn.execute(select(func.pg_advisory_unlock(key)))
             conn.commit()
         except Exception:
             conn.invalidate()
         finally:
             conn.close()
+
+    @staticmethod
+    def try_acquire_lease(db: Session, conversation_id: int, memory_id: int):
+        """Non-blocking SESSION-level advisory lock for one (conversation, memory) extraction.
+
+        Pinned to a dedicated connection (a pooled session would hand the lock to another checkout) that is NOT in
+        a transaction while held. Returns that connection, or ``None`` when another worker holds the lease. The
+        caller must pass it to :meth:`release_lease`. Key space: the single-bigint form never overlaps the
+        two-int ``MEMORY_SILO_LOCK_NS`` locks.
+        """
+        return MemoryRepository.try_session_lock(db.get_bind(), _lease_key(conversation_id, memory_id))
+
+    @staticmethod
+    def release_lease(conn, conversation_id: int, memory_id: int) -> None:
+        """Release the lease and return the connection (see :meth:`release_session_lock`)."""
+        MemoryRepository.release_session_lock(conn, _lease_key(conversation_id, memory_id))
+
+    @staticmethod
+    def _buffer_pairs():
+        """One row per (conversation, memory) pair of the buffer: ``last_activity`` (newest ``create_date`` of ANY of
+        its rows: pending, paused or context) and ``complete`` (completed pending turns). ponytail: one full aggregate
+        of the bounded table (200 rows per pair) per call, no index; add one if the sweep is measured to matter."""
+        t = MemoryPendingTurn
+        return (select(t.conversation_id, t.memory_id, func.max(t.create_date).label("last_activity"),
+                       func.count().filter(t.assistant_text.isnot(None), t.processed_at.is_(None)).label("complete"))
+                .group_by(t.conversation_id, t.memory_id).subquery())
+
+    @staticmethod
+    def list_idle_flush_candidates(db: Session, idle_hours: int) -> List[Tuple[int, int]]:
+        """``(conversation_id, memory_id)`` pairs idle for more than ``idle_hours`` with completed pending turns, whose
+        conversation is not excluded, whose agent has conversation memory and memory on, and whose link exists with
+        write access; oldest last activity first (ties by ids). No commit."""
+        p = MemoryRepository._buffer_pairs()
+        rows = db.execute(
+            select(p.c.conversation_id, p.c.memory_id)
+            .join(Conversation, Conversation.conversation_id == p.c.conversation_id)
+            .join(Agent, Agent.agent_id == Conversation.agent_id)
+            .join(AgentMemory, and_(AgentMemory.agent_id == Conversation.agent_id,
+                                    AgentMemory.memory_id == p.c.memory_id))
+            .join(Memory, Memory.memory_id == p.c.memory_id)
+            .where(p.c.complete > 0,
+                   p.c.last_activity < func.now() - func.make_interval(0, 0, 0, 0, idle_hours),
+                   Conversation.memory_excluded.is_(False), Agent.has_memory.is_(True),
+                   Agent.memory_enabled.is_(True),
+                   func.coalesce(AgentMemory.access, Memory.default_access).in_(WRITE_ACCESS))
+            .order_by(p.c.last_activity, p.c.conversation_id, p.c.memory_id)).all()
+        return [tuple(r) for r in rows]
+
+    @staticmethod
+    def delete_expired_context(db: Session, batch: int, retention_days: int) -> int:
+        """Delete up to ``batch`` CONTEXT rows (``processed_at`` set) of pairs inactive for more than
+        ``retention_days``. Inactivity is evaluated in the same statement as the delete. Never touches pending or
+        paused rows. No commit; returns the rows deleted."""
+        p = MemoryRepository._buffer_pairs()
+        t = aliased(MemoryPendingTurn, name="t")  # alias: no auto-correlation with the DELETE target
+        ids = (select(t.id)
+               .join(p, and_(p.c.conversation_id == t.conversation_id, p.c.memory_id == t.memory_id))
+               .where(t.processed_at.isnot(None),
+                      p.c.last_activity < func.now() - func.make_interval(0, 0, 0, retention_days))
+               .limit(batch)
+               .with_for_update(of=t, skip_locked=True))
+        return db.query(MemoryPendingTurn).filter(MemoryPendingTurn.id.in_(ids)).delete(synchronize_session=False)
 
     @staticmethod
     def delete_pending_by_ids(db: Session, ids: List[int]) -> None:
