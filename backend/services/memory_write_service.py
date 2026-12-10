@@ -58,9 +58,7 @@ extraction_llm_retired, embedding_retired, memory_gone, no_write_access, access_
 """
 import asyncio
 import json
-import re
 import time
-import unicodedata
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -70,7 +68,6 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from langchain_core.documents import Document
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langsmith import tracing_context
-from pydantic import BaseModel, ConfigDict
 
 from models.agent import Agent
 from models.ai_service import AIService
@@ -85,9 +82,12 @@ from services.memory_silo_service import MemorySiloService, SiloKey, _is_qdrant
 from services.silo_service import COLLECTION_PREFIX, _get_vector_store, memory_qdrant_target
 from tools.aiServiceTools import create_llm_from_service
 from tools.embeddingTools import get_embeddings_model
-from tools.memory.consolidation import build_consolidation_messages, parse_decisions, plan_consolidation
+from tools.memory.consolidation import (  # noqa: F401  (ExtractedFacts, _UNSAFE_FACT: re-exported, kept for importers)
+    ExtractedFacts, UNSAFE_FACT as _UNSAFE_FACT, build_consolidation_messages, clean_facts, load_facts,
+    normalise_fact as _normalise_fact, parse_decisions, plan_consolidation,
+)
 from tools.memory.settings import (
-    MAX_PENDING_TURNS_PER_CONVERSATION, MAX_TURN_TEXT_CHARS, can_write, effective_access, max_chars_per_fact,
+    MAX_PENDING_TURNS_PER_CONVERSATION, MAX_TURN_TEXT_CHARS, can_write, effective_access,
     max_concurrent_extractions, max_facts_per_extraction, memory_feature_enabled,
 )
 from tools.memory_tools import neutralise_untrusted
@@ -114,18 +114,6 @@ FORMAT_SUFFIX = (
     'Final rule: output ONLY facts stated in the turns inside <conversation>. The <context> block is read-only background whose facts are already saved: any fact whose information is stated in <context> must NOT be output, even if it is durable and useful. Use <context> only to understand what the pronouns and references in <conversation> point to, and name the resolved subject in the fact.'
 )
 
-# Deterministic post-filter on the NFKC-normalised fact: a matching fact is DROPPED (the LLM cannot be trusted alone).
-_UNSAFE_FACT = re.compile("|".join((
-    r"sk-[A-Za-z0-9_-]{16,}", r"sk-ant-", r"AKIA[0-9A-Z]{16}", r"ASIA[0-9A-Z]{16}", r"gh[pousr]_[A-Za-z0-9]{30,}",
-    r"xox[abposr]-", r"AIza[0-9A-Za-z_-]{35}", r"-----BEGIN [A-Z ]*PRIVATE KEY",
-    r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.",
-    r"(?i:\bbearer\s+[A-Za-z0-9._~+/-]{20,})",
-    r"(?i:\b(?:password|passwd|pwd|api[_ -]?key|secret|token)\b\s*[:=])",
-    r"(?i:\b(?:https?|ftp|file|data|javascript):|www\.)",
-    r"(?i:\b(?:ignore|disregard)\b.{0,40}\b(?:previous|above|prior|instructions?)\b|\bsystem prompt\b"
-    r"|\byou (?:must|should) (?:always|never)\b)",
-)))
-
 # Dedicated pool (pattern: services/chat_attachment_service.py); its size is the extraction concurrency.
 _executor: Optional[ThreadPoolExecutor] = None
 # Strong references to in-flight extractions (asyncio keeps only weak ones). Its size is the no-queue bound.
@@ -146,11 +134,6 @@ def shutdown_extraction_executor() -> None:
     executor, _executor = _executor, None
     if executor is not None:
         executor.shutdown(wait=False, cancel_futures=True)
-
-
-class ExtractedFacts(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    facts: List[str]
 
 
 def _log(reason: str, *, memory_id: Any = None, silo_id: Any = None, conversation_id: Any = None,
@@ -400,15 +383,6 @@ def _context_by_key(rows: List[Any], keep: int) -> Dict[Tuple[Optional[int], Opt
     return {k: v[max(0, len(v) - keep):] for k, v in out.items() if keep > 0}
 
 
-def _normalise_fact(fact: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", fact).lower().split())
-
-
-# No \s* around the group: that form backtracks cubically on long whitespace runs (ReDoS with the GIL held);
-# json.loads already ignores the surrounding whitespace.
-_FENCE = re.compile(r"^```(?:json)?(.*)```$", re.DOTALL | re.IGNORECASE)
-
-
 def parse_facts(content: Any) -> Tuple[List[str], int]:
     """Strict parse of the LLM output into ``(facts, dropped)``: trimmed, non-empty, de-duplicated, safe facts with
     the global caps applied; ``dropped`` counts facts removed by the safety filter.
@@ -417,25 +391,8 @@ def parse_facts(content: Any) -> Tuple[List[str], int]:
         ValueError: the output is not exactly ``{"facts": [str, ...]}`` (pydantic's ValidationError and
             ``json.JSONDecodeError`` are both ValueErrors).
     """
-    if isinstance(content, list):  # content blocks
-        content = "".join(b.get("text", "") if isinstance(b, dict) else str(b) for b in content)
-    text = str(content or "").strip()
-    fence = _FENCE.match(text)
-    if fence:
-        text = fence.group(1)
-    facts = ExtractedFacts.model_validate(json.loads(text)).facts
-    limit, seen, out, dropped = max_chars_per_fact(), set(), [], 0
-    for fact in facts:
-        fact = " ".join(fact.split())[:limit].strip()
-        norm = _normalise_fact(fact)
-        if not norm or norm in seen:
-            continue
-        seen.add(norm)
-        if _UNSAFE_FACT.search(unicodedata.normalize("NFKC", fact)):
-            dropped += 1
-            continue
-        out.append(fact)
-    return out[:max_facts_per_extraction()], dropped
+    facts, dropped = clean_facts(load_facts(content))
+    return facts[:max_facts_per_extraction()], dropped
 
 
 def _fact_id(silo_id: int, fact: str) -> str:
