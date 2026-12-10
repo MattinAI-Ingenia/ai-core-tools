@@ -667,6 +667,8 @@
     "extractionPromptHelp": "Instrucciones que sigue el modelo para decidir qué merece recordarse. También controla el idioma de los recuerdos.",
     "recallK": "Recuerdos recuperados",
     "writeEvery": "Extraer cada N turnos",
+    "contextTurns": "Turnos de contexto",
+    "contextTurnsHelp": "Últimos turnos ya extraídos que se envían en la siguiente extracción para dar continuidad (0 = ninguno). Más turnos dan más contexto, pero menos texto por turno.",
     "immutableHelp": "No se puede cambiar una vez creada la memoria.",
     "scopeHelp": {
       "user": "Cada usuario tiene sus propios recuerdos privados.",
@@ -678,7 +680,8 @@
       "embeddingRequired": "Selecciona un servicio de embeddings.",
       "promptInvalid": "El prompt de extracción es obligatorio y de hasta 10.000 caracteres.",
       "recallK": "Debe ser un entero entre 1 y 20.",
-      "writeEvery": "Debe ser un entero entre 1 y 100."
+      "writeEvery": "Debe ser un entero entre 1 y 100.",
+      "contextTurns": "Debe ser un entero entre 0 y 10."
     },
     "defaultAccess": "Acceso por defecto",
     "defaultAccessHelp": "Los agentes vinculados lo heredan salvo que su vínculo lo sobrescriba. La escritura requiere que el agente tenga memoria de conversación.",

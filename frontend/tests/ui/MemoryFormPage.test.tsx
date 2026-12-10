@@ -18,6 +18,7 @@ const MEMORY = {
   ai_service_id: null,
   recall_k: 7,
   write_every_n_turns: 4,
+  context_turns: 3,
   silo_count: 1,
   agent_count: 2,
   create_date: '2026-01-01T00:00:00Z',
@@ -61,6 +62,7 @@ function setup(role: string, path: string, memoryError?: Error, detail: object =
 
 const promptBox = () => screen.getByRole('textbox', { name: new RegExp(tr('memoryForm.extractionPrompt')) });
 const recallBox = () => screen.findByRole('spinbutton', { name: new RegExp(tr('memoryForm.recallK')) });
+const contextBox = () => screen.getByRole('spinbutton', { name: new RegExp(tr('memoryForm.contextTurns')) });
 
 describe('Memory form page', () => {
   it('preloads the default extraction prompt when creating and disables the facts tab', async () => {
@@ -138,6 +140,7 @@ describe('Memory form page', () => {
       extraction_prompt: 'Default prompt',
       recall_k: 5,
       write_every_n_turns: 5,
+      context_turns: 2,
     }]);
     expect(await screen.findByText('LIST PAGE')).toBeInTheDocument();
   });
@@ -148,6 +151,8 @@ describe('Memory form page', () => {
     const recall = await recallBox();
     await user.clear(recall);
     await user.type(recall, '9');
+    await user.clear(contextBox());
+    await user.type(contextBox(), '0');
     await user.click(screen.getByRole('button', { name: tr('formActions.update') }));
     await waitFor(() => expect(apiMock.updateMemory).toHaveBeenCalledTimes(1));
     expect(apiMock.updateMemory.mock.calls[0]).toEqual([7, 3, {
@@ -161,7 +166,18 @@ describe('Memory form page', () => {
       extraction_prompt: 'Saved prompt',
       recall_k: 9,
       write_every_n_turns: 4,
+      context_turns: 0,
     }]);
+  });
+
+  it('does not save a blank number of context turns (blank is not 0)', async () => {
+    const { user } = setup('editor', '/apps/7/memories/3');
+    await recallBox();
+    await user.clear(contextBox());
+    await user.click(screen.getByRole('button', { name: tr('formActions.update') }));
+    expect(await screen.findByText(tr('memoryForm.validation.contextTurns'))).toBeInTheDocument();
+    expect(contextBox()).toHaveFocus();
+    expect(apiMock.updateMemory).not.toHaveBeenCalled();
   });
 
   it('hides reset and delete for an editor and shows them to an administrator', async () => {

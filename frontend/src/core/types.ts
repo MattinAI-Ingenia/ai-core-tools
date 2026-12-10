@@ -257,6 +257,7 @@ export interface Memory {
   ai_service_id?: number | null;
   recall_k: number;
   write_every_n_turns: number;
+  context_turns: number;
   silo_count: number;
   agent_count: number;
   create_date?: string | null;
@@ -298,4 +299,5 @@ export interface MemoryPayload {
   extraction_prompt: string;
   recall_k: number;
   write_every_n_turns: number;
+  context_turns: number;
 }
