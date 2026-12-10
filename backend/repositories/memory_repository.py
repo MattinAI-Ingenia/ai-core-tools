@@ -1,6 +1,7 @@
 from typing import Dict, List, Optional, Tuple
 
-from sqlalchemy import and_, column, delete, func, select, table, text, update
+from sqlalchemy import and_, cast, column, delete, func, select, table, text, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 
@@ -14,6 +15,9 @@ from tools.memory.settings import WRITE_ACCESS
 
 # Namespace (first int4 key) of the per-silo advisory lock shared by purge/reset and the memory writer.
 MEMORY_SILO_LOCK_NS = 0x4D454D53
+# Namespace of the per-silo EXCLUSIVE lock of the fact cap (writers that insert into a capped memory). Separate
+# from MEMORY_SILO_LOCK_NS: upgrading that shared lock to exclusive would deadlock two writers holding it.
+MEMORY_CAP_LOCK_NS = 0x4D454D43  # "MEMC"
 
 # k nearest facts of a PGVector collection for several precomputed vectors, in ONE statement. MATERIALIZED makes the
 # collection's rows be scanned once even though the LATERAL runs per vector: the WHERE rides the collection_id B-tree
@@ -350,6 +354,90 @@ class MemoryRepository:
         return (table("langchain_pg_collection", column("uuid"), column("name")),
                 table("langchain_pg_embedding", column("id"), column("collection_id"),
                       column("document"), column("cmetadata"), column("embedding")))
+
+    @staticmethod
+    def lock_silo_cap(db: Session, silo_id: int, timeout_ms: int) -> None:
+        """Take the transaction-scoped EXCLUSIVE advisory lock of the fact cap of a memory silo.
+
+        Taken after the shared silo lock (``lock_silo_shared``) and before the first write to the store.
+        Bounded by a transaction-local ``lock_timeout``.
+        """
+        db.execute(select(func.set_config("lock_timeout", str(int(timeout_ms)), True)))
+        db.execute(select(func.pg_advisory_xact_lock(MEMORY_CAP_LOCK_NS, silo_id)))
+
+    @staticmethod
+    def _pg_scope(db: Session, silo_id: int):
+        """``(emb, collection filter)`` of ``silo_<id>``, or ``None`` while the langchain tables do not exist."""
+        tables = MemoryRepository._pgvector_tables(db)
+        if tables is None:
+            return None
+        coll, emb = tables
+        return emb, emb.c.collection_id.in_(select(coll.c.uuid).where(coll.c.name == _pg_collection_name(silo_id)))
+
+    @staticmethod
+    def count_pgvector_facts(db: Session, silo_id: int, ids: Optional[List[str]] = None) -> int:
+        """Number of embeddings of collection ``silo_<id>`` (only those in ``ids`` when given). No commit."""
+        scope = MemoryRepository._pg_scope(db, silo_id)
+        if scope is None or ids == []:
+            return 0
+        emb, in_coll = scope
+        stmt = select(func.count()).select_from(emb).where(in_coll)
+        if ids is not None:
+            stmt = stmt.where(emb.c.id.in_(ids))
+        return int(db.execute(stmt).scalar() or 0)
+
+    @staticmethod
+    def list_pgvector_facts_by_age(db: Session, silo_id: int,
+                                   limit: Optional[int] = None) -> List[Tuple[str, str, Optional[str]]]:
+        """``(id, document, age)`` of ``silo_<id>``, oldest first (no age first, then age, then id; COLLATE "C").
+
+        Age = ``last_seen_at`` else ``created_at``. Must match ``sorted(key=(age is not None, age or "", id))``.
+        """
+        scope = MemoryRepository._pg_scope(db, silo_id)
+        if scope is None:
+            return []
+        emb, in_coll = scope
+        age = func.coalesce(emb.c.cmetadata.op("->>")("last_seen_at"), emb.c.cmetadata.op("->>")("created_at"))
+        stmt = (select(emb.c.id, emb.c.document, age).where(in_coll)
+                .order_by(age.collate("C").asc().nulls_first(), emb.c.id.collate("C")))
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        return [(r[0], r[1] or "", r[2]) for r in db.execute(stmt).all()]
+
+    @staticmethod
+    def lock_pgvector_facts(db: Session, silo_id: int, ids: List[str]) -> int:
+        """``SELECT ... FOR UPDATE`` the embeddings ``ids`` of ``silo_<id>`` (id order); returns how many exist.
+
+        Never pass an id that LangChain is going to rewrite in the same write: its own session would wait for this
+        transaction while the thread waits for LangChain, and PostgreSQL cannot detect that deadlock.
+        """
+        scope = MemoryRepository._pg_scope(db, silo_id)
+        if scope is None or not ids:
+            return 0
+        emb, in_coll = scope
+        return len(db.execute(select(emb.c.id).where(in_coll, emb.c.id.in_(ids))
+                              .order_by(emb.c.id).with_for_update(of=emb)).all())
+
+    @staticmethod
+    def touch_pgvector_facts(db: Session, silo_id: int, ids: List[str], seen_at: str) -> int:
+        """Set ``cmetadata.last_seen_at`` on existing embeddings ``ids`` of ``silo_<id>``; never inserts. Rowcount."""
+        scope = MemoryRepository._pg_scope(db, silo_id)
+        if scope is None or not ids:
+            return 0
+        emb, in_coll = scope
+        patch = cast({"last_seen_at": seen_at}, JSONB)  # a dict: JSONB serializes the bound value itself
+        result = db.execute(update(emb).where(emb.c.id.in_(ids), in_coll).values(
+            cmetadata=func.coalesce(emb.c.cmetadata, cast({}, JSONB)).op("||")(patch)))
+        return result.rowcount or 0
+
+    @staticmethod
+    def delete_pgvector_facts(db: Session, silo_id: int, ids: List[str]) -> int:
+        """Delete embeddings ``ids`` of ``silo_<id>`` in one statement. Rowcount (unknown ids: no-op); no commit."""
+        scope = MemoryRepository._pg_scope(db, silo_id)
+        if scope is None or not ids:
+            return 0
+        emb, in_coll = scope
+        return db.execute(delete(emb).where(emb.c.id.in_(ids), in_coll)).rowcount or 0
 
     @staticmethod
     def list_pgvector_facts(db: Session, silo_id: int, limit: int,

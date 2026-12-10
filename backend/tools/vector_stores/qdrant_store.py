@@ -305,6 +305,45 @@ class QdrantStore(VectorStoreInterface):
             raise
         return len(found)
 
+    def count_tenant(self, collection_name: str, tenant: str, ids: Optional[List[str]] = None) -> int:
+        """Exact number of points of ``tenant`` (only those in ``ids`` when given). Missing collection -> 0."""
+        if ids == []:
+            return 0
+        from qdrant_client.models import Filter, HasIdCondition
+        must = list(self._tenant_filter(tenant).must)
+        if ids is not None:
+            must.append(HasIdCondition(has_id=list(ids)))
+        try:
+            return self.client.count(collection_name=collection_name, count_filter=Filter(must=must), exact=True,
+                                     timeout=self._PRECOMPUTED_TIMEOUT_S).count
+        except Exception as exc:
+            if is_qdrant_not_found(exc):
+                return 0
+            raise
+
+    def touch_ids(self, collection_name: str, ids: List[str], seen_at: str, tenant: str) -> int:
+        """Set ``metadata.last_seen_at`` on the existing points ``ids`` of ``tenant``; returns how many.
+
+        Only existing points of the tenant are touched and ``set_payload`` never creates points. ``key="metadata"``
+        merges into ``metadata``, keeping ``silo_key``, ``created_at``, etc. Missing collection -> 0.
+        """
+        from qdrant_client.models import Filter, HasIdCondition
+        try:
+            found = self.client.retrieve(collection_name=collection_name, ids=ids, with_payload=True,
+                                         with_vectors=False, timeout=self._PRECOMPUTED_TIMEOUT_S)
+            found = [p.id for p in found if self._owned(p, tenant)]
+            if not found:
+                return 0
+            self.client.set_payload(collection_name=collection_name, payload={"last_seen_at": seen_at},
+                                    key="metadata", wait=True, timeout=self._PRECOMPUTED_TIMEOUT_S,
+                                    points=Filter(must=[HasIdCondition(has_id=found),
+                                                        *self._tenant_filter(tenant).must]))
+        except Exception as exc:
+            if is_qdrant_not_found(exc):
+                return 0
+            raise
+        return len(found)
+
     def get_point(self, collection_name: str, point_id: str, tenant: Optional[str] = None) -> Optional[Document]:
         """One point's payload by id (raw client, no embeddings): a Document, or None when missing.
 
