@@ -245,6 +245,7 @@ export type { AppConfig, OrganizationConfig } from './AppConfig';
 export type MemoryScope = 'user' | 'open';
 export type MemoryVectorDbType = 'PGVECTOR' | 'QDRANT';
 export type MemoryAccess = 'read' | 'write' | 'read_write';
+export type MemoryCapStrategy = 'oldest' | 'merge_oldest' | 'llm_forget';
 
 export interface Memory {
   memory_id: number;
@@ -258,6 +259,8 @@ export interface Memory {
   recall_k: number;
   write_every_n_turns: number;
   context_turns: number;
+  max_facts: number | null;
+  cap_strategy: MemoryCapStrategy;
   silo_count: number;
   agent_count: number;
   create_date?: string | null;
@@ -300,4 +303,6 @@ export interface MemoryPayload {
   recall_k: number;
   write_every_n_turns: number;
   context_turns: number;
+  max_facts: number | null;
+  cap_strategy: MemoryCapStrategy;
 }

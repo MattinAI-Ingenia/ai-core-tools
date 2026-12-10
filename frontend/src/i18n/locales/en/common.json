@@ -669,6 +669,23 @@
     "writeEvery": "Extract every N turns",
     "contextTurns": "Context turns",
     "contextTurnsHelp": "Last already-extracted turns sent with the next extraction for continuity (0 = none). More turns give more context but less text per turn.",
+    "capEnabled": "Limit the number of memories",
+    "maxFacts": "Maximum memories",
+    "maxFactsHelp": {
+      "user": "Per user: each user keeps at most this many memories.",
+      "open": "In total: the shared memory keeps at most this many memories."
+    },
+    "capStrategy": "When the limit is exceeded",
+    "capStrategies": {
+      "oldest": "Delete the oldest",
+      "merge_oldest": "Merge the oldest",
+      "llm_forget": "Let the model choose what to forget"
+    },
+    "capStrategyHelp": {
+      "oldest": "Deletes the memories said or confirmed longest ago. No extra model call.",
+      "merge_oldest": "When trimming, one extra call to the extraction model merges the oldest memories into fewer ones, down to 90% of the limit. If it fails, the oldest are deleted.",
+      "llm_forget": "When trimming, one extra call to the extraction model chooses which of the oldest memories to forget, down to 90% of the limit. If it fails, the oldest are deleted."
+    },
     "immutableHelp": "This cannot be changed after the memory is created.",
     "scopeHelp": {
       "user": "Each user has their own private memories.",
@@ -681,7 +698,8 @@
       "promptInvalid": "The extraction prompt is required and up to 10,000 characters.",
       "recallK": "Must be a whole number between 1 and 20.",
       "writeEvery": "Must be a whole number between 1 and 100.",
-      "contextTurns": "Must be a whole number between 0 and 10."
+      "contextTurns": "Must be a whole number between 0 and 10.",
+      "maxFacts": "Must be a whole number between 10 and 1000."
     },
     "defaultAccess": "Default access",
     "defaultAccessHelp": "Linked agents inherit it unless their link overrides it. Writing requires the agent to have conversation memory.",

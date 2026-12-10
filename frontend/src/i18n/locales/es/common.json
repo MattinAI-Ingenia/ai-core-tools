@@ -669,6 +669,23 @@
     "writeEvery": "Extraer cada N turnos",
     "contextTurns": "Turnos de contexto",
     "contextTurnsHelp": "Últimos turnos ya extraídos que se envían en la siguiente extracción para dar continuidad (0 = ninguno). Más turnos dan más contexto, pero menos texto por turno.",
+    "capEnabled": "Limitar el número de recuerdos",
+    "maxFacts": "Máximo de recuerdos",
+    "maxFactsHelp": {
+      "user": "Por usuario: cada usuario guarda como mucho este número de recuerdos.",
+      "open": "En total: la memoria compartida guarda como mucho este número de recuerdos."
+    },
+    "capStrategy": "Al superar el límite",
+    "capStrategies": {
+      "oldest": "Borrar los más antiguos",
+      "merge_oldest": "Fusionar los más antiguos",
+      "llm_forget": "Que el modelo elija qué olvidar"
+    },
+    "capStrategyHelp": {
+      "oldest": "Borra los recuerdos dichos o confirmados hace más tiempo. Sin llamadas extra al modelo.",
+      "merge_oldest": "Al recortar, una llamada extra al modelo de extracción fusiona los recuerdos más antiguos en menos, hasta el 90 % del límite. Si falla, se borran los más antiguos.",
+      "llm_forget": "Al recortar, una llamada extra al modelo de extracción elige qué recuerdos antiguos olvidar, hasta el 90 % del límite. Si falla, se borran los más antiguos."
+    },
     "immutableHelp": "No se puede cambiar una vez creada la memoria.",
     "scopeHelp": {
       "user": "Cada usuario tiene sus propios recuerdos privados.",
@@ -681,7 +698,8 @@
       "promptInvalid": "El prompt de extracción es obligatorio y de hasta 10.000 caracteres.",
       "recallK": "Debe ser un entero entre 1 y 20.",
       "writeEvery": "Debe ser un entero entre 1 y 100.",
-      "contextTurns": "Debe ser un entero entre 0 y 10."
+      "contextTurns": "Debe ser un entero entre 0 y 10.",
+      "maxFacts": "Debe ser un entero entre 10 y 1000."
     },
     "defaultAccess": "Acceso por defecto",
     "defaultAccessHelp": "Los agentes vinculados lo heredan salvo que su vínculo lo sobrescriba. La escritura requiere que el agente tenga memoria de conversación.",
