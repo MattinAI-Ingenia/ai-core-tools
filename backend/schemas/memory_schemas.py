@@ -9,6 +9,7 @@ _NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 ._-]*$')
 _MAX_PROMPT_CHARS = 10000
 
 MemoryAccess = Literal['read', 'write', 'read_write']
+MemoryCapStrategy = Literal['oldest', 'merge_oldest', 'llm_forget']
 
 
 def _blank_to_none(value: Optional[str]) -> Optional[str]:
@@ -43,6 +44,8 @@ class MemoryCreateSchema(BaseModel):
     write_every_n_turns: int = Field(default=5, ge=1, le=100)
     context_turns: int = Field(default=2, ge=0, le=10)
     default_access: MemoryAccess = 'read_write'
+    max_facts: Optional[int] = Field(default=None, ge=10, le=1000)
+    cap_strategy: MemoryCapStrategy = 'oldest'
 
     model_config = ConfigDict(extra='forbid')
 
@@ -57,6 +60,8 @@ class MemoryUpdateSchema(BaseModel):
     scope/vector_db_type/embedding_service_id are immutable: sending a different value is rejected
     (the same value is accepted). An explicit ``ai_service_id: null`` removes the override
     (distinguish with ``model_fields_set``). ``default_access`` omitted or null keeps the stored value.
+    An explicit ``max_facts: null`` turns the cap off (distinguish with ``model_fields_set``); omitted keeps
+    the value. ``cap_strategy`` omitted or null keeps the stored value.
     """
     name: Optional[str] = None
     description: Optional[str] = Field(default=None, max_length=2000)
@@ -69,6 +74,8 @@ class MemoryUpdateSchema(BaseModel):
     write_every_n_turns: Optional[int] = Field(default=None, ge=1, le=100)
     context_turns: Optional[int] = Field(default=None, ge=0, le=10)
     default_access: Optional[MemoryAccess] = None
+    max_facts: Optional[int] = Field(default=None, ge=10, le=1000)
+    cap_strategy: Optional[MemoryCapStrategy] = None
 
     model_config = ConfigDict(extra='forbid')
 
@@ -106,6 +113,8 @@ class MemoryListItemSchema(BaseModel):
     write_every_n_turns: int
     context_turns: int
     default_access: MemoryAccess
+    max_facts: Optional[int] = None
+    cap_strategy: MemoryCapStrategy
     silo_count: int = 0
     agent_count: int = 0
     create_date: Optional[datetime] = None

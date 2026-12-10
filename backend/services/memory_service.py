@@ -382,9 +382,10 @@ class MemoryService:
         if changes.get('name') is not None and MemoryService._name_taken(db, app_id, changes['name'], memory_id):
             raise MemoryConflictError(_DUPLICATE_NAME_MSG)
 
-        # NOT NULL columns ignore explicit nulls; description and ai_service_id may be cleared.
+        # NOT NULL columns ignore explicit nulls (cap_strategy included); description, ai_service_id and
+        # max_facts may be cleared (a null max_facts turns the cap off).
         for field, value in changes.items():
-            if value is not None or field in ('description', 'ai_service_id'):
+            if value is not None or field in ('description', 'ai_service_id', 'max_facts'):
                 setattr(memory, field, value)
         try:
             if lost_write:  # same transaction as the change, bounded like the unlink purge
