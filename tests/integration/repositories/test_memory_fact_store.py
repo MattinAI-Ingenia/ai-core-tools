@@ -115,7 +115,7 @@ def test_delete(store):
 def test_row_lock_blocks_delete(store):
     s1, s2 = store.maker(), store.maker()
     try:
-        assert R.lock_pgvector_facts(s1, store.silo, ["a", "ghost"]) == 1
+        assert R.lock_pgvector_facts(s1, store.silo, ["a", "ghost"]) == {"a": "fact a"}
         s2.execute(text("SET LOCAL lock_timeout = '200ms'"))
         with pytest.raises(OperationalError):
             R.delete_pgvector_facts(s2, store.silo, ["a"])
@@ -135,3 +135,26 @@ def test_cap_lock_exclusive_and_independent_of_shared(store):
         R.lock_silo_cap(s2, store.silo, 200)  # different key spaces
     finally:
         s1.rollback(); s2.rollback(); s1.close(); s2.close()
+
+
+def test_cap_lock_shared_holders_coexist_and_block_the_exclusive_one(store):
+    s1, s2, s3 = store.maker(), store.maker(), store.maker()
+    try:
+        R.lock_silo_cap(s1, store.silo, 200, shared=True)
+        R.lock_silo_cap(s2, store.silo, 200, shared=True)  # two shared holders do not block each other
+        with pytest.raises(OperationalError):
+            R.lock_silo_cap(s3, store.silo, 200)  # exclusive waits for the shared ones
+        s3.rollback(); s1.rollback(); s2.rollback()
+        R.lock_silo_cap(s1, store.silo, 200)
+        with pytest.raises(OperationalError):
+            R.lock_silo_cap(s2, store.silo, 200, shared=True)  # and a shared one waits for the exclusive
+    finally:
+        for s in (s1, s2, s3):
+            s.rollback(); s.close()
+
+
+def test_get_pgvector_texts(store):
+    with store.maker() as s:
+        assert R.get_pgvector_texts(s, store.silo, ["a", "ghost", "other"]) == {"a": "fact a"}
+        assert R.get_pgvector_texts(s, store.silo, []) == {}
+        s.rollback()

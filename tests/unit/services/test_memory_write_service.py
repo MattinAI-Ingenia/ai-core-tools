@@ -313,9 +313,9 @@ _GSFK = "services.memory_write_service.MemorySiloService.get_silo_for_key"
 
 def test_consolidate_without_candidates_or_neighbours_does_not_call_the_llm():  # AC-11
     llm = _CountingLLM("x")
-    assert mws._consolidate(MagicMock(), llm, 1, [], [], [("i", "t", None)], None) == ([], [], [], 0, 0)
+    assert mws._consolidate(MagicMock(), llm, 1, [], [], [("i", "t", None)], None) == ([], [], [], [], 0, 0)
     assert mws._consolidate(MagicMock(), llm, 1, ["a", "b"], [[1.0], [2.0]], [], None) == (
-        ["a", "b"], [[1.0], [2.0]], [], 0, 0)
+        ["a", "b"], [[1.0], [2.0]], [], [], 0, 0)
     assert llm.calls == []
 
 
@@ -368,9 +368,9 @@ _NEIGH = [("e1", "Old one", "2026-01-01"), ("e2", "Old two", None)]
     _CountingLLM(error=type("Bad", (Exception,), {"status_code": 400})("nope")),
 ], ids=["invalid_output", "rejected_400"])
 def test_consolidate_invalid_or_rejected_makes_everything_add(llm):  # AC-16
-    facts, vectors, delete_ids, dups, invalid = mws._consolidate(
+    facts, vectors, delete_ids, touch_ids, dups, invalid = mws._consolidate(
         MagicMock(), llm, 1, ["a", "b"], [[1.0], [2.0]], _NEIGH, None)
-    assert (facts, vectors, delete_ids, dups, invalid) == (["a", "b"], [[1.0], [2.0]], [], 0, 1)
+    assert (facts, vectors, delete_ids, touch_ids, dups, invalid) == (["a", "b"], [[1.0], [2.0]], [], [], 0, 1)
     assert len(llm.calls) == 1
 
 
@@ -384,15 +384,16 @@ def test_consolidate_never_deletes_the_id_being_inserted():  # AC-18
     same = mws._fact_id(3, "likes  TEA")
     assert same == mws._fact_id(3, "Likes tea")
     llm = _CountingLLM(_decide(("N1", "replace", ["E1", "E2"])))
-    facts, vectors, delete_ids, dups, invalid = mws._consolidate(
+    facts, vectors, delete_ids, touch_ids, dups, invalid = mws._consolidate(
         MagicMock(), llm, 3, ["Likes tea"], [[1.0]], [(same, "likes  TEA", None), ("other", "x", None)], None)
     assert facts == ["Likes tea"] and vectors == [[1.0]] and delete_ids == ["other"] and (dups, invalid) == (0, 0)
+    assert touch_ids == []
 
 
 def test_consolidate_decisions_are_applied():  # AC-15 (unit side)
     llm = _CountingLLM(_decide(("N1", "duplicate", []), ("N2", "replace", ["E2"])))
     got = mws._consolidate(MagicMock(), llm, 3, ["a", "b", "c"], [[1.0], [2.0], [3.0]], _NEIGH, None)
-    assert got == (["b", "c"], [[2.0], [3.0]], ["e2"], 1, 0)
+    assert got == (["b", "c"], [[2.0], [3.0]], ["e2"], [], 1, 0)
 
 
 @pytest.mark.parametrize("fails", [False, True])

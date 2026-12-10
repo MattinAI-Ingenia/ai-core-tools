@@ -231,6 +231,7 @@ class MemorySiloService:
             try:
                 set_local_timeouts(db, 2000, 5000)
                 MemoryRepository.lock_silo_shared(db, silo_id, 2000)
+                MemoryRepository.lock_silo_cap(db, silo_id, 2000, shared=True)
                 if not MemoryRepository.silo_exists(db, silo_id):
                     db.rollback()
                     return False
@@ -296,6 +297,7 @@ class MemorySiloService:
                 name, tenant = memory_qdrant_target(memory_id, silo_id)
                 set_local_timeouts(db, 2000, 5000)
                 MemoryRepository.lock_silo_shared(db, silo_id, 2000)
+                MemoryRepository.lock_silo_cap(db, silo_id, 2000, shared=True)
                 if not MemoryRepository.silo_exists(db, silo_id):
                     db.rollback()
                     return False
@@ -314,6 +316,7 @@ class MemorySiloService:
             try:
                 set_local_timeouts(db, 2000, 5000)
                 MemoryRepository.lock_silo_shared(db, silo_id, 2000)
+                MemoryRepository.lock_silo_cap(db, silo_id, 2000, shared=True)
                 if not MemoryRepository.silo_exists(db, silo_id):
                     db.rollback()
                     return False

@@ -15,8 +15,9 @@ from tools.memory.settings import WRITE_ACCESS
 
 # Namespace (first int4 key) of the per-silo advisory lock shared by purge/reset and the memory writer.
 MEMORY_SILO_LOCK_NS = 0x4D454D53
-# Namespace of the per-silo EXCLUSIVE lock of the fact cap (writers that insert into a capped memory). Separate
-# from MEMORY_SILO_LOCK_NS: upgrading that shared lock to exclusive would deadlock two writers holding it.
+# Namespace of the per-silo advisory lock of the fact cap: EXCLUSIVE for writers that insert into a capped memory,
+# SHARED for inserting writers without a cap and for manual fact edits/deletes. Separate from MEMORY_SILO_LOCK_NS:
+# upgrading that shared lock to exclusive would deadlock two writers holding it.
 MEMORY_CAP_LOCK_NS = 0x4D454D43  # "MEMC"
 
 # k nearest facts of a PGVector collection for several precomputed vectors, in ONE statement. MATERIALIZED makes the
@@ -356,14 +357,17 @@ class MemoryRepository:
                       column("document"), column("cmetadata"), column("embedding")))
 
     @staticmethod
-    def lock_silo_cap(db: Session, silo_id: int, timeout_ms: int) -> None:
-        """Take the transaction-scoped EXCLUSIVE advisory lock of the fact cap of a memory silo.
+    def lock_silo_cap(db: Session, silo_id: int, timeout_ms: int, shared: bool = False) -> None:
+        """Take the transaction-scoped advisory lock of the fact cap of a memory silo: EXCLUSIVE (a capped write) or
+        ``shared`` (an uncapped inserting write, a manual fact edit/delete: they never block each other, only a
+        capped write).
 
         Taken after the shared silo lock (``lock_silo_shared``) and before the first write to the store.
         Bounded by a transaction-local ``lock_timeout``.
         """
         db.execute(select(func.set_config("lock_timeout", str(int(timeout_ms)), True)))
-        db.execute(select(func.pg_advisory_xact_lock(MEMORY_CAP_LOCK_NS, silo_id)))
+        lock = func.pg_advisory_xact_lock_shared if shared else func.pg_advisory_xact_lock
+        db.execute(select(lock(MEMORY_CAP_LOCK_NS, silo_id)))
 
     @staticmethod
     def _pg_scope(db: Session, silo_id: int):
@@ -405,18 +409,28 @@ class MemoryRepository:
         return [(r[0], r[1] or "", r[2]) for r in db.execute(stmt).all()]
 
     @staticmethod
-    def lock_pgvector_facts(db: Session, silo_id: int, ids: List[str]) -> int:
-        """``SELECT ... FOR UPDATE`` the embeddings ``ids`` of ``silo_<id>`` (id order); returns how many exist.
+    def lock_pgvector_facts(db: Session, silo_id: int, ids: List[str]) -> Dict[str, str]:
+        """``SELECT ... FOR UPDATE`` the embeddings ``ids`` of ``silo_<id>`` (id order); returns ``{id: document}``
+        of those that exist.
 
         Never pass an id that LangChain is going to rewrite in the same write: its own session would wait for this
         transaction while the thread waits for LangChain, and PostgreSQL cannot detect that deadlock.
         """
         scope = MemoryRepository._pg_scope(db, silo_id)
         if scope is None or not ids:
-            return 0
+            return {}
         emb, in_coll = scope
-        return len(db.execute(select(emb.c.id).where(in_coll, emb.c.id.in_(ids))
-                              .order_by(emb.c.id).with_for_update(of=emb)).all())
+        return {r[0]: r[1] for r in db.execute(select(emb.c.id, emb.c.document).where(in_coll, emb.c.id.in_(ids))
+                                               .order_by(emb.c.id).with_for_update(of=emb)).all()}
+
+    @staticmethod
+    def get_pgvector_texts(db: Session, silo_id: int, ids: List[str]) -> Dict[str, str]:
+        """``{id: document}`` of the embeddings ``ids`` of ``silo_<id>`` that exist. No lock, no commit."""
+        scope = MemoryRepository._pg_scope(db, silo_id)
+        if scope is None or not ids:
+            return {}
+        emb, in_coll = scope
+        return {r[0]: r[1] for r in db.execute(select(emb.c.id, emb.c.document).where(in_coll, emb.c.id.in_(ids))).all()}
 
     @staticmethod
     def touch_pgvector_facts(db: Session, silo_id: int, ids: List[str], seen_at: str) -> int:
