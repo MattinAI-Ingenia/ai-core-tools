@@ -57,9 +57,15 @@ by the write (if the inserts alone exceed the cap, the first extracted win, then
 ``min(count, cap)``. B/C (``merge_oldest`` / ``llm_forget``) plan BEFORE the transaction, on a snapshot, a trim to 90 %
 with a window of the ``min(50, max(10, 2r))`` oldest facts (without ids being inserted, deleted or touched), with one
 call to the same LLM (temperature 0, tracing off, same billing): B merges the window into fewer facts (carrying the
-window's newest age) and deletes the originals, dropped whole if one is missing under the locks; C picks exactly k ids.
-Any B/C failure -> A (``cap_fallback``), and A always runs last as the safety net. Lowering the cap applies at the next
-inserting write of each silo.
+window's newest age) and deletes the originals; its reply is rejected (-> A) if the safety filter drops any merged
+fact, and the plan is dropped whole (-> A) unless every original still exists with the same text under the locks;
+C picks exactly k ids. Any B/C failure -> A (``cap_fallback``), and A always runs last as the safety net. Lowering the
+cap applies at the next inserting write of each silo.
+Manual fact edit/delete (PGVector; edit also on Qdrant) take the cap lock SHARED, so a capped write makes concurrent
+uncapped writers and manual edits of the silo wait (2 s bound: a writer's rows stay for the next trigger, an edit gets
+503 + Retry-After). A failure AFTER the insert (the store insert is already committed) can leave the silo over the
+cap, and with B merged facts next to their originals, until the next write WITH NEW FACTS (a retry finds the copies
+as duplicates and inserts nothing).
 
 The ``written`` line also carries ``evicted``, ``merged``, ``touched``, ``cap_calls`` and ``cap_fallback``.
 
