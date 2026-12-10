@@ -428,6 +428,8 @@ Provides common fields and methods for AIService and EmbeddingService.
 |-----|------|---------|-------------|
 | `marketplace_call_quota` | integer | `0` | Max marketplace API calls per user per month. `0` = unlimited. |
 | `service_end_of_service_warning_days` | integer | `30` | Days before a service's end of service during which it shows as deprecated. `0` = no deprecated phase. |
+| `memory_idle_flush_hours` | integer | `1` | Agent memory: hours without activity after which the buffer sweep extracts a conversation's pending turns even below N. `0` = off, range 0-48. See [Shared memory](../guides/shared-memory.md#buffer-timers). |
+| `memory_context_retention_days` | integer | `7` | Agent memory: days without activity after which the buffer sweep deletes a conversation's context rows. Range 3-365. |
 
 ## Content Models
 
