@@ -14,7 +14,7 @@ const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]*$/;
 const MAX_PROMPT = 10000;
 const SCOPES: readonly MemoryScope[] = ['user', 'open'];
 const VECTOR_DBS: readonly MemoryVectorDbType[] = ['PGVECTOR', 'QDRANT'];
-const CAP_STRATEGIES: readonly MemoryCapStrategy[] = ['oldest', 'merge_oldest', 'llm_forget'];
+const CAP_STRATEGIES: readonly MemoryCapStrategy[] = ['oldest', 'least_useful', 'least_recalled'];
 const DEFAULT_MAX_FACTS = 100;
 
 export interface MemoryFormProps {
@@ -27,6 +27,8 @@ export interface MemoryFormProps {
   readonly onDirtyChange?: (dirty: boolean) => void;
   /** Every field disabled and no save button, only a way back (VIEWER). */
   readonly readOnly?: boolean;
+  /** Cap checkbox, number and strategy editable (ADMINISTRATOR+); otherwise locked with a role help. */
+  readonly capEditable?: boolean;
 }
 
 type FieldKey = 'name' | 'embedding' | 'prompt' | 'recallK' | 'writeEvery' | 'contextTurns' | 'maxFacts';
@@ -47,7 +49,7 @@ function inRange(v: string, min: number, max: number): boolean {
   return v.trim() !== '' && Number.isInteger(n) && n >= min && n <= max;
 }
 
-function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly = false }: MemoryFormProps) {
+function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly = false, capEditable = true }: MemoryFormProps) {
   const { t } = useTranslation('common');
   const isEditing = !!memory;
   const [name, setName] = useState(memory?.name ?? '');
@@ -153,6 +155,8 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
   const embeddingOptions = selectableServiceOptions(embeddings, memory?.embedding_service_id ?? null);
   const aiOptions = selectableServiceOptions(aiServices, memory?.ai_service_id ?? null);
   const locked = isSubmitting || readOnly;
+  const capLocked = !capEditable && !readOnly;
+  const capHelpId = capLocked ? 'mem-cap-enabled-help' : undefined;
   const inheriting = memory ? memory.agents.filter((a) => a.access == null).length : 0;
   const showAccessWarning = isEditing && memory && defaultAccess !== memory.default_access && inheriting > 0;
   const immutableHelp = isEditing ? t('memoryForm.immutableHelp') : undefined;
@@ -318,7 +322,8 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
         label={t('memoryForm.capEnabled')}
         checked={capOn}
         onChange={(e) => setCapOn(e.target.checked)}
-        disabled={locked}
+        disabled={locked || !capEditable}
+        helpText={capLocked ? t('memoryForm.capAdminOnly') : undefined}
       />
       {capOn && (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -333,7 +338,8 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
             value={maxFacts}
             onChange={(e) => setMaxFacts(e.target.value)}
             disabled={isSubmitting}
-            readOnly={readOnly}
+            readOnly={readOnly || !capEditable}
+            ariaDescribedBy={capHelpId}
             error={shown.maxFacts}
           />
           <FormSelect
@@ -342,7 +348,8 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
             value={capStrategy}
             onChange={(e) => setCapStrategy(e.target.value as MemoryCapStrategy)}
             options={CAP_STRATEGIES.map((s) => ({ value: s, label: t(`memoryForm.capStrategies.${s}`) }))}
-            disabled={locked}
+            disabled={locked || !capEditable}
+            ariaDescribedBy={capHelpId}
             helpText={t(`memoryForm.capStrategyHelp.${capStrategy}`)}
           />
         </div>

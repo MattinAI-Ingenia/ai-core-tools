@@ -632,6 +632,8 @@
       "text": "Recuerdo",
       "date": "Último guardado",
       "agent": "Agente",
+      "score": "Utilidad",
+      "recallCount": "Recuperado",
       "actions": "Acciones"
     },
     "loadMore": "Cargar más",
@@ -678,14 +680,15 @@
     "capStrategy": "Al superar el límite",
     "capStrategies": {
       "oldest": "Borrar los más antiguos",
-      "merge_oldest": "Fusionar los más antiguos",
-      "llm_forget": "Que el modelo elija qué olvidar"
+      "least_useful": "Borrar los menos útiles",
+      "least_recalled": "Borrar los menos útiles y menos recuperados"
     },
     "capStrategyHelp": {
       "oldest": "Borra los recuerdos dichos o confirmados hace más tiempo. Sin llamadas extra al modelo.",
-      "merge_oldest": "Al recortar, una llamada extra al modelo de extracción fusiona los recuerdos más antiguos en menos, hasta el 90 % del límite. Si falla, se borran los más antiguos.",
-      "llm_forget": "Al recortar, una llamada extra al modelo de extracción elige qué recuerdos antiguos olvidar, hasta el 90 % del límite. Si falla, se borran los más antiguos."
+      "least_useful": "Borra primero los recuerdos de menor utilidad y, a igual utilidad, los más antiguos. La puntuación la pone el modelo al extraer, sin llamadas extra.",
+      "least_recalled": "Borra primero los recuerdos de menor utilidad y, a igual utilidad, los que menos veces ha recuperado un agente. Solo cuenta lo que devuelven las herramientas de recall."
     },
+    "capAdminOnly": "Solo un administrador puede cambiar los ajustes del límite de recuerdos.",
     "immutableHelp": "No se puede cambiar una vez creada la memoria.",
     "scopeHelp": {
       "user": "Cada usuario tiene sus propios recuerdos privados.",

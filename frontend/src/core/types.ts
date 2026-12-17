@@ -245,7 +245,7 @@ export type { AppConfig, OrganizationConfig } from './AppConfig';
 export type MemoryScope = 'user' | 'open';
 export type MemoryVectorDbType = 'PGVECTOR' | 'QDRANT';
 export type MemoryAccess = 'read' | 'write' | 'read_write';
-export type MemoryCapStrategy = 'oldest' | 'merge_oldest' | 'llm_forget';
+export type MemoryCapStrategy = 'oldest' | 'least_useful' | 'least_recalled';
 
 export interface Memory {
   memory_id: number;
@@ -279,6 +279,10 @@ export interface MemoryFact {
   created_at: string | null;
   agent_id: number | null;
   agent_name: string | null;
+  /** Usefulness 1-5 given at extraction; read-only. */
+  score: number | null;
+  /** Times a recall tool returned it; read-only. */
+  recall_count: number | null;
 }
 
 /** One page of the facts the caller can see in a memory. Ordered by id, not by date. */

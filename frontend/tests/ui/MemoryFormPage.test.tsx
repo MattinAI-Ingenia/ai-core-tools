@@ -305,15 +305,15 @@ describe('Memory form page', () => {
     });
   });
 
-  describe('fact cap (AC-43)', () => {
+  describe('fact cap', () => {
     const capBox = () => screen.findByRole('checkbox', { name: tr('memoryForm.capEnabled') });
     const maxBox = () => screen.getByRole('spinbutton', { name: new RegExp(tr('memoryForm.maxFacts')) });
     const strategySelect = () => screen.getByRole('combobox', { name: tr('memoryForm.capStrategy') });
-    const CAPPED = { ...DETAIL, max_facts: 50, cap_strategy: 'llm_forget' };
+    const CAPPED = { ...DETAIL, max_facts: 50, cap_strategy: 'least_recalled' };
 
     it('is off on a new memory and creates with max_facts null', async () => {
       apiMock.createMemory.mockResolvedValue(DETAIL as never);
-      const { user } = setup('editor', '/apps/7/memories/new');
+      const { user } = setup('administrator', '/apps/7/memories/new');
       expect(await capBox()).not.toBeChecked();
       expect(screen.queryByRole('spinbutton', { name: new RegExp(tr('memoryForm.maxFacts')) })).not.toBeInTheDocument();
       await user.type(screen.getByRole('textbox', { name: new RegExp(tr('memoryForm.name')) }), 'My mem');
@@ -325,18 +325,18 @@ describe('Memory form page', () => {
     });
 
     it('shows 100, the three strategies and a help that follows the selection', async () => {
-      const { user } = setup('editor', '/apps/7/memories/new');
+      const { user } = setup('administrator', '/apps/7/memories/new');
       await user.click(await capBox());
       expect(maxBox()).toHaveValue(100);
-      expect(within(strategySelect()).getAllByRole('option')).toHaveLength(3);
+      expect(within(strategySelect()).getAllByRole('option').map((o) => o.getAttribute('value'))).toEqual(['oldest', 'least_useful', 'least_recalled']);
       expect(screen.getByText(tr('memoryForm.capStrategyHelp.oldest'))).toBeInTheDocument();
-      await user.selectOptions(strategySelect(), 'merge_oldest');
-      expect(screen.getByText(tr('memoryForm.capStrategyHelp.merge_oldest'))).toBeInTheDocument();
+      await user.selectOptions(strategySelect(), 'least_useful');
+      expect(screen.getByText(tr('memoryForm.capStrategyHelp.least_useful'))).toBeInTheDocument();
       expect(screen.queryByText(tr('memoryForm.capStrategyHelp.oldest'))).not.toBeInTheDocument();
     });
 
     it('explains the limit per user or in total depending on the scope', async () => {
-      const { user } = setup('editor', '/apps/7/memories/new');
+      const { user } = setup('administrator', '/apps/7/memories/new');
       await user.click(await capBox());
       expect(screen.getByText(tr('memoryForm.maxFactsHelp.user'))).toBeInTheDocument();
       await user.selectOptions(screen.getByRole('combobox', { name: tr('memoryForm.scope') }), 'open');
@@ -344,7 +344,7 @@ describe('Memory form page', () => {
     });
 
     it.each(['9', '1001'])('does not save %s and focuses the field with its error', async (value) => {
-      const { user } = setup('editor', '/apps/7/memories/3');
+      const { user } = setup('administrator', '/apps/7/memories/3');
       await user.click(await capBox());
       await user.clear(maxBox());
       await user.type(maxBox(), value);
@@ -357,18 +357,18 @@ describe('Memory form page', () => {
 
     it('loads the saved values and keeps the strategy when the cap is switched off', async () => {
       apiMock.updateMemory.mockResolvedValue(CAPPED as never);
-      const { user } = setup('editor', '/apps/7/memories/3', undefined, CAPPED);
+      const { user } = setup('administrator', '/apps/7/memories/3', undefined, CAPPED);
       expect(await capBox()).toBeChecked();
       expect(maxBox()).toHaveValue(50);
-      expect(strategySelect()).toHaveValue('llm_forget');
+      expect(strategySelect()).toHaveValue('least_recalled');
       await user.click(await capBox());
       await user.click(screen.getByRole('button', { name: tr('formActions.update') }));
       await waitFor(() => expect(apiMock.updateMemory).toHaveBeenCalledTimes(1));
-      expect(apiMock.updateMemory.mock.calls[0][2]).toMatchObject({ max_facts: null, cap_strategy: 'llm_forget' });
+      expect(apiMock.updateMemory.mock.calls[0][2]).toMatchObject({ max_facts: null, cap_strategy: 'least_recalled' });
     });
 
     it('marks the form as modified when the number changes', async () => {
-      const { user } = setup('editor', '/apps/7/memories/3', undefined, CAPPED);
+      const { user } = setup('administrator', '/apps/7/memories/3', undefined, CAPPED);
       await capBox();
       await user.clear(maxBox());
       await user.type(maxBox(), '60');
@@ -381,6 +381,57 @@ describe('Memory form page', () => {
       expect(await capBox()).toBeDisabled();
       expect(strategySelect()).toBeDisabled();
       expect(maxBox()).toHaveAttribute('readonly');
+      expect(screen.queryByText(tr('memoryForm.capAdminOnly'))).not.toBeInTheDocument();
+    });
+
+    it('lets an administrator turn the cap on, lower it and pick a strategy', async () => {
+      apiMock.updateMemory.mockResolvedValue(CAPPED as never);
+      const { user } = setup('administrator', '/apps/7/memories/3', undefined, CAPPED);
+      await capBox();
+      await user.clear(maxBox());
+      await user.type(maxBox(), '20');
+      await user.selectOptions(strategySelect(), 'least_useful');
+      await user.click(screen.getByRole('button', { name: tr('formActions.update') }));
+      await waitFor(() => expect(apiMock.updateMemory).toHaveBeenCalledTimes(1));
+      expect(apiMock.updateMemory.mock.calls[0][2]).toMatchObject({ max_facts: 20, cap_strategy: 'least_useful' });
+    });
+
+    it('locks the cap for an editor when editing and keeps the saved values', async () => {
+      apiMock.updateMemory.mockResolvedValue(CAPPED as never);
+      const { user } = setup('editor', '/apps/7/memories/3', undefined, CAPPED);
+      const box = await capBox();
+      const help = screen.getByText(tr('memoryForm.capAdminOnly'));
+      expect(box).toBeDisabled();
+      expect(strategySelect()).toBeDisabled();
+      expect(maxBox()).toHaveAttribute('readonly');
+      for (const el of [box, maxBox(), strategySelect()]) expect(el).toHaveAttribute('aria-describedby', expect.stringContaining(help.id));
+      await user.clear(contextBox());
+      await user.type(contextBox(), '5');
+      await user.click(screen.getByRole('button', { name: tr('formActions.update') }));
+      await waitFor(() => expect(apiMock.updateMemory).toHaveBeenCalledTimes(1));
+      expect(apiMock.updateMemory.mock.calls[0][2]).toMatchObject({ max_facts: 50, cap_strategy: 'least_recalled' });
+    });
+
+    it('locks the cap for an editor when creating and sends no cap', async () => {
+      apiMock.createMemory.mockResolvedValue(DETAIL as never);
+      const { user } = setup('editor', '/apps/7/memories/new');
+      const box = await capBox();
+      expect(box).toBeDisabled();
+      expect(box).toHaveAttribute('aria-describedby', expect.stringContaining(screen.getByText(tr('memoryForm.capAdminOnly')).id));
+      await user.type(screen.getByRole('textbox', { name: new RegExp(tr('memoryForm.name')) }), 'My mem');
+      await waitFor(() => expect(promptBox()).toHaveValue('Default prompt'));
+      await user.selectOptions(screen.getByRole('combobox', { name: new RegExp(tr('memoryForm.embeddingService')) }), '1');
+      await user.click(screen.getByRole('button', { name: tr('formActions.create') }));
+      await waitFor(() => expect(apiMock.createMemory).toHaveBeenCalledTimes(1));
+      expect(apiMock.createMemory.mock.calls[0][1]).toMatchObject({ max_facts: null, cap_strategy: 'oldest' });
+    });
+
+    it('shows the server 403 in the error banner', async () => {
+      apiMock.updateMemory.mockRejectedValue(new Error('Only administrators can enable or lower the fact cap'));
+      const { user } = setup('administrator', '/apps/7/memories/3', undefined, CAPPED);
+      await user.click(await capBox());
+      await user.click(screen.getByRole('button', { name: tr('formActions.update') }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('Only administrators can enable or lower the fact cap');
     });
   });
 });

@@ -282,6 +282,16 @@ function MemoryFactsTab({ appId, memoryId }: MemoryFactsTabProps) {
                 render: (f) => f.agent_name ?? NONE,
                 className: 'px-6 py-4 text-xs text-fg-secondary dark:text-fg-secondary-dark [overflow-wrap:anywhere]',
               },
+              {
+                header: t('memoryFacts.columns.score'),
+                render: (f) => f.score ?? NONE,
+                className: 'px-6 py-4 text-xs text-fg-secondary dark:text-fg-secondary-dark',
+              },
+              {
+                header: t('memoryFacts.columns.recallCount'),
+                render: (f) => f.recall_count ?? NONE,
+                className: 'px-6 py-4 text-xs text-fg-secondary dark:text-fg-secondary-dark',
+              },
               ...((canEdit || canDelete)
                 ? [
                     {

@@ -632,6 +632,8 @@
       "text": "Memory",
       "date": "Last saved",
       "agent": "Agent",
+      "score": "Usefulness",
+      "recallCount": "Recalled",
       "actions": "Actions"
     },
     "loadMore": "Load more",
@@ -678,14 +680,15 @@
     "capStrategy": "When the limit is exceeded",
     "capStrategies": {
       "oldest": "Delete the oldest",
-      "merge_oldest": "Merge the oldest",
-      "llm_forget": "Let the model choose what to forget"
+      "least_useful": "Delete the least useful",
+      "least_recalled": "Delete the least useful and least recalled"
     },
     "capStrategyHelp": {
       "oldest": "Deletes the memories said or confirmed longest ago. No extra model call.",
-      "merge_oldest": "When trimming, one extra call to the extraction model merges the oldest memories into fewer ones, down to 90% of the limit. If it fails, the oldest are deleted.",
-      "llm_forget": "When trimming, one extra call to the extraction model chooses which of the oldest memories to forget, down to 90% of the limit. If it fails, the oldest are deleted."
+      "least_useful": "Deletes the memories with the lowest usefulness first and, among equals, the oldest. The model scores each memory when it extracts it, with no extra calls.",
+      "least_recalled": "Deletes the memories with the lowest usefulness first and, among equals, the ones agents have recalled the fewest times. Only what the recall tools return counts."
     },
+    "capAdminOnly": "Only an administrator can change the fact limit settings.",
     "immutableHelp": "This cannot be changed after the memory is created.",
     "scopeHelp": {
       "user": "Each user has their own private memories.",
