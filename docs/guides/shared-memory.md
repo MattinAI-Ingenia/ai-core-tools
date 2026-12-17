@@ -23,7 +23,7 @@ agent turn ──► recall_<name>(query) ──► similarity search ┘
 
 | Entity | Purpose |
 |---|---|
-| `Memory` | App-scoped: `name` (unique per App, case-insensitive), `scope` (`user`/`open`), `vector_db_type`, `embedding_service_id`, optional `ai_service_id` (extraction LLM; empty = the agent's own), `extraction_prompt`, `write_every_n_turns` (1-100, default 5), `recall_k` (1-20, default 5), `default_access` (`read`/`write`/`read_write`, NOT NULL, default `read_write`), `context_turns` (0-10, default 2, migration `agmem007`: turns kept as [context](#turn-buffer), 0 = none), `max_facts` (10-1000, `NULL` = no cap, default) and `cap_strategy` (`oldest`/`merge_oldest`/`llm_forget`, default `oldest`), migration `agmem008`, see [Fact cap](#fact-cap) |
+| `Memory` | App-scoped: `name` (unique per App, case-insensitive), `scope` (`user`/`open`), `vector_db_type`, `embedding_service_id`, optional `ai_service_id` (extraction LLM; empty = the agent's own), `extraction_prompt`, `write_every_n_turns` (1-100, default 5), `recall_k` (1-20, default 5), `default_access` (`read`/`write`/`read_write`, NOT NULL, default `read_write`), `context_turns` (0-10, default 2, migration `agmem007`: turns kept as [context](#turn-buffer), 0 = none), `max_facts` (10-1000, `NULL` = no cap, default) and `cap_strategy` (`oldest`/`least_useful`/`least_recalled`, default `oldest`), migration `agmem008`, see [Fact cap](#fact-cap) |
 | `AgentMemory` (`agent_memories`) | Agent-Memory association (N:M) with an optional `description` (0-1000 chars) that overrides the memory's own (see [Effective description](#effective-description)) and optional per-agent overrides `recall_k` (1-20), `write_every_n_turns` (1-100) and `access` (`read`/`write`/`read_write`); `NULL` inherits the memory's value (`access`: its `default_access`) |
 | Memory silo | Hidden `Silo` with `Silo.memory_id` set, named `memory_{id}_{u\|e\|o}_{suffix}`. Its vectors (created on first write) live in its own collection `silo_{id}` with PGVector; with Qdrant, all silos of a memory share one collection, see [Vector layout](#vector-layout) |
 | `memory_pending_turn` | Buffer: one row per (turn, active memory with write) with the user text, the final answer and the silo key at record time. After a successful extraction the newest `Memory.context_turns` rows (default 2) of each (conversation, memory, silo key), counting its earlier context rows, are kept as **context rows** (`processed_at` set, migration `agmem003`); the other rows are deleted |
@@ -115,6 +115,7 @@ Sub-agents (agent-as-tool) get their own memory tools with the identity of the t
 
 - One `recall_<slug>` tool per active memory with effective read (`read` / `read_write`, see [Access per link](#access-per-link)), with the [effective description](#effective-description). The name is unique among the agent's tools.
 - The tool looks the silo up per call and runs a similarity search (`recall_k` results). Failures and timeouts (8 s) return "No memories available."; they never fail the turn.
+- Each call also adds 1 to the [recall count](#recall-count) of every fact it returns, in the background. The output does not change.
 - `recall_k` (and the extraction cadence below) can be overridden per agent on the link: `NULL` inherits the memory's value.
 - Recalled text is wrapped in a `<memory_notes>` block marked as data and neutralised, so stored facts are not instructions.
 
@@ -129,7 +130,8 @@ Sub-agents (agent-as-tool) get their own memory tools with the identity of the t
 - **Context.** After a successful extraction, the newest `context_turns` turns (per memory, 0-10, default 2) of each (conversation, memory, silo key) stay in `memory_pending_turn` as context rows. The earlier context counts too, so a batch smaller than `context_turns` (N=1, an idle flush) does not shrink it: once that many turns were processed there are always exactly the last `context_turns`. The next extraction for that key receives them in a `<context>` block, only to understand the conversation: no facts are extracted from them. Context rows do not count toward the N-turn cadence.
 - The fixed suffix (added by the code, not editable) describes the input (conversation and context), the fact format (self-contained, explicit subject, absolute dates, only the current value when the user corrects something), the rule that facts stated only in `<context>` are never output, and the output format and safety rules.
 - Facts are deduplicated by deterministic id (`uuid5` of silo and normalised fact), so a repeated fact is not stored twice. [Consolidation](#consolidation) also compares candidates with similar existing facts.
-- Output is validated strictly (`{"facts": [...]}`), trimmed to the global caps and passed through a deterministic filter that drops secrets, URLs and injection-looking facts. An invalid answer or a provider rejection (400/413/422) drops that batch. Failed paths (`invalid_output`, `provider_rejected`, `memory_gone`, `no_write_access`, `access_revoked`) delete their batch and keep no new context rows (context rows from an earlier successful extraction stay).
+- The extraction call also gets the memory's purpose (name and description) in its own `<memory_purpose>` block of the system message, between the saved prompt and the fixed suffix, and scores each fact for it (see [Usefulness score](#usefulness-score)).
+- Output is `{"facts": [{"text": "...", "score": N}]}`. The top level is validated strictly; an item may also be a plain string, and a missing or invalid score is kept with 3 (`unscored`). The output is trimmed to the global caps and passed through a deterministic filter that drops secrets, URLs and injection-looking facts. An invalid answer or a provider rejection (400/413/422) drops that batch. Failed paths (`invalid_output`, `provider_rejected`, `memory_gone`, `no_write_access`, `access_revoked`) delete their batch and keep no new context rows (context rows from an earlier successful extraction stay).
 - The extraction never delays the answer; if `AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS` jobs run, new triggers are skipped (`saturated`) and the turns wait for the next one.
 - A system AI service used for extraction is billed to the user of the turn.
 
@@ -226,9 +228,10 @@ Every eligible pair is processed on every sweep, with no cap, grouped by convers
 | Consolidation | Invalid output or 400/413/422 | Every candidate is `add` (`consolidation_invalid`); rows are retired |
 | Consolidation | Transient LLM failure | The extraction fails; rows stay |
 | Consolidation | Neighbour search fails | Consolidation skipped, every candidate is `add` (`consolidation_skipped`) |
-| Fact cap | `merge_oldest` / `llm_forget` fails (LLM, invalid output, retired service, unreadable snapshot, merged embeddings, changed originals) | That write uses `oldest` (`cap_fallback`); the extraction does not fail |
+| Extraction | Missing or invalid `score` (or a plain string item) | The fact is kept with score 3 (`unscored`) |
+| Recall count | The increment fails or is dropped (store error, timeout, 16 already in flight) | Rate-limited WARNING (`count failed` / `count skipped: saturated`); the recall answer does not change |
 | Touch | Setting `last_seen_at` fails | WARNING with the class name; the write still succeeds |
-| Fact cap | `oldest` fails, or the cap lock times out (2 s) | The write fails; rows stay for the next trigger |
+| Fact cap | Eviction fails, or the cap lock times out (2 s) | The write fails; rows stay for the next trigger |
 
 ## Known limits
 
@@ -251,14 +254,15 @@ Every eligible pair is processed on every sweep, with no cap, grouped by convers
 - Write needs a conversation (`has_memory`) until the future spec `memory-stateless-write`. A `write` inherited by an agent without `has_memory` does nothing.
 - The [fact cap](#fact-cap) is lazy: a silo over a lowered cap is trimmed only on its next inserting write, and one that never receives writes stays over it.
 - With Qdrant, the cap reads the whole tenant (every fact of the silo) to order by age, on each capped inserting write.
-- A failure after the vector insert can leave a capped silo over the cap (with `merge_oldest`, merged facts next to their originals) until the next write with new facts. A retry does not fix it: it finds the copies as duplicates and inserts nothing.
+- A failure after the vector insert can leave a capped silo over the cap until the next write with new facts. A retry does not fix it: it finds the copies as duplicates and inserts nothing.
 - A capped write makes concurrent writers and manual edits of the same silo wait up to 2 s.
-- Qdrant race: a manual delete right after B's check of the originals can leave its content inside a merged fact. PGVector locks those originals.
+- Old popularity does not expire: the [recall count](#recall-count) counts recalls, not the last one, so a fact recalled a lot long ago stays while it ties on score.
+- A model that does not score (everything 3) makes `least_useful` order like `oldest`, without protecting the write's inserts.
 - Fact quality depends on the size of the extraction LLM.
 
 ## Future work
 
-- Fact cap: a separate AI service for the cap decisions, eviction by recall (LRU) and eager enforcement when the cap is lowered.
+- Fact cap: eager enforcement when the cap is lowered; raising a fact's score on a `duplicate`, time decay, merging similar facts, using the score in recall and a "last recalled" date.
 - Scalability: batched Qdrant queries, `memory_id` index on the buffer.
 - Handling of consolidation timeouts.
 
@@ -304,13 +308,9 @@ No call is made when there are no candidates, the silo does not exist yet or the
 | `consolidations` | Consolidation LLM calls made |
 | `consolidation_invalid` | Groups where the output was invalid or rejected |
 | `consolidation_skipped` | Groups where the neighbour search failed |
-| `evicted` | Facts deleted by the [fact cap](#fact-cap), including B's originals and C's forgotten facts |
-| `merged` | Merged facts inserted by `merge_oldest` |
+| `evicted` | Facts deleted by the [fact cap](#fact-cap) |
 | `touched` | Existing facts whose `last_seen_at` was set by a `duplicate` |
-| `cap_calls` | Fact cap LLM calls made |
-| `cap_fallback` | Groups where `merge_oldest` / `llm_forget` fell back to `oldest` |
-
-`facts` counts only extracted facts, not merged ones.
+| `unscored` | Extracted facts kept with score 3 because their score was missing or invalid (counted when the output is parsed) |
 
 ## Fact cap
 
@@ -319,9 +319,9 @@ An optional per-memory limit on stored facts, so a memory does not grow without 
 | Setting | Values |
 |---|---|
 | `Memory.max_facts` | 10-1000; `NULL` = no cap (default) |
-| `Memory.cap_strategy` | `oldest` (default), `merge_oldest` or `llm_forget`; kept even while the cap is off |
+| `Memory.cap_strategy` | `oldest` (default), `least_useful` or `least_recalled`; kept even while the cap is off |
 
-Both are set on the memory (internal API only; no per-link override, and not in the public API, MCP, A2A or App Chat). They follow the same rules as the other memory fields, and EDITOR+ can change them (VIEWER+ can read them). On update, omitting `max_facts` keeps it, `max_facts: null` turns the cap off and `cap_strategy: null` is ignored; out-of-range values answer 422. Existing memories (migration `agmem008`) have no cap and `oldest`.
+Both are set on the memory (internal API only; no per-link override, and not in the public API, MCP, A2A or App Chat). They follow the same rules as the other memory fields (VIEWER+ can read them), with one exception: **enabling the cap (from none to a value) or lowering it needs ADMINISTRATOR+**; otherwise 403 "Only administrators can enable or lower the fact cap" and nothing changes. Raising or removing the cap, changing the strategy and every other field stay EDITOR+. The memory form locks the whole cap section (cap and strategy) below ADMINISTRATOR. On update, omitting `max_facts` keeps it, `max_facts: null` turns the cap off and `cap_strategy: null` is ignored; out-of-range values answer 422. Existing memories (migration `agmem008`) have no cap and `oldest`.
 
 **Per key.** The cap counts per silo: `user` = per user, `open` = all facts together, `external_id` = per `external_id`.
 
@@ -333,21 +333,52 @@ Both are set on the memory (internal API only; no per-link override, and not in 
 
 | Strategy | Behavior |
 |---|---|
-| `oldest` (A) | Deletes the oldest facts with no LLM, never one inserted by the same write. If the inserts alone exceed the cap, the first extracted win. The silo ends at exactly `min(count, cap)` |
-| `merge_oldest` (B) | Trims to 90 % (`floor(0.9 x cap)`). One call to the extraction LLM rewrites a window of the oldest facts into between 1 and `window - k` facts, sanitised like extracted ones. Merged facts take the newest age of the facts they merge and the writing agent (so they show in the facts tab like any other). The originals are deleted |
-| `llm_forget` (C) | Same window; one call picks exactly k ids to forget, only among those shown. It never writes new text |
+| `oldest` | Evicts by age (oldest first, then id). The facts inserted by the same write are protected; if the inserts alone exceed the cap, the first extracted win |
+| `least_useful` | Evicts by [score](#usefulness-score) ascending, then age, then id. **Nothing is protected**: the write's new facts compete in the same ordering and can be evicted by that very write (a new 1 in a silo full of 5s goes right away) |
+| `least_recalled` | Evicts by score ascending, then [recall count](#recall-count) ascending, then age, then id. The write's inserts are protected only in their own write; if they alone exceed the cap, the highest scored stay (ties in extraction order) |
 
-**Window.** The `min(50, max(10, 2r))` oldest facts, where r is how many must go to reach the 90 % target. Facts inserted, deleted or touched by that write are never in it. B and C run only when the projected count exceeds the cap, at most one extra call per group (up to 3 with extraction and consolidation); the 90 % margin means it does not happen on every extraction. B adds one `embed_documents` call for the merged facts.
+No strategy calls an LLM or computes embeddings, and the silo ends at exactly `min(count, cap)`. A malformed `score` counts as 3 and a malformed `recall_count` as 0 in the order (never an error).
 
-**Safety rules.** B's plan is applied only if, under the locks, every window original still exists with the same text; otherwise the write uses A. B's reply is also rejected (use A) if the safety filter drops any merged fact. Any B/C failure (LLM, invalid output, retired service, unreadable snapshot, merged embeddings, changed originals) makes that write use A (`cap_fallback`) without failing the extraction. A always runs last as a safety net.
+**Choosing.** `oldest` is the plain FIFO. `least_useful` keeps what the model rated most useful for the memory's purpose. `least_recalled` also favours facts that agents actually retrieve; it needs at least one agent link that can read, because access is defined per agent-memory link and a memory with no link that can read never counts recalls (then it orders like `least_useful`, plus the protection of the inserts).
 
 **Locks.** Every inserting write takes a per-silo, transaction-scoped cap lock (`MEMORY_CAP_LOCK_NS`) after the shared silo lock and before writing: exclusive with a cap, shared without one. Manual fact edit and delete take it shared too (PGVector delete and edit, Qdrant edit). So a capped write makes concurrent uncapped writers and manual edits of the same silo wait, bounded at 2 s: on a timeout a writer fails with its rows kept for the next trigger and a manual edit answers 503 + `Retry-After`. Concurrent capped writes of a silo are serialised.
 
-**Accepted risks.** The vector insert is committed by the store (Qdrant, or LangChain's own session on PGVector), not by our transaction: a failure after the insert can leave the silo over the cap until the next write with new facts (see [Known limits](#known-limits)). A manual delete in Qdrant just after B's originals check can leave its content inside a merged fact.
+**Accepted risks.** The vector insert is committed by the store (Qdrant, or LangChain's own session on PGVector), not by our transaction: a failure after the insert can leave the silo over the cap until the next write with new facts (see [Known limits](#known-limits)).
 
-**Cost.** `oldest` adds no calls. B and C add at most one call per group, and B one embedding call.
+**Security.** Under `least_useful` and `least_recalled`, an `open` memory exposed to untrusted callers lets them inflate scores (through the conversation content the extractor reads) and recall counts (by repeated recalls) to pin facts in the memory. For untrusted public callers use `oldest`, or `user` scope. An ADMINISTRATOR can delete facts of an `open` memory.
 
-**Observability.** The `reason=written` line adds `evicted`, `merged`, `touched`, `cap_calls` and `cap_fallback` (see the [Consolidation](#consolidation) table).
+**Cost.** No strategy calls the LLM or embeds anything. The score comes with the extraction call, and the recall count is one background `UPDATE` per recall call.
+
+**Observability.** The `reason=written` line adds `evicted`, `touched` and `unscored` (see the [Consolidation](#consolidation) table).
+
+### Usefulness score
+
+Every fact carries `metadata.score`, an integer 1-5 given by the extraction LLM in the same call, for the **purpose of the memory**: its name and description, neutralised and sent in a `<memory_purpose>` block of the system message, plus the extraction prompt. The description of an agent link is never used. The block is written by an EDITOR+, with the same trust as the prompt.
+
+| Score | Meaning |
+|---|---|
+| 5 | Key and stable |
+| 4 | Useful and stable |
+| 3 | Useful sometimes |
+| 2 | Of little use, or expires soon |
+| 1 | Passing |
+
+- Always on, with or without a cap, and only given at extraction: it is never recalculated and it is not used by recall or consolidation.
+- A missing or invalid score (not an integer 1-5), or a plain string item, counts as 3 and is counted in `unscored` when the output is parsed.
+- `duplicate` keeps the existing fact's score (only the touch). `replace`, and an upsert of an identical text, store the new score and reset the [recall count](#recall-count) to 0: there is no inheritance.
+- A manual edit keeps the score and the count.
+- The facts tab shows the score and the times recalled, read-only.
+
+### Recall count
+
+`metadata.recall_count` is an integer >= 0 that starts at 0. It counts recalls, not the last one, so old popularity persists.
+
+- Each `recall_*` call (sub-agents included) adds 1 to every fact it returns, once per call, in the background: it never slows down or breaks the recall. At most 16 increments are pending per process (on a dedicated 2-thread executor); with no room the increment is dropped with a rate-limited WARNING (`recall tool memory_id=<id> count skipped: saturated`; a failed one logs `count failed: <Class>`; each line ends with the number of lines suppressed in the last 60 s, `skipped=<n>` / `failed=<n>`).
+- The facts tab, consolidation, extraction and the sweep do not count.
+- PGVector: one atomic `UPDATE` with a 250 ms lock wait, so it always loses a lock conflict (a capped write, a manual edit): that increment is dropped with the WARNING above. Qdrant: concurrent recalls (or a manual Qdrant edit at the same time) can also lose an increment.
+- A `replace` successor and an identical-text upsert start at 0. A manual edit keeps it.
+- Recalls are counted only through links that can read. With no such link the counters stay at 0 and `least_recalled` orders like `least_useful` (that is a usage problem).
+- A very recalled fact never ages out of its popularity, and repeated calls to the recall of an `open` memory can inflate a counter (accepted, see Security above).
 
 ## Effective description
 
@@ -387,6 +418,7 @@ Listing never creates a silo (no silo yet = empty list). It needs no embedding c
 
 - Pagination is keyset by fact id: stable under concurrent writes and deletes, but **not chronological**. Pages append without reordering.
 - `created_at` is the date of the fact's last extraction; `agent_name` is the agent that extracted it (empty if deleted).
+- Each fact also shows its `score` (1-5) and `recall_count`, read-only; empty if the stored value is invalid. See [Fact cap](#fact-cap).
 - A fact id outside the visible silo answers 404, as does deleting twice or editing twice (the UI treats 404 as "already gone").
 - A deleted fact can be extracted again from later turns, including turns still buffered in the same conversation.
 - A vector store failure or a lock timeout answers **503 + `Retry-After: 5`**; retry. Logs carry ids and counts, never fact text.
