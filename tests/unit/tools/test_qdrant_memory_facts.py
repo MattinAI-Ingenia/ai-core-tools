@@ -37,6 +37,22 @@ def test_scroll_page_paginates_without_repeats(store):
     assert seen == ids
 
 
+def test_scroll_page_payload_keys_skip_page_content(store):
+    _seed(store, 2)
+    docs, _ = store.scroll_page("silo_1", 10, payload_keys=["metadata"])
+    assert all(d.page_content == "" and d.metadata["agent_id"] == 3 for d in docs)
+
+
+def test_scroll_page_tolerates_malformed_payloads(store):
+    store.client = MagicMock()
+    pt = lambda i, payload: MagicMock(id=i, payload=payload)  # noqa: E731
+    store.client.scroll.return_value = ([pt("a", {"page_content": None, "metadata": "x"}),
+                                         pt("b", {"page_content": 5, "metadata": [1]}), pt("c", None)], None)
+    docs, nxt = store.scroll_page("silo_1", 10, payload_keys=["metadata"])
+    assert [(d.id, d.page_content, d.metadata) for d in docs] == [("a", "", {}), ("b", "5", {}), ("c", "", {})]
+    assert store.client.scroll.call_args.kwargs["with_payload"] == ["metadata"]
+
+
 def test_delete_ids_counts_existing_then_zero(store):
     ids = _seed(store, 2)
     assert store.delete_ids("silo_1", [ids[0]]) == 1

@@ -37,9 +37,9 @@ def h(monkeypatch):
     def count(db, silo_id):
         return len(h.facts)
 
-    def by_age(db, silo_id, limit=None):
-        return fact_cap.oldest_first(
-            [(i, t, fact_cap.fact_age(m)) for i, (t, m) in h.facts.items()])[:limit]
+    def for_eviction(db, silo_id, strategy, limit=None):
+        return [tuple(f) for f in fact_cap.eviction_order(
+            [fact_cap.fact_from_metadata(i, m) for i, (t, m) in h.facts.items()], strategy)][:limit]
 
     def touch(db, silo_id, ids, seen_at):
         n = 0
@@ -53,7 +53,7 @@ def h(monkeypatch):
         return sum(h.facts.pop(i, None) is not None for i in ids)
 
     h.repo = {name: MagicMock(side_effect=fn) for name, fn in {
-        "count_pgvector_facts": count, "list_pgvector_facts_by_age": by_age,
+        "count_pgvector_facts": count, "list_pgvector_facts_for_eviction": for_eviction,
         "touch_pgvector_facts": touch, "delete_pgvector_facts": delete,
         "lock_existing_pending": lambda db, ids: list(ids),
         "get_conversation_exclusion": lambda db, cid: False,
@@ -67,7 +67,7 @@ def h(monkeypatch):
         for d in docs:
             h.facts[d.id] = (d.page_content, dict(d.metadata))
 
-    def scroll(collection, limit, offset=None, tenant=None):
+    def scroll(collection, limit, offset=None, tenant=None, payload_keys=None):
         return [Document(id=i, page_content=t, metadata=m) for i, (t, m) in h.facts.items()], None
 
     def count_tenant(collection, tenant):
@@ -102,19 +102,21 @@ def _memory(max_facts, strategy, vdb="PGVECTOR"):
                            vector_db_type=vdb, context_turns=2, max_facts=max_facts, cap_strategy=strategy)
 
 
-def _write(h, memory, facts, cap, key=_KEY, touch_ids=(), scores=()):
+def _write(h, memory, facts, cap, key=_KEY, touch_ids=(), scores=None):
+    scores = [3] * len(facts) if scores is None else scores
     return mws._write_group(h.db, memory, key, [1], facts, [[1.0]] * len(facts), [], memory.vector_db_type, "emb",
                             9, 2, 5, touch_ids=touch_ids, cap=cap, scores=scores)
 
 
 # ---- AC-15: no cap, no cost ----
 
-def test_no_cap_touches_nothing_and_grows(h):  # AC-15
+@pytest.mark.parametrize("strategy", ["oldest", "least_useful", "least_recalled"])
+def test_no_cap_touches_nothing_and_grows(h, strategy):  # AC-15, AC-20
     h.seed(500)
-    out = _write(h, _memory(None, "oldest"), _extracted(3), None)
+    out = _write(h, _memory(None, strategy), _extracted(3), None)
     assert out.outcome == "written" and out.evicted == 0
     assert len(h.facts) == 503
-    for name in ("count_pgvector_facts", "list_pgvector_facts_by_age", "delete_pgvector_facts"):
+    for name in ("count_pgvector_facts", "list_pgvector_facts_for_eviction", "delete_pgvector_facts"):
         h.repo[name].assert_not_called()
     h.repo["lock_silo_cap"].assert_called_once_with(h.db, _SILO, mws._SILO_LOCK_TIMEOUT_MS, shared=True)
 
@@ -204,27 +206,119 @@ def test_qdrant_calls_use_the_memory_collection_and_the_silo_tenant(h):  # AC-41
     assert s.count_tenant.called
     for c in s.count_tenant.call_args_list:
         assert tuple(c.args) == ("memory_3", "7")  # a wrong/None tenant would count the whole memory collection
-    for name in ("count_pgvector_facts", "list_pgvector_facts_by_age", "touch_pgvector_facts",
+    for name in ("count_pgvector_facts", "list_pgvector_facts_for_eviction", "touch_pgvector_facts",
                  "delete_pgvector_facts"):
         h.repo[name].assert_not_called()
 
 
-# ---- AC-14: Qdrant scan ----
+# ---- AC-21: Qdrant wiring per strategy ----
 
-def test_facts_by_age_walks_every_page_and_sorts(h):  # AC-14
+@pytest.mark.parametrize("strategy,base,override,victim", [
+    ("oldest", {}, {}, "old0000"),
+    ("least_useful", {"score": 4}, {"old0005": {"score": 1}}, "old0005"),
+    ("least_recalled", {"score": 3, "recall_count": 5}, {"old0007": {"recall_count": 0}}, "old0007"),
+])
+def test_qdrant_eviction_per_strategy_uses_tenant_and_deletes_the_expected_id(h, strategy, base, override, victim):
+    h.seed(20)
+    for i, (_, md) in h.facts.items():
+        md.update(base, **override.get(i, {}))
+    seeded = set(h.facts)
+    out = _write(h, _memory(20, strategy, vdb="QDRANT"), _extracted(1), 20)
+    assert out.outcome == "written" and out.evicted == 1 and len(h.facts) == 20
+    s = h.store
+    assert victim not in h.facts and seeded - set(h.facts) == {victim}
+    assert [c.args[1] for c in s.delete_ids.call_args_list] == [[victim]]
+    for m in (s.scroll_page, s.delete_ids, s.index_precomputed):
+        for c in m.call_args_list:
+            assert c.args[0] == "memory_3" and c.kwargs["tenant"] == "7"
+    assert all(c.kwargs["payload_keys"] == ["metadata"] for c in s.scroll_page.call_args_list)
+    for c in s.count_tenant.call_args_list:
+        assert tuple(c.args) == ("memory_3", "7")
+    for name in ("count_pgvector_facts", "list_pgvector_facts_for_eviction", "delete_pgvector_facts"):
+        h.repo[name].assert_not_called()
+
+
+# ---- AC-15: Qdrant scan ----
+
+def test_facts_for_eviction_walks_every_page_and_matches_the_pure_order(h):
     def doc(i, **md):
         return Document(id=i, page_content=f"t{i}", metadata=md)
 
-    pages = [([doc("d", created_at="2026-03-01"), doc("a", created_at="2026-01-01")], "o1"),
-             ([doc("c", created_at="2026-02-01", last_seen_at="2026-05-01"), doc("z")], "o2"),
-             ([doc("b", created_at="2026-02-01")], None)]
+    docs = [[doc("d", created_at="2026-03-01", score=5), doc("a", created_at="2026-01-01", score="x")],
+            [doc("c", created_at="2026-02-01", last_seen_at="2026-05-01", score=1), doc("z", score=True)],
+            [doc("b", created_at="2026-02-01", score=7, recall_count=-1)]]
+    pages = [(docs[0], "o1"), (docs[1], "o2"), (docs[2], None)]
     h.store.scroll_page.side_effect = list(pages)
-    got = mws._facts_by_age(h.db, _MEMORY_ID, _SILO, "QDRANT")
-    assert [f[0] for f in got] == ["z", "a", "b", "d", "c"]
-    assert got == fact_cap.oldest_first(got)
+    got = mws._facts_for_eviction(h.db, _MEMORY_ID, _SILO, "QDRANT", "least_useful")
+    assert [f.id for f in got] == ["c", "z", "a", "b", "d"]  # written by hand: score 1, then the 3s by age, then 5
+    every = [fact_cap.fact_from_metadata(d.id, d.metadata) for page in docs for d in page]
+    assert got == fact_cap.eviction_order(every, "least_useful")
     assert [c.args[2] for c in h.store.scroll_page.call_args_list] == [None, "o1", "o2"]
     h.store.scroll_page.side_effect = list(pages)
-    assert [f[0] for f in mws._facts_by_age(h.db, _MEMORY_ID, _SILO, "QDRANT", limit=2)] == ["z", "a"]
+    assert [f.id for f in mws._facts_for_eviction(h.db, _MEMORY_ID, _SILO, "QDRANT", "least_useful", limit=2)] == [
+        "c", "z"]
+
+
+# ---- AC-19 / AC-35: strategies on the write path ----
+
+def _ids_of(texts):
+    return {t: mws._fact_id(_SILO, t) for t in texts}
+
+
+def test_least_useful_keeps_the_highest_scores_new_facts_compete(h):  # AC-19
+    texts = _extracted(15)
+    scores = [1, 2, 3, 4, 5] * 3
+    out = _write(h, _memory(10, "least_useful"), texts, 10, scores=scores)
+    assert out.outcome == "written" and out.evicted == 5 and len(h.facts) == 10
+    ids = _ids_of(texts)
+    twos = sorted(ids[t] for t, sc in zip(texts, scores) if sc == 2)
+    expected = {ids[t] for t, sc in zip(texts, scores) if sc >= 3} | {twos[-1]}  # ties: same created_at -> id
+    assert set(h.facts) == expected
+    assert set(h.facts) != {ids[t] for t in texts[:10]}  # not the first ten extracted
+
+
+def test_least_useful_new_low_facts_are_evicted_before_old_high_ones(h):  # AC-19
+    for i in range(10):
+        h.facts[f"hi{i}"] = (f"High {i}", {"created_at": "2026-01-01", "score": 5, "recall_count": 0})
+    out = _write(h, _memory(10, "least_useful"), _extracted(12), 10)
+    assert out.evicted == 12 and set(h.facts) == {f"hi{i}" for i in range(10)}
+
+
+def test_least_recalled_protects_the_inserts_and_keeps_the_best_scored(h):  # AC-35
+    h.seed(4)
+    texts = _extracted(15)
+    scores = [1, 2, 3, 4, 5] * 3
+    out = _write(h, _memory(10, "least_recalled"), texts, 10, scores=scores)
+    assert out.evicted == 9 and len(h.facts) == 10
+    ids = _ids_of(texts)
+    keep = [1, 2, 3, 4, 7, 8, 9, 12, 13, 14]  # 5s, 4s, 3s and the first 2 extracted (stable ties)
+    assert set(h.facts) == {ids[texts[i]] for i in keep}
+
+
+def test_unknown_strategy_is_normalised_to_oldest_with_one_warning(caplog, monkeypatch):
+    monkeypatch.setattr(mws.logger, "propagate", True)
+    caplog.set_level(logging.WARNING)
+    assert mws._known_strategy("merge_oldest") == "oldest"
+    assert [r.getMessage() for r in caplog.records] == [
+        "memory extraction: unknown cap_strategy 'merge_oldest', using oldest"]
+    caplog.clear()
+    assert [mws._known_strategy(x) for x in fact_cap.CAP_STRATEGIES] == list(fact_cap.CAP_STRATEGIES)
+    assert not caplog.records
+
+
+def test_small_insert_batch_least_recalled_evicts_old_least_useful_evicts_the_new(h):
+    for strategy, gone in (("least_recalled", "old"), ("least_useful", "new")):
+        h.facts.clear()
+        for i in range(10):
+            h.facts[f"hi{i}"] = (f"High {i}", {"created_at": "2026-01-01", "score": 5, "recall_count": 0})
+        texts = _extracted(3)
+        out = _write(h, _memory(10, strategy), texts, 10, scores=[1, 1, 1])
+        new = set(_ids_of(texts).values())
+        assert out.evicted == 3 and len(h.facts) == 10
+        if gone == "old":  # inserts protected (|P| <= cap): 3 old facts go
+            assert new <= set(h.facts) and len([i for i in h.facts if i.startswith("hi")]) == 7
+        else:  # no protection: the 3 low-score inserts go
+            assert not new & set(h.facts) and len([i for i in h.facts if i.startswith("hi")]) == 10
 
 
 # ---- AC-12: touch is fail-soft ----

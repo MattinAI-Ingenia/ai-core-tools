@@ -246,15 +246,18 @@ class QdrantStore(VectorStoreInterface):
                            points_selector=FilterSelector(filter=self._tenant_filter(tenant)))
 
     def scroll_page(self, collection_name: str, limit: int, offset: Optional[str] = None,
-                    tenant: Optional[str] = None) -> Tuple[List[Document], Optional[str]]:
+                    tenant: Optional[str] = None,
+                    payload_keys: Optional[List[str]] = None) -> Tuple[List[Document], Optional[str]]:
         """One page of points by ascending id (raw client, no embeddings): ``(documents, next offset or None)``.
+
+        ``payload_keys`` fetches only those payload keys (e.g. ``["metadata"]``: ``page_content`` comes back empty).
 
         A missing collection is an empty page; any other error propagates.
         """
         try:
             points, nxt = self.client.scroll(collection_name=collection_name, limit=limit, offset=offset,
                                              scroll_filter=self._tenant_filter(tenant),
-                                             with_payload=True, with_vectors=False,
+                                             with_payload=payload_keys or True, with_vectors=False,
                                              timeout=self._PRECOMPUTED_TIMEOUT_S)
         except Exception as exc:
             if is_qdrant_not_found(exc):
@@ -263,8 +266,9 @@ class QdrantStore(VectorStoreInterface):
         docs = []
         for p in points:
             payload = p.payload or {}
-            docs.append(Document(id=str(p.id), page_content=payload.get("page_content", ""),
-                                 metadata=payload.get("metadata") or {}))
+            md = payload.get("metadata")
+            docs.append(Document(id=str(p.id), page_content=str(payload.get("page_content") or ""),
+                                 metadata=md if isinstance(md, dict) else {}))
         return docs, (str(nxt) if nxt is not None else None)
 
     def search_by_vector(self, collection_name: str, vector: List[float], k: int,

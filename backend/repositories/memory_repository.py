@@ -1,6 +1,6 @@
 from typing import Dict, List, Optional, Tuple
 
-from sqlalchemy import and_, cast, column, delete, func, select, table, text, update
+from sqlalchemy import Integer, Numeric, and_, case, cast, column, delete, func, select, table, text, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, aliased, joinedload, selectinload
@@ -10,6 +10,7 @@ from models.conversation import Conversation
 from models.memory import AgentMemory, Memory, MemoryPendingTurn
 from models.silo import Silo
 from repositories.internal_chat_repository import set_local_timeouts
+from tools.memory.fact_cap import DEFAULT_SCORE
 from tools.memory.settings import WRITE_ACCESS
 
 
@@ -370,6 +371,20 @@ class MemoryRepository:
         db.execute(select(lock(MEMORY_CAP_LOCK_NS, silo_id)))
 
     @staticmethod
+    def _effective_score(md):
+        """SQL of ``fact_cap.valid_score`` over a JSONB metadata column: int 1-5, else ``DEFAULT_SCORE``."""
+        return case((and_(func.jsonb_typeof(md.op("->")("score")) == "number",
+                          md.op("->>")("score").in_(("1", "2", "3", "4", "5"))),
+                     cast(md.op("->>")("score"), Integer)), else_=DEFAULT_SCORE)
+
+    @staticmethod
+    def _effective_recalls(md):
+        """SQL of ``fact_cap.valid_recall_count`` over a JSONB metadata column: int >= 0 (NUMERIC), else 0."""
+        return case((and_(func.jsonb_typeof(md.op("->")("recall_count")) == "number",
+                          md.op("->>")("recall_count").op("~")("^[0-9]+$")),
+                     cast(md.op("->>")("recall_count"), Numeric)), else_=0)
+
+    @staticmethod
     def _pg_scope(db: Session, silo_id: int):
         """``(emb, collection filter)`` of ``silo_<id>``, or ``None`` while the langchain tables do not exist."""
         tables = MemoryRepository._pgvector_tables(db)
@@ -388,22 +403,32 @@ class MemoryRepository:
         return int(db.execute(select(func.count()).select_from(emb).where(in_coll)).scalar() or 0)
 
     @staticmethod
-    def list_pgvector_facts_by_age(db: Session, silo_id: int,
-                                   limit: Optional[int] = None) -> List[Tuple[str, str, Optional[str]]]:
-        """``(id, document, age)`` of ``silo_<id>``, oldest first (no age first, then age, then id; COLLATE "C").
+    def list_pgvector_facts_for_eviction(db: Session, silo_id: int, strategy: str,
+                                         limit: Optional[int] = None) -> List[Tuple[str, Optional[str], int, int]]:
+        """``(id, age, effective score, effective recall count)`` of ``silo_<id>``, first to evict first.
 
-        Age = ``last_seen_at`` else ``created_at``. Must match ``sorted(key=(age is not None, age or "", id))``.
+        Same order as ``tools.memory.fact_cap.eviction_order`` (``COLLATE "C"``; malformed score / recall_count
+        values count as 3 / 0 and never fail the query). Ids and metadata only: no document, no embedding.
+
+        Raises:
+            ValueError: unknown ``strategy``.
         """
         scope = MemoryRepository._pg_scope(db, silo_id)
         if scope is None:
             return []
         emb, in_coll = scope
-        age = func.coalesce(emb.c.cmetadata.op("->>")("last_seen_at"), emb.c.cmetadata.op("->>")("created_at"))
-        stmt = (select(emb.c.id, emb.c.document, age).where(in_coll)
-                .order_by(age.collate("C").asc().nulls_first(), emb.c.id.collate("C")))
+        md = emb.c.cmetadata
+        score, recalls = MemoryRepository._effective_score(md), MemoryRepository._effective_recalls(md)
+        age = func.coalesce(md.op("->>")("last_seen_at"), md.op("->>")("created_at"))
+        age_key = (age.collate("C").asc().nulls_first(), emb.c.id.collate("C"))
+        orders = {"oldest": age_key, "least_useful": (score.asc(), *age_key),
+                  "least_recalled": (score.asc(), recalls.asc(), *age_key)}
+        if strategy not in orders:
+            raise ValueError(f"unknown cap strategy: {strategy!r}")
+        stmt = select(emb.c.id, age, score, recalls).where(in_coll).order_by(*orders[strategy])
         if limit is not None:
             stmt = stmt.limit(limit)
-        return [(r[0], r[1] or "", r[2]) for r in db.execute(stmt).all()]
+        return [(r[0], r[1], int(r[2]), int(r[3])) for r in db.execute(stmt).all()]
 
     @staticmethod
     def touch_pgvector_facts(db: Session, silo_id: int, ids: List[str], seen_at: str) -> int:

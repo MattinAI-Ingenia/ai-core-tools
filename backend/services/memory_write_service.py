@@ -60,10 +60,15 @@ identical text is upserted, overwriting both (no inheritance).
 Fact cap (``Memory.max_facts``, NULL = off, and ``Memory.cap_strategy``, read at the start): only a write that
 inserts takes, after the shared lock and before the first store write, the EXCLUSIVE per-silo lock
 ``MEMORY_CAP_LOCK_NS`` (upgrading the shared one would deadlock); an inserting write WITHOUT a cap takes it
-SHARED, and a duplicates-only group takes none. Age = ``last_seen_at``, else ``created_at``. ``oldest`` deletes
-the oldest excess, never a fact inserted by the write (if the inserts alone exceed the cap, the first extracted
-win), leaving exactly ``min(count, cap)``, with no LLM call. Lowering the cap applies at the next inserting
-write of each silo.
+SHARED, and a duplicates-only group takes none. Age = ``last_seen_at``, else ``created_at``.
+Eviction order (``tools/memory/fact_cap.py``, the same in SQL and Python): ``oldest`` = age (no age first),
+then id; ``least_useful`` = effective score (``metadata.score`` 1-5, else 3), then age, then id;
+``least_recalled`` = score, then effective ``metadata.recall_count`` (int >= 0, else 0), then age, then id.
+Protected (deleted only if the inserts alone exceed the cap): ``oldest`` the write's inserts (the first
+extracted win); ``least_useful`` none (new facts compete); ``least_recalled`` the write's inserts, in that
+write only (the highest scored win, ties in extraction order). Exactly ``min(count, cap)`` remain, with no
+LLM or embedding call. An unknown stored strategy (only a dev DB with an older migration) runs as ``oldest``
+with one WARNING per extraction. Lowering the cap applies at the next inserting write of each silo.
 Manual fact edit/delete (PGVector; edit also on Qdrant) take the cap lock SHARED, so a capped write makes
 concurrent uncapped writers and manual edits of the silo wait (2 s bound: a writer's rows stay for the next
 trigger, an edit gets 503 + Retry-After). A failure AFTER the insert (the store insert is already committed)
@@ -114,7 +119,9 @@ from tools.memory.consolidation import (
     build_consolidation_messages, clean_scored_facts, load_scored_facts,
     normalise_fact as _normalise_fact, parse_decisions, plan_consolidation,
 )
-from tools.memory.fact_cap import DEFAULT_SCORE, Fact, fact_age, oldest_first, plan_eviction
+from tools.memory.fact_cap import (
+    CAP_STRATEGIES, DEFAULT_SCORE, Fact, eviction_order, fact_from_metadata, plan_eviction, protected_ids,
+)
 from tools.memory.settings import (
     MAX_PENDING_TURNS_PER_CONVERSATION, MAX_TURN_TEXT_CHARS, can_write, effective_access,
     MAX_TOOL_DESCRIPTION_CHARS, max_concurrent_extractions, max_facts_per_extraction, memory_feature_enabled,
@@ -509,7 +516,7 @@ def _extract_conversation(conversation_id: int, idle_memory_ids: frozenset = fro
                                                         else m.write_every_n_turns), app_id=m.app_id, scope=m.scope,
             extraction_prompt=m.extraction_prompt, vector_db_type=m.vector_db_type, description=m.description,
             ai_service_id=m.ai_service_id, embedding_service_id=m.embedding_service_id, context_turns=m.context_turns,
-            max_facts=m.max_facts, cap_strategy=m.cap_strategy, name=m.name)
+            max_facts=m.max_facts, cap_strategy=_known_strategy(m.cap_strategy), name=m.name)
             for assoc, m in MemoryRepository.list_active_associations(db, agent_id, app_id)
             if can_write(effective_access(assoc.access, m.default_access))]
         db.commit()  # no transaction open from here on, except inside a short step
@@ -774,19 +781,20 @@ class _Written(NamedTuple):
 
 # ---- store dispatch (PGVector through the repository on ``db``, Qdrant through its store) ----
 
-def _facts_by_age(db: Any, memory_id: int, silo_id: int, vector_db_type: str,
-                  limit: Optional[int] = None) -> List[Fact]:
+def _facts_for_eviction(db: Any, memory_id: int, silo_id: int, vector_db_type: str, strategy: str,
+                        limit: Optional[int] = None) -> List[Fact]:
+    """The silo's facts, first to evict first for ``strategy`` (ids and metadata only on PGVector)."""
     if not _is_qdrant(vector_db_type):
-        return MemoryRepository.list_pgvector_facts_by_age(db, silo_id, limit)
+        return [Fact(*r) for r in MemoryRepository.list_pgvector_facts_for_eviction(db, silo_id, strategy, limit)]
     store = _get_vector_store(vector_db_type=vector_db_type)
     collection, tenant = memory_qdrant_target(memory_id, silo_id)
     out: List[Fact] = []
     offset = None
     while True:  # ponytail: full tenant scan + Python sort; fine up to ~1000 facts, no payload index to order by
-        docs, offset = store.scroll_page(collection, 256, offset, tenant=tenant)
-        out.extend((d.id, d.page_content, fact_age(d.metadata)) for d in docs)
+        docs, offset = store.scroll_page(collection, 256, offset, tenant=tenant, payload_keys=["metadata"])
+        out.extend(fact_from_metadata(d.id, d.metadata) for d in docs)
         if offset is None:
-            return oldest_first(out)[:limit]
+            return eviction_order(out, strategy)[:limit]
 
 
 def _count_facts(db: Any, memory_id: int, silo_id: int, vector_db_type: str) -> int:
@@ -823,16 +831,25 @@ def _touch(db: Any, memory_id: int, silo_id: int, vector_db_type: str, ids: Sequ
 
 # ---- fact cap ----
 
-def _evict_to_cap(db: Any, memory_id: int, silo_id: int, vector_db_type: str, cap: int,
+def _evict_to_cap(db: Any, memory_id: int, silo_id: int, vector_db_type: str, cap: int, strategy: str,
                   protected: List[str]) -> int:
-    """A: delete the oldest excess so the silo keeps exactly ``min(count, cap)``, never an id of ``protected``
-    (unless the inserts alone exceed the cap). Errors propagate: the write fails and the rows stay (NFR-6)."""
+    """Delete the excess in the strategy's eviction order so the silo keeps exactly ``min(count, cap)``, never an id
+    of ``protected`` (unless the inserts alone exceed the cap). Errors propagate: the write fails and the rows
+    stay (NFR-6)."""
     count = _count_facts(db, memory_id, silo_id, vector_db_type)
     if count <= cap:
         return 0
-    ordered = [f[0] for f in _facts_by_age(db, memory_id, silo_id, vector_db_type,
-                                           limit=count - cap + len(protected))]
-    return _delete_facts(db, memory_id, silo_id, vector_db_type, plan_eviction(ordered, count, cap, protected))
+    facts = _facts_for_eviction(db, memory_id, silo_id, vector_db_type, strategy, limit=count - cap + len(protected))
+    return _delete_facts(db, memory_id, silo_id, vector_db_type,
+                         plan_eviction([f.id for f in facts], count, cap, protected))
+
+
+def _known_strategy(strategy: Any) -> str:
+    """``strategy``, or ``oldest`` (one WARNING, the value only) if unknown, so a bad row never fails every write."""
+    if strategy in CAP_STRATEGIES:
+        return strategy
+    logger.warning("memory extraction: unknown cap_strategy %r, using oldest", str(strategy)[:40])
+    return "oldest"
 
 
 def _write_denial(db: Any, agent_id: int, memory_id: int, key: SiloKey, app_id: int) -> Optional[str]:
@@ -852,7 +869,7 @@ def _write_denial(db: Any, agent_id: int, memory_id: int, key: SiloKey, app_id: 
 def _touch_only(db: Any, memory: Any, key: SiloKey, agent_id: int, app_id: int, vector_db_type: str,
                 touch_ids: Sequence[str]) -> Tuple[Optional[int], int]:
     """A group with only duplicates (DT-9): touch the EXISTING silo, never create it. All soft: a failure means no
-    touch. No cap lock, no A (FR-6). Returns ``(silo_id or None, touched)``."""
+    touch. No cap lock, no eviction (FR-6). Returns ``(silo_id or None, touched)``."""
     if _write_denial(db, agent_id, memory.memory_id, key, app_id) is not None:
         return None, 0
     silo = MemorySiloService.get_silo_for_key(db, memory.memory_id, app_id, key)  # NEVER creates
@@ -873,7 +890,7 @@ def _write_group(db: Any, memory: Any, key: SiloKey, ids: List[int], facts: List
                  conversation_id: int, touch_ids: Sequence[str] = (), cap: Optional[int] = None,
                  scores: Sequence[int] = ()) -> _Written:
     """One group's write in a short bounded transaction. Order: checks, shared silo lock, cap lock (EXCLUSIVE
-    with a cap, SHARED without one), ONE insert, deletes of ``replace``, touch, A, retire, commit.
+    with a cap, SHARED without one), ONE insert, deletes of ``replace``, touch, eviction, retire, commit.
     ``cap`` is the snapshot's ``max_facts`` (None = no cap). ``facts``/``vectors`` are what is to be inserted. Outcome ``written`` or a closed skip reason. Rows deleted
     meanwhile (reset, unlink, purge) are skipped; the remaining ones are retired (context rows kept, the rest
     deleted) with the write, in the same commit. Without ``facts`` but with ``touch_ids`` (only duplicates) it only
@@ -920,8 +937,8 @@ def _write_group(db: Any, memory: Any, key: SiloKey, ids: List[int], facts: List
                 collection, tenant = memory_qdrant_target(memory.memory_id, silo_id)
             inserted = [_fact_id(silo_id, f) for f in facts]
             docs = _fact_documents(silo_id, facts, memory.memory_id, agent_id, conversation_id, scores)
-            # ponytail: on PGVector LangChain commits this insert on its own session, so a failure after it (A, the
-            # deletes, the commit) leaves the silo over the cap until the
+            # ponytail: on PGVector LangChain commits this insert on its own session, so a failure after it (the
+            # eviction, the deletes, the commit) leaves the silo over the cap until the
             # next write WITH NEW FACTS (a retry finds the copies as duplicates and inserts nothing). Ceiling:
             # one inserting write; a single transaction would need a store write inside our session.
             if qdrant:
@@ -938,7 +955,9 @@ def _write_group(db: Any, memory: Any, key: SiloKey, ids: List[int], facts: List
                     replaced = sum(MemoryRepository.delete_pgvector_fact(db, silo_id, x) for x in sorted(delete_ids))
             touched = _touch(db, memory.memory_id, silo_id, vector_db_type, touch_ids)
             if cap is not None:
-                evicted = _evict_to_cap(db, memory.memory_id, silo_id, vector_db_type, cap, inserted)
+                strategy = memory.cap_strategy  # normalised once per extraction (snapshot)
+                evicted = _evict_to_cap(db, memory.memory_id, silo_id, vector_db_type, cap, strategy,
+                                        protected_ids(strategy, inserted, scores))
         elif touch_ids:
             silo_id, touched = _touch_only(db, memory, key, agent_id, app_id, vector_db_type, touch_ids)
         MemoryRepository.retire_processed(
