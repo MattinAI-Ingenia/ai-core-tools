@@ -385,11 +385,70 @@ def test_update_cap_fields(client, db, fake_app, owner_headers, emb):  # AC-5
     assert _cap_of(client, a, mid, owner_headers) == (None, "least_useful")
 
 
-def test_roles_max_facts(client, db, fake_app, emb, own_session, app_viewer_headers, app_editor_headers):  # AC-6
+CAP_MSG = "Only administrators can enable or lower the fact cap"
+
+
+def _create_ids(client, a, headers):
+    return [m["memory_id"] for m in client.get(url(a, "/"), headers=headers).json()]
+
+
+def test_create_with_cap_roles(client, db, fake_app, emb, request, owner_headers, admin_headers):  # AC-22
     a = fake_app.app_id
-    mid = client.post(url(a, "/"), json=payload(emb, max_facts=20), headers=app_editor_headers).json()["memory_id"]
-    u = url(a, f"/{mid}")
-    assert client.put(u, json={"max_facts": 50}, headers=app_viewer_headers).status_code == 403
-    assert _cap_of(client, a, mid, app_viewer_headers)[0] == 20
-    assert client.put(u, json={"max_facts": 50}, headers=app_editor_headers).status_code == 200
-    assert _cap_of(client, a, mid, app_viewer_headers)[0] == 50
+    editor = request.getfixturevalue("app_editor_headers")
+    admin = request.getfixturevalue("app_admin_headers")
+    for i, extra in enumerate(({"max_facts": None}, {}, {"max_facts": None, "cap_strategy": "least_useful"})):
+        r = client.post(url(a, "/"), json=payload(emb, name=f"E{i}", **extra), headers=editor)
+        assert r.status_code == 201, r.text
+    before = _create_ids(client, a, owner_headers)
+    r = client.post(url(a, "/"), json=payload(emb, name="Capped", max_facts=100), headers=editor)
+    assert r.status_code == 403 and r.json()["detail"] == CAP_MSG
+    assert _create_ids(client, a, owner_headers) == before
+    for i, h in enumerate((admin, owner_headers)):
+        r = client.post(url(a, "/"), json=payload(emb, name=f"C{i}", max_facts=100, cap_strategy="least_useful"), headers=h)
+        assert r.status_code == 201 and (r.json()["max_facts"], r.json()["cap_strategy"]) == (100, "least_useful"), r.text
+    # a non-member OMNIADMIN gets no App role on any memory route (no bypass)
+    r = client.post(url(a, "/"), json=payload(emb, name="Omni", max_facts=100), headers=admin_headers)
+    assert r.status_code == 403
+
+
+@pytest.mark.parametrize("role,stored,body,status", [
+    ("editor", None, {"max_facts": 100}, 403),
+    ("editor", 100, {"max_facts": 50}, 403),
+    ("editor", 100, {"max_facts": 100}, 200),
+    ("editor", 100, {"max_facts": 200}, 200),
+    ("editor", 100, {"max_facts": None}, 200),
+    ("editor", None, {"max_facts": None}, 200),
+    ("editor", 100, {"recall_k": 7}, 200),
+    ("editor", 100, {"cap_strategy": "least_recalled"}, 200),
+    ("editor", 100, {"max_facts": 100, "recall_k": 6}, 200),
+    ("admin", None, {"max_facts": 100}, 200),
+    ("admin", 100, {"max_facts": 50}, 200),
+    ("viewer", 100, {"max_facts": 200}, 403),
+])  # AC-23
+def test_update_cap_roles(client, db, fake_app, emb, request, owner_headers, role, stored, body, status):
+    a = fake_app.app_id
+    mid = client.post(url(a, "/"), json=payload(emb, max_facts=stored), headers=owner_headers).json()["memory_id"]
+    before = client.get(url(a, f"/{mid}"), headers=owner_headers).json()
+    h = request.getfixturevalue(f"app_{role}_headers")
+    r = client.put(url(a, f"/{mid}"), json=body, headers=h)
+    assert r.status_code == status, r.text
+    after = client.get(url(a, f"/{mid}"), headers=owner_headers).json()
+    if status == 403:
+        assert after == before
+        if role != "viewer":
+            assert r.json()["detail"] == CAP_MSG
+    else:
+        for k, v in body.items():
+            assert after[k] == v
+
+
+def test_update_cap_denied_is_atomic_and_404_comes_first(client, db, fake_app, emb, owner_headers,
+                                                         app_editor_headers):  # AC-24
+    a = fake_app.app_id
+    mid = client.post(url(a, "/"), json=payload(emb, max_facts=100), headers=owner_headers).json()["memory_id"]
+    r = client.put(url(a, f"/{mid}"), json={"name": "nuevo", "max_facts": 50}, headers=app_editor_headers)
+    assert r.status_code == 403
+    after = client.get(url(a, f"/{mid}"), headers=owner_headers).json()
+    assert (after["name"], after["max_facts"]) == ("Prefs", 100)
+    r = client.put(url(a, "/999999"), json={"max_facts": 100}, headers=app_editor_headers)
+    assert r.status_code == 404

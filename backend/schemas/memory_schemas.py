@@ -136,6 +136,8 @@ class MemoryFactSchema(BaseModel):
     created_at: Optional[datetime] = None
     agent_id: Optional[int] = None
     agent_name: Optional[str] = None
+    score: Optional[int] = None
+    recall_count: Optional[int] = None
 
 
 class MemoryFactUpdateSchema(BaseModel):

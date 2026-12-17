@@ -90,7 +90,9 @@ def create_memory(
 ):
     """Create a memory."""
     try:
-        return MemoryService.create_memory(db, app_id, data)
+        return MemoryService.create_memory(db, app_id, data, can_admin=has_min_role(role, AppRole.ADMINISTRATOR))
+    except AuthorizationError as e:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(e))
     except ValidationError as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
     except MemoryConflictError as e:
@@ -108,7 +110,10 @@ def update_memory(
 ):
     """Update a memory (scope, vector DB and embedding service are immutable)."""
     try:
-        detail = MemoryService.update_memory(db, app_id, memory_id, data)
+        detail = MemoryService.update_memory(
+            db, app_id, memory_id, data, can_admin=has_min_role(role, AppRole.ADMINISTRATOR))
+    except AuthorizationError as e:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(e))
     except ValidationError as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
     except MemoryDescriptionRequiredError as e:
