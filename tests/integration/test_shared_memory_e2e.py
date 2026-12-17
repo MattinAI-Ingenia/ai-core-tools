@@ -35,6 +35,7 @@ from services.memory_service import MemoryService
 from services.memory_silo_service import hash_external_id
 from services.user_service import UserService
 from tests.factories import AgentFactory, AIServiceFactory, AppFactory, EmbeddingServiceFactory, UserFactory, configure_factories
+from tools import memory_tools
 from tools.memory.consolidation import CONSOLIDATION_PROMPT
 from tools.memory_tools import NO_MEMORIES_MSG, apply_turn_exclusion, aresolve_active_memories, build_recall_tool
 
@@ -95,6 +96,11 @@ def run():
             loop.run_until_complete(asyncio.gather(*leftovers, return_exceptions=True))
         mws._pending.clear()
         mws.shutdown_extraction_executor()
+        # recall counters of this loop finish before the engine is disposed; stale ones (closed loops) are dropped
+        mine = [t for t in memory_tools._count_tasks if t.get_loop() is loop]
+        if mine:
+            loop.run_until_complete(asyncio.gather(*mine, return_exceptions=True))
+        memory_tools._count_tasks.clear()
 
     loop = asyncio.new_event_loop()
     _drain(loop)

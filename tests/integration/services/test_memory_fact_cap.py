@@ -1,15 +1,16 @@
 """Integration tests of the per-silo fact cap on a real PGVector (step_005 smoke; step_007 extends this file)."""
 import json
 import logging
+import asyncio
 import re
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 from langchain_core.documents import Document
 from sqlalchemy import func, select, text
 
-from db.database import SessionLocal
+from db.database import SessionLocal, async_engine
 from models.conversation import Conversation
 from models.embedding_service import EmbeddingService
 from models.memory import Memory
@@ -21,7 +22,9 @@ from tests.integration.services.test_memory_write_service import (  # noqa: F401
     SENTINEL, DetEmbeddings, _add, _context, _decisions, _docs, _memory_updated_at, _propagate_logs,
     _set_access, _silos, _unprocessed, _update, _written, pg_fakes, world,
 )
+from tools import memory_tools
 from tools.memory.consolidation import CONSOLIDATION_PROMPT
+from tools.memory_tools import ResolvedMemory, build_recall_tool
 
 pytestmark = pytest.mark.integration
 
@@ -365,3 +368,164 @@ def test_cap_lock_held_elsewhere_fails_the_write_and_keeps_rows(world, pg_fakes,
         s2.close()
     assert "reason=error" in caplog.text and _texts(sid) == sorted(_old())
     assert len(_unprocessed(w, w.m3)) == 3
+
+
+# ---- memory-fact-score step_007: least_useful / least_recalled / recall counter end to end -----------------------------
+
+def _scored(items):
+    """``(text, score)`` or ``(text, score, recall_count)`` -> seed items aged in list order (the first is the oldest)."""
+    out = []
+    for i, it in enumerate(items):
+        md = {"created_at": (datetime(2026, 1, 1) + timedelta(hours=i)).isoformat(), "score": it[1]}
+        if len(it) > 2:
+            md["recall_count"] = it[2]
+        out.append((it[0], md))
+    return out
+
+
+def _strategy(w, strategy, cap=10, memory_id=None, **extra):
+    _update(Memory, Memory.memory_id, memory_id or w.m3, max_facts=cap, cap_strategy=strategy, **extra)
+
+
+def _meta(silo_id):
+    return {r[1]: r[2] for r in _facts(silo_id)}
+
+
+def _extract_with(w, pg_fakes, caplog, facts, n=3, start=0):
+    _add(w, w.m3, n, start=start)
+    pg_fakes.facts, pg_fakes.consolidation = facts, _all_add
+    with caplog.at_level(logging.INFO):
+        mws._extract_conversation(w.conv)
+    return _written(caplog)
+
+
+def test_least_useful_evicts_by_score_then_age(world, pg_fakes, caplog):  # AC-16, AC-27
+    w = world
+    _strategy(w, "least_useful")
+    scores = [5, 5, 4, 4, 3, 3, 2, 2, 1, 1]
+    old = [f"Old fact {i}" for i in range(10)]
+    sid = _seed(w, w.m3, OPEN, _scored(list(zip(old, scores))))
+    new = [f"New fact {i}" for i in range(3)]
+    line = _extract_with(w, pg_fakes, caplog, [{"text": t, "score": 3} for t in new])
+    assert _texts(sid) == sorted(old[:6] + [old[7]] + new)  # gone: both 1s and the oldest 2
+    assert len(_texts(sid)) == 10
+    for t in ("facts=3", "evicted=3", "touched=0", "unscored=0"):
+        assert re.search(rf"\b{t}\b", line), line
+
+
+def test_least_useful_never_protects_the_new_fact(world, pg_fakes, caplog):  # AC-18
+    w = world
+    _strategy(w, "least_useful")
+    old = _old()
+    sid = _seed(w, w.m3, OPEN, _scored([(t, 5) for t in old]))
+    line = _extract_with(w, pg_fakes, caplog, [{"text": "Weak new fact", "score": 1}], n=3)
+    assert _texts(sid) == sorted(old)
+    assert re.search(r"\bfacts=1\b", line) and _fields(line)["evicted"] == 1
+
+
+def test_least_useful_ties_evict_the_oldest_and_keep_the_new(world, pg_fakes, caplog):  # AC-18
+    w = world
+    _strategy(w, "least_useful")
+    old = _old()
+    sid = _seed(w, w.m3, OPEN, _scored([(t, 3) for t in old]))
+    _extract_with(w, pg_fakes, caplog, [{"text": "Equal new fact", "score": 3}])
+    assert _texts(sid) == sorted(old[1:] + ["Equal new fact"])
+
+
+@pytest.mark.parametrize("strategy", ["least_useful", "least_recalled"])
+def test_over_cap_duplicates_only_touch_without_evicting(world, pg_fakes, monkeypatch, caplog, strategy):  # AC-20
+    w = world
+    sid = _seed(w, w.m3, OPEN, _scored([(f"Fact {i:02d}", 1 + i % 5) for i in range(15)]))
+    _strategy(w, strategy)
+    calls = []
+    real = MemoryRepository.lock_silo_cap
+    monkeypatch.setattr(MemoryRepository, "lock_silo_cap",
+                        staticmethod(lambda *a, **k: calls.append(1) or real(*a, **k)))
+    _add(w, w.m3, 3)
+    pg_fakes.facts, pg_fakes.consolidation = ["Fact 03"], _dup_of("Fact 03")
+    with caplog.at_level(logging.INFO):
+        mws._extract_conversation(w.conv)
+    f = _fields(_written(caplog))
+    assert f["touched"] == 1 and f["evicted"] == 0 and len(_facts(sid)) == 15 and calls == []
+
+
+def test_least_useful_cap_applies_per_user_key_only_on_write(world, pg_fakes, caplog):  # AC-20
+    w = world
+    _strategy(w, "least_useful", cap=100, memory_id=w.m2)
+    items = lambda p: _scored([(f"{p} fact {i:02d}", 1 + i % 5) for i in range(50)])  # noqa: E731
+    own = _seed(w, w.m2, SiloKey("u", w.owner, None), items("Owner"))
+    other = _seed(w, w.m2, SiloKey("u", w.stranger, None), items("Stranger"))
+    _strategy(w, "least_useful", cap=10, memory_id=w.m2)
+    assert (len(_facts(own)), len(_facts(other))) == (50, 50)
+    _add(w, w.m2, 2, user=w.owner)
+    pg_fakes.facts, pg_fakes.consolidation = [{"text": "Owner newest fact", "score": 5}], _all_add
+    with caplog.at_level(logging.INFO):
+        mws._extract_conversation(w.conv)
+    kept = _meta(own)
+    assert len(kept) == 10 and "Owner newest fact" in kept and {m["score"] for m in kept.values()} == {5}
+    assert len(_facts(other)) == 50
+
+
+def test_least_recalled_protects_the_insert_then_evicts_the_least_recalled(world, pg_fakes, caplog):  # AC-34
+    w = world
+    _strategy(w, "least_recalled")
+    old = _old()
+    # the newest seed is the least recalled (count 1), so `oldest` would evict a different fact
+    sid = _seed(w, w.m3, OPEN, _scored([(t, 3, 10 - i) for i, t in enumerate(old)]))
+    _extract_with(w, pg_fakes, caplog, [{"text": "First new fact", "score": 3}])
+    assert _texts(sid) == sorted(old[:9] + ["First new fact"])  # the new one (count 0) is protected; count 1 goes
+    _extract_with(w, pg_fakes, caplog, [{"text": "Second new fact", "score": 3}], start=3)
+    assert _texts(sid) == sorted(old[:9] + ["Second new fact"])  # the earlier one (count 0) is no longer protected
+
+
+def test_recall_counts_only_the_returned_facts_in_the_background(world, pg_fakes, monkeypatch):  # AC-36
+    w = world
+    query = "Query text fact"
+    texts = [query, "Fact A", "Fact B", "Fact C", "Fact D"]
+    md = lambda extra: {"created_at": "2026-01-01T00:00:00", "score": 3, **extra}  # noqa: E731
+    sid = _seed(w, w.m3, OPEN, [(t, md({"recall_count": "x"} if t == query else {"recall_count": 0}))
+                                for t in texts])
+
+    warned = []  # a timed-out / skipped / failed increment fails here, not as a count mismatch
+    monkeypatch.setattr(memory_tools, "_warn_limited", lambda kind, mid, msg: warned.append(msg))
+
+    async def call(k):
+        try:
+            r = ResolvedMemory(w.m3, "mem", "desc", k, OPEN, w.app)
+            out = await build_recall_tool(r).ainvoke({"query": query})
+            loop = asyncio.get_running_loop()  # only this loop's tasks: a stale one from a closed loop would raise
+            await asyncio.gather(*[t for t in memory_tools._count_tasks if t.get_loop() is loop])
+            return {t for t in texts if t in out}
+        finally:
+            await async_engine.dispose()  # its pool is loop-bound
+
+    first = asyncio.run(call(3))
+    assert warned == []
+    assert len(first) == 3 and query in first
+    counts = {t: m["recall_count"] for t, m in _meta(sid).items()}
+    assert counts == {t: (1 if t in first else 0) for t in texts}
+    second = asyncio.run(call(2))
+    assert warned == []
+    assert len(second) == 2 and second <= first
+    counts = {t: m["recall_count"] for t, m in _meta(sid).items()}
+    assert counts == {t: (1 if t in first else 0) + (1 if t in second else 0) for t in texts}
+
+
+def test_log_has_no_content_and_the_exact_field_list(world, pg_fakes, caplog):  # AC-27
+    w = world
+    purpose = f"PURPOSE-{SENTINEL}"
+    _strategy(w, "least_useful", name=f"NAME-{SENTINEL}", description=purpose)
+    scores = [5, 5, 4, 4, 3, 3, 2, 2, 1, 1]
+    sid = _seed(w, w.m3, OPEN, _scored([(f"Old {SENTINEL} {i}", s) for i, s in enumerate(scores)]))
+    new = [f"New {SENTINEL} {i}" for i in range(3)]
+    _add(w, w.m3, 3, user_text=SENTINEL)
+    pg_fakes.facts, pg_fakes.consolidation = [{"text": t, "score": 3} for t in new], _all_add
+    with caplog.at_level(logging.INFO):
+        mws._extract_conversation(w.conv)
+    line = _written(caplog)
+    assert re.findall(r"\b(\w+)=", line) == [
+        "reason", "trigger", "memory_id", "silo_id", "conversation_id", "turns", "facts", "facts_dropped",
+        "duplicates", "replaced", "consolidations", "consolidation_invalid", "consolidation_skipped", "evicted",
+        "touched", "unscored", "duration_ms"]
+    assert len(_facts(sid)) == 10 and _fields(line)["evicted"] == 3
+    assert SENTINEL not in caplog.text and "PURPOSE" not in caplog.text and "NAME-" not in caplog.text
