@@ -61,3 +61,21 @@ def test_touch_ids_client_calls():
     s.client.retrieve.side_effect = RuntimeError("boom")
     with pytest.raises(RuntimeError):
         s.touch_ids("c", ["x"], "t", "7")
+
+
+def test_score_metadata_round_trips_and_an_upsert_overwrites_it():  # AC-11 / AC-14
+    from services import memory_write_service as mws  # noqa: PLC0415
+    s = QdrantStore.__new__(QdrantStore)
+    s.client = QdrantClient(location=":memory:")
+    docs = mws._fact_documents(7, ["Ane uses Windows 11"], 1, 2, 3, scores=[5])
+    fid = docs[0].id
+    s.index_precomputed("memory_1", docs, [[0.1, 0.5, 0.2]], tenant="7")
+    md = s.get_point("memory_1", fid).metadata
+    assert (md["score"], md["recall_count"], md["silo_key"]) == (5, 0, "7")
+    s.touch_ids("memory_1", [fid], "2027-01-01", "7")
+    s.client.set_payload("memory_1", payload={"recall_count": 4}, key="metadata", points=[fid])
+    assert s.get_point("memory_1", fid).metadata["recall_count"] == 4
+    new = mws._fact_documents(7, ["Ane uses Windows 11"], 1, 2, 3, scores=[2])
+    assert new[0].id == fid
+    s.index_precomputed("memory_1", new, [[0.1, 0.5, 0.2]], tenant="7")
+    assert s.get_point("memory_1", fid).metadata == {**new[0].metadata, "silo_key": "7"}

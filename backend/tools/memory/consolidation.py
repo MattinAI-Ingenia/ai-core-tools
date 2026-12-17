@@ -17,12 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from tools.memory_tools import neutralise_untrusted
+from tools.memory.fact_cap import valid_score
 from tools.memory.settings import max_chars_per_fact
-
-
-class ExtractedFacts(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    facts: List[str]
 
 
 # Deterministic post-filter on the NFKC-normalised fact: a matching fact is DROPPED (the LLM cannot be trusted alone).
@@ -64,15 +60,31 @@ def load_json(content: Any) -> Any:
         raise ValueError("invalid LLM output") from exc
 
 
-def load_facts(content: Any) -> List[str]:
-    """``{"facts": [str, ...]}`` out of an LLM reply. Raises ValueError (invalid JSON or schema)."""
-    return ExtractedFacts.model_validate(load_json(content)).facts
+ScoredFact = Tuple[str, Optional[int]]  # (text, valid score or None)
 
 
-def clean_facts(facts: Sequence[str]) -> Tuple[List[str], int]:
-    """Trimmed, non-empty, de-duplicated, safe facts (no count limit) and how many the safety filter dropped."""
+def load_scored_facts(content: Any) -> List[ScoredFact]:
+    """``{"facts": [...]}`` out of an LLM reply; each item a str (score None) or an object with a str ``text``
+    (``score`` validated with ``valid_score``, other keys ignored). Raises ValueError otherwise (DT-3)."""
+    data = load_json(content)
+    if not isinstance(data, dict) or set(data) != {"facts"} or not isinstance(data["facts"], list):
+        raise ValueError("invalid LLM output")
+    out: List[ScoredFact] = []
+    for item in data["facts"]:
+        if isinstance(item, str):
+            out.append((item, None))
+        elif isinstance(item, dict) and isinstance(item.get("text"), str):
+            out.append((item["text"], valid_score(item.get("score"))))
+        else:
+            raise ValueError("invalid LLM output")
+    return out
+
+
+def clean_scored_facts(items: Sequence[ScoredFact]) -> Tuple[List[ScoredFact], int]:
+    """Trimmed, non-empty, de-duplicated (first wins), safe facts (no count limit), each with its score, and how many
+    the safety filter dropped."""
     limit, seen, out, dropped = max_chars_per_fact(), set(), [], 0
-    for fact in facts:
+    for fact, score in items:
         fact = " ".join(fact.split())[:limit].strip()
         norm = normalise_fact(fact)
         if not norm or norm in seen:
@@ -81,7 +93,7 @@ def clean_facts(facts: Sequence[str]) -> Tuple[List[str], int]:
         if UNSAFE_FACT.search(unicodedata.normalize("NFKC", fact)):
             dropped += 1
             continue
-        out.append(fact)
+        out.append((fact, score))
     return out, dropped
 
 

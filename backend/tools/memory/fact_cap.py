@@ -4,9 +4,20 @@ from ``services/``.
 - Age of a fact = ``last_seen_at``, else ``created_at``; with neither, the oldest; ties broken by id.
 """
 
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Iterable, List, Optional, Sequence, Tuple
 
 Fact = Tuple[str, str, Optional[str]]  # (id, text, age)
+
+DEFAULT_SCORE = 3  # missing or invalid score (D-7, DT-1)
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def valid_score(value: Any) -> Optional[int]:
+    """``value`` if it is an int 1-5 (not bool, str or float), else None (DT-1)."""
+    return value if _is_int(value) and 1 <= value <= 5 else None
 
 
 def fact_age(metadata: Optional[dict]) -> Optional[str]:

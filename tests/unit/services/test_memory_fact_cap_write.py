@@ -11,6 +11,7 @@ from langchain_core.documents import Document
 
 from services import memory_write_service as mws
 from tools.memory import fact_cap
+from tools.memory.consolidation import CONSOLIDATION_PROMPT
 
 _KEY = mws.SiloKey("o", None, None)
 _T0 = datetime(2026, 1, 1)
@@ -97,13 +98,13 @@ def h(monkeypatch):
 
 
 def _memory(max_facts, strategy, vdb="PGVECTOR"):
-    return SimpleNamespace(memory_id=_MEMORY_ID, app_id=2, scope="open", description="d", embedding_service_id=1,
+    return SimpleNamespace(memory_id=_MEMORY_ID, app_id=2, scope="open", name="n", description="d", embedding_service_id=1,
                            vector_db_type=vdb, context_turns=2, max_facts=max_facts, cap_strategy=strategy)
 
 
-def _write(h, memory, facts, cap, key=_KEY, touch_ids=()):
+def _write(h, memory, facts, cap, key=_KEY, touch_ids=(), scores=()):
     return mws._write_group(h.db, memory, key, [1], facts, [[1.0]] * len(facts), [], memory.vector_db_type, "emb",
-                            9, 2, 5, touch_ids=touch_ids, cap=cap)
+                            9, 2, 5, touch_ids=touch_ids, cap=cap, scores=scores)
 
 
 # ---- AC-15: no cap, no cost ----
@@ -138,7 +139,7 @@ def _extract_memory_env(monkeypatch, max_facts, llm, written):
     db.get.return_value = SimpleNamespace(app_id=1)
     memory = SimpleNamespace(memory_id=_MEMORY_ID, write_every_n_turns=1, app_id=2, scope="open",
                              extraction_prompt="P", vector_db_type="PGVECTOR", ai_service_id=11,
-                             embedding_service_id=1, context_turns=2, max_facts=max_facts, cap_strategy="oldest")
+                             name="n", description="d", embedding_service_id=1, context_turns=2, max_facts=max_facts, cap_strategy="oldest")
     return db, memory
 
 
@@ -249,4 +250,47 @@ def test_written_line_carries_the_cap_counters(caplog, monkeypatch):  # AC-42
     assert re.findall(r"\b(\w+)=", line) == [
         "reason", "trigger", "memory_id", "silo_id", "conversation_id", "turns", "facts", "facts_dropped",
         "duplicates", "replaced", "consolidations", "consolidation_invalid", "consolidation_skipped", "evicted",
-        "touched", "duration_ms"]
+        "touched", "unscored", "duration_ms"]
+
+
+# ---- AC-11 / AC-12: score metadata ----
+
+def test_qdrant_write_carries_score_and_zero_recall_count(h):  # AC-11
+    out = _write(h, _memory(None, "oldest", vdb="QDRANT"), _extracted(2), None, scores=[5, 2])
+    assert out.outcome == "written"
+    docs = h.store.index_precomputed.call_args.args[1]
+    assert [d.metadata["score"] for d in docs] == [5, 2] and [d.metadata["recall_count"] for d in docs] == [0, 0]
+
+
+def test_fact_documents_share_one_created_at_and_default_to_three():
+    docs = mws._fact_documents(7, _extracted(3), 1, 2, 3)
+    assert {d.metadata["created_at"] for d in docs} == {docs[0].metadata["created_at"]}
+    assert [d.metadata["score"] for d in docs] == [3, 3, 3]
+    assert all(d.metadata["recall_count"] == 0 for d in docs)
+
+
+def test_duplicate_keeps_values_replace_deletes_and_new_facts_get_scores(h, monkeypatch):  # AC-12
+    h.facts["E1"] = ("Existing one", {"created_at": "2026-01-01", "score": 2, "recall_count": 7})
+    h.facts["E2"] = ("Existing two", {"created_at": "2026-01-01", "recall_count": 9})
+    monkeypatch.setattr(mws.MemoryRepository, "delete_pgvector_fact",
+                        lambda db, silo_id, i: int(h.facts.pop(i, None) is not None))
+    answers = {"extract": '{"facts":[{"text":"N1","score":4},{"text":"N2","score":5},{"text":"N3","score":1}]}',
+               "consolidate": '{"decisions": [{"new": "N1", "action": "duplicate", "existing": ["E1"]},'
+                              ' {"new": "N2", "action": "replace", "existing": ["E2"]},'
+                              ' {"new": "N3", "action": "add", "existing": []}]}'}
+
+    def invoke(msgs):
+        key = "consolidate" if msgs[0].content == CONSOLIDATION_PROMPT else "extract"
+        return SimpleNamespace(content=answers[key])
+
+    db, memory = _extract_memory_env(monkeypatch, None, SimpleNamespace(invoke=invoke), mws._write_group)
+    monkeypatch.setattr(mws, "_find_neighbours", lambda *a, **k: (
+        _SILO, [("E1", "Existing one", "2026-01-01"), ("E2", "Existing two", "2026-01-01")], False))
+    mws._extract_memory(db, 1, 2, None, memory)
+    inserted = {d.page_content: d.metadata for d in h.store.index_precomputed.call_args.args[1]}
+    assert sorted(inserted) == ["N2", "N3"]
+    assert (inserted["N2"]["score"], inserted["N2"]["recall_count"]) == (5, 0)
+    assert (inserted["N3"]["score"], inserted["N3"]["recall_count"]) == (1, 0)
+    assert "E2" not in h.facts
+    e1 = h.facts["E1"][1]
+    assert e1["score"] == 2 and e1["recall_count"] == 7 and "last_seen_at" in e1

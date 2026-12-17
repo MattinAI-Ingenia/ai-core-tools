@@ -313,7 +313,7 @@ def test_written_line_has_cap_fields_and_no_content(world, pg_fakes, caplog):  #
     assert re.findall(r"\b(\w+)=", line) == [
         "reason", "trigger", "memory_id", "silo_id", "conversation_id", "turns", "facts", "facts_dropped",
         "duplicates", "replaced", "consolidations", "consolidation_invalid", "consolidation_skipped", "evicted",
-        "touched", "duration_ms"]
+        "touched", "unscored", "duration_ms"]
     assert _fields(line) == {"evicted": 3, "touched": 0}
     assert len(_facts(sid)) == 10 and SENTINEL not in caplog.text
 
