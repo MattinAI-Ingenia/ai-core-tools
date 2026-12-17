@@ -49,25 +49,20 @@ them (same format as ``created_at``), under the shared lock, after inserting and
 Qdrant, only the silo's tenant); a failure is a WARNING with the class name (in PGVector inside a SAVEPOINT). A group
 with only duplicates touches the existing silo (never creates it) and does not stamp ``memory_updated_at``.
 
-Fact cap (``Memory.max_facts``, NULL = off, read at the start): only a write that inserts takes, after the shared lock
-and before the first store write, the EXCLUSIVE per-silo lock ``MEMORY_CAP_LOCK_NS`` (upgrading the shared one would
-deadlock); an inserting write WITHOUT a cap takes it SHARED (so it never overlaps a capped write, DT-6), and a
-duplicates-only group takes none. Age = ``last_seen_at``, else ``created_at``. A (``oldest``) deletes the oldest excess, never a fact inserted
-by the write (if the inserts alone exceed the cap, the first extracted win, then the merged), leaving exactly
-``min(count, cap)``. B/C (``merge_oldest`` / ``llm_forget``) plan BEFORE the transaction, on a snapshot, a trim to 90 %
-with a window of the ``min(50, max(10, 2r))`` oldest facts (without ids being inserted, deleted or touched), with one
-call to the same LLM (temperature 0, tracing off, same billing): B merges the window into fewer facts (carrying the
-window's newest age) and deletes the originals; its reply is rejected (-> A) if the safety filter drops any merged
-fact, and the plan is dropped whole (-> A) unless every original still exists with the same text under the locks;
-C picks exactly k ids. Any B/C failure -> A (``cap_fallback``), and A always runs last as the safety net. Lowering the
-cap applies at the next inserting write of each silo.
-Manual fact edit/delete (PGVector; edit also on Qdrant) take the cap lock SHARED, so a capped write makes concurrent
-uncapped writers and manual edits of the silo wait (2 s bound: a writer's rows stay for the next trigger, an edit gets
-503 + Retry-After). A failure AFTER the insert (the store insert is already committed) can leave the silo over the
-cap, and with B merged facts next to their originals, until the next write WITH NEW FACTS (a retry finds the copies
-as duplicates and inserts nothing).
+Fact cap (``Memory.max_facts``, NULL = off, and ``Memory.cap_strategy``, read at the start): only a write that
+inserts takes, after the shared lock and before the first store write, the EXCLUSIVE per-silo lock
+``MEMORY_CAP_LOCK_NS`` (upgrading the shared one would deadlock); an inserting write WITHOUT a cap takes it
+SHARED, and a duplicates-only group takes none. Age = ``last_seen_at``, else ``created_at``. ``oldest`` deletes
+the oldest excess, never a fact inserted by the write (if the inserts alone exceed the cap, the first extracted
+win), leaving exactly ``min(count, cap)``, with no LLM call. Lowering the cap applies at the next inserting
+write of each silo.
+Manual fact edit/delete (PGVector; edit also on Qdrant) take the cap lock SHARED, so a capped write makes
+concurrent uncapped writers and manual edits of the silo wait (2 s bound: a writer's rows stay for the next
+trigger, an edit gets 503 + Retry-After). A failure AFTER the insert (the store insert is already committed)
+can leave the silo over the cap until the next write WITH NEW FACTS (a retry finds the copies as duplicates and
+inserts nothing).
 
-The ``written`` line also carries ``evicted``, ``merged``, ``touched``, ``cap_calls`` and ``cap_fallback``.
+The ``written`` line also carries ``evicted`` and ``touched``.
 
 An extraction that inserted facts stamps ``Conversation.memory_updated_at`` (own short transaction, fail-soft). A turn
 that schedules an extraction returns a marker with the stamp read BEFORE scheduling; the playground polls the
@@ -111,10 +106,7 @@ from tools.memory.consolidation import (
     build_consolidation_messages, clean_facts, load_facts,
     normalise_fact as _normalise_fact, parse_decisions, plan_consolidation,
 )
-from tools.memory.fact_cap import (
-    Fact, build_forget_messages, build_merge_messages, fact_age, newest_age, oldest_first, parse_forget, parse_merge,
-    plan_eviction, plan_merge, plan_window,
-)
+from tools.memory.fact_cap import Fact, fact_age, oldest_first, plan_eviction
 from tools.memory.settings import (
     MAX_PENDING_TURNS_PER_CONVERSATION, MAX_TURN_TEXT_CHARS, can_write, effective_access,
     max_concurrent_extractions, max_facts_per_extraction, memory_feature_enabled,
@@ -172,15 +164,15 @@ def _utc_now_iso() -> str:
 def _log(reason: str, *, memory_id: Any = None, silo_id: Any = None, conversation_id: Any = None,
          turns: int = 0, facts: int = 0, dropped: int = 0, duplicates: int = 0, replaced: int = 0,
          consolidations: int = 0, consolidation_invalid: int = 0, consolidation_skipped: int = 0,
-         evicted: int = 0, merged: int = 0, touched: int = 0, cap_calls: int = 0, cap_fallback: int = 0,
+         evicted: int = 0, touched: int = 0,
          start: Optional[float] = None, level: str = "info", trigger: str = "turn") -> None:
     duration_ms = int((time.monotonic() - start) * 1000) if start is not None else 0
     getattr(logger, level)(
         "memory extraction: reason=%s trigger=%s memory_id=%s silo_id=%s conversation_id=%s turns=%d facts=%d "
         "facts_dropped=%d duplicates=%d replaced=%d consolidations=%d consolidation_invalid=%d "
-        "consolidation_skipped=%d evicted=%d merged=%d touched=%d cap_calls=%d cap_fallback=%d duration_ms=%d",
+        "consolidation_skipped=%d evicted=%d touched=%d duration_ms=%d",
         reason, trigger, memory_id, silo_id, conversation_id, turns, facts, dropped, duplicates, replaced,
-        consolidations, consolidation_invalid, consolidation_skipped, evicted, merged, touched, cap_calls, cap_fallback,
+        consolidations, consolidation_invalid, consolidation_skipped, evicted, touched,
         duration_ms)
 
 
@@ -435,8 +427,8 @@ def _fact_id(silo_id: int, fact: str) -> str:
 
 
 def _fact_documents(silo_id: int, facts: List[str], memory_id: int, agent_id: int,
-                    conversation_id: int, created_at: Optional[str] = None) -> List[Document]:
-    created = created_at or _utc_now_iso()
+                    conversation_id: int) -> List[Document]:
+    created = _utc_now_iso()  # one timestamp per write: the facts of a batch share their age
     return [Document(
         id=_fact_id(silo_id, f),
         page_content=f,
@@ -579,7 +571,7 @@ def _extract_memory(db: Any, conversation_id: int, agent_id: int, agent_service_
 
         written_turns = written_facts = dropped_total = 0
         duplicates = replaced = consolidations = consolidation_invalid = consolidation_skipped = 0
-        evicted = merged = touched = cap_calls = cap_fallback = 0
+        evicted = touched = 0
         last_silo = None
         for group_key, group in groups.items():
             ids = [r.id for r in group]
@@ -623,11 +615,7 @@ def _extract_memory(db: Any, conversation_id: int, agent_id: int, agent_service_
             duplicates += dups
             consolidation_invalid += invalid
 
-            # ---- fact cap: B/C plan (snapshot + one LLM call + embeddings, no transaction open); FR-6: only a write that inserts
-            cap = (_plan_cap(db, llm, memory, key, facts, delete_ids, touch_ids, embeddings,
-                             billing if system_service else None)
-                   if facts and memory.max_facts is not None else None)
-            cap_calls += cap.calls if cap else 0  # billed calls, even if the group is skipped by the write below
+            cap = memory.max_facts if facts else None  # FR-6: only a write that inserts applies the cap
 
             # ---- short write transaction
             outcome = _write_group(db, memory, key, ids, facts, vectors, delete_ids, vector_db_type,
@@ -638,9 +626,7 @@ def _extract_memory(db: Any, conversation_id: int, agent_id: int, agent_service_
                 written_facts += len(facts)
                 replaced += outcome.replaced
                 evicted += outcome.evicted
-                merged += outcome.merged
                 touched += outcome.touched
-                cap_fallback += outcome.fallback
                 last_silo = outcome.silo_id or last_silo
             else:
                 _log(outcome.outcome, silo_id=outcome.silo_id, start=start, **ctxlog)
@@ -648,7 +634,7 @@ def _extract_memory(db: Any, conversation_id: int, agent_id: int, agent_service_
             _log("written", silo_id=last_silo, turns=written_turns, facts=written_facts, dropped=dropped_total,
                  duplicates=duplicates, replaced=replaced, consolidations=consolidations,
                  consolidation_invalid=consolidation_invalid, consolidation_skipped=consolidation_skipped,
-                 evicted=evicted, merged=merged, touched=touched, cap_calls=cap_calls, cap_fallback=cap_fallback,
+                 evicted=evicted, touched=touched,
                  start=start, **ctxlog)
         if written_facts:  # a replace always inserts too: no inserted fact = the memory did not change
             _mark_updated(db, conversation_id)
@@ -745,27 +731,12 @@ def _consolidate(db: Any, llm: Any, silo_id: Optional[int], facts: List[str], ve
             [x for x in plan.touch_ids if x not in inserting], plan.duplicates, invalid)
 
 
-class CapStep(NamedTuple):
-    """B/C plan made before the write transaction (see ``_plan_cap``)."""
-    max_facts: int
-    merged: Tuple[str, ...] = ()               # B: texts to insert
-    merged_vectors: Tuple[List[float], ...] = ()
-    merged_created_at: Optional[str] = None    # B: newest age of the window (AD-10)
-    window_ids: Tuple[str, ...] = ()           # B: originals that must still exist (DT-2) and are deleted
-    forget_ids: Tuple[str, ...] = ()           # C: ids to delete
-    calls: int = 0                             # B/C LLM calls attempted (0/1)
-    fallback: int = 0                          # 1 = B/C failed, the write applies A only
-    window_texts: Tuple[str, ...] = ()         # B: texts of window_ids as read (DT-2 compares them too)
-
-
 class _Written(NamedTuple):
     outcome: str                  # "written" or a closed skip reason
     silo_id: Optional[int] = None
     replaced: int = 0
-    evicted: int = 0              # deleted by the cap: A, B originals, C forgets
-    merged: int = 0               # B facts inserted
+    evicted: int = 0              # deleted by the cap
     touched: int = 0
-    fallback: int = 0             # B/C failed (planning or DT-2) and A was applied
 
 
 # ---- store dispatch (PGVector through the repository on ``db``, Qdrant through its store) ----
@@ -785,11 +756,11 @@ def _facts_by_age(db: Any, memory_id: int, silo_id: int, vector_db_type: str,
             return oldest_first(out)[:limit]
 
 
-def _count_facts(db: Any, memory_id: int, silo_id: int, vector_db_type: str, ids: Optional[List[str]] = None) -> int:
+def _count_facts(db: Any, memory_id: int, silo_id: int, vector_db_type: str) -> int:
     if _is_qdrant(vector_db_type):
         collection, tenant = memory_qdrant_target(memory_id, silo_id)
-        return _get_vector_store(vector_db_type=vector_db_type).count_tenant(collection, tenant, ids=ids)
-    return MemoryRepository.count_pgvector_facts(db, silo_id, ids)
+        return _get_vector_store(vector_db_type=vector_db_type).count_tenant(collection, tenant)
+    return MemoryRepository.count_pgvector_facts(db, silo_id)
 
 
 def _delete_facts(db: Any, memory_id: int, silo_id: int, vector_db_type: str, ids: List[str]) -> int:
@@ -817,70 +788,7 @@ def _touch(db: Any, memory_id: int, silo_id: int, vector_db_type: str, ids: Sequ
         return 0
 
 
-# ---- fact cap: planning of B/C (no transaction, no lock) ----
-
-def _read_snapshot(db: Any, memory_id: int, app_id: int, key: SiloKey,
-                   vector_db_type: str) -> Tuple[Optional[int], List[Fact]]:
-    """``(silo_id, facts oldest first)`` of the key's silo, never creating it. Errors propagate (caller rolls back)."""
-    _short_tx(db)
-    silo = MemorySiloService.get_silo_for_key(db, memory_id, app_id, key)
-    if silo is None:
-        db.commit()
-        return None, []
-    if _is_qdrant(vector_db_type):
-        db.commit()  # before the network
-        return silo.silo_id, _facts_by_age(db, memory_id, silo.silo_id, vector_db_type)
-    facts = _facts_by_age(db, memory_id, silo.silo_id, vector_db_type)
-    db.commit()
-    return silo.silo_id, facts
-
-
-def _plan_cap(db: Any, llm: Any, memory: Any, key: SiloKey, facts: List[str], delete_ids: List[str],
-              touch_ids: List[str], embeddings: Any, billing_user_id: Optional[int]) -> CapStep:
-    """Plan B/C on a snapshot (one LLM call + embeddings, no transaction open). Fail-soft: any failure ->
-    ``fallback=1`` and the write applies A only. ``oldest`` (A) needs no plan."""
-    step = CapStep(memory.max_facts)
-    if memory.cap_strategy not in ("merge_oldest", "llm_forget"):
-        return step
-    try:
-        silo_id, snapshot = _read_snapshot(db, memory.memory_id, memory.app_id, key, memory.vector_db_type)
-    except Exception as exc:  # DT-10: unreadable snapshot -> A
-        _rollback(db)
-        logger.warning("memory extraction: fact cap fallback: %s", type(exc).__name__)
-        return step._replace(fallback=1)
-    inserting = [_fact_id(silo_id, f) for f in facts] if silo_id is not None else []
-    plan = plan_window(snapshot, inserting, delete_ids, touch_ids, memory.max_facts)
-    window, merge = plan.window, memory.cap_strategy == "merge_oldest"
-    if not window:
-        return step  # within the cap, or no candidates: no call (A is the net)
-    k = min(plan.r, len(window) - 1) if merge else min(plan.r, len(window))
-    ids = tuple(f[0] for f in window)
-    if merge and k < 1:
-        return step  # |W| <= 1: no call, not a failure (AC-31)
-    if not merge and k == len(window):
-        return step._replace(forget_ids=ids)  # forget the whole window, no call (AC-35)
-    calls = 0
-    try:
-        msgs = build_merge_messages(window, len(window) - k) if merge else build_forget_messages(window, k)
-        try:
-            calls = 1
-            with tracing_context(enabled=False):
-                result = llm.invoke(msgs)
-        finally:
-            if billing_user_id:
-                _record_usage(db, billing_user_id)  # billed like consolidation, failed calls too
-        content = getattr(result, "content", result)
-        if not merge:
-            return step._replace(forget_ids=tuple(parse_forget(content, ids, k)), calls=1)
-        texts = parse_merge(content, len(window) - k)
-        vectors = embeddings.embed_documents(texts)  # network, still no lock/transaction
-        return step._replace(merged=tuple(texts), merged_vectors=tuple(vectors),
-                             merged_created_at=newest_age(window), window_ids=ids,
-                             window_texts=tuple(f[1] for f in window), calls=1)
-    except Exception as exc:  # D-10/DT-8/DT-14: ANY failure -> A (rows are not kept)
-        logger.warning("memory extraction: fact cap fallback: %s", type(exc).__name__)
-        return step._replace(calls=calls, fallback=1)
-
+# ---- fact cap ----
 
 def _evict_to_cap(db: Any, memory_id: int, silo_id: int, vector_db_type: str, cap: int,
                   protected: List[str]) -> int:
@@ -908,22 +816,6 @@ def _write_denial(db: Any, agent_id: int, memory_id: int, key: SiloKey, app_id: 
     return None
 
 
-def _originals_exist(db: Any, memory_id: int, silo_id: int, vector_db_type: str, cap: CapStep,
-                     b_del: List[str]) -> bool:
-    """DT-2: every window original still exists with the text B read (a concurrent manual edit keeps the id but
-    changes the text; B would revert it). AD-6 (PGVector): ``FOR UPDATE`` only the ids B deletes; the ones LangChain
-    rewrites identical are read unlocked. Qdrant: one tenant-filtered read (residual race accepted in the spec)."""
-    if _is_qdrant(vector_db_type):
-        collection, tenant = memory_qdrant_target(memory_id, silo_id)
-        got = _get_vector_store(vector_db_type=vector_db_type).get_tenant_texts(
-            collection, tenant, list(cap.window_ids))
-    else:
-        dropped = set(b_del)
-        got = MemoryRepository.lock_pgvector_facts(db, silo_id, b_del)
-        got.update(MemoryRepository.get_pgvector_texts(db, silo_id, [w for w in cap.window_ids if w not in dropped]))
-    return got == dict(zip(cap.window_ids, cap.window_texts))
-
-
 def _touch_only(db: Any, memory: Any, key: SiloKey, agent_id: int, app_id: int, vector_db_type: str,
                 touch_ids: Sequence[str]) -> Tuple[Optional[int], int]:
     """A group with only duplicates (DT-9): touch the EXISTING silo, never create it. All soft: a failure means no
@@ -945,11 +837,10 @@ def _touch_only(db: Any, memory: Any, key: SiloKey, agent_id: int, app_id: int, 
 
 def _write_group(db: Any, memory: Any, key: SiloKey, ids: List[int], facts: List[str], vectors: List[List[float]],
                  delete_ids: List[str], vector_db_type: str, embedding_service: Any, agent_id: int, app_id: int,
-                 conversation_id: int, touch_ids: Sequence[str] = (), cap: Optional[CapStep] = None) -> _Written:
-    """One group's write in a short bounded transaction. Order: checks, shared silo lock, cap lock (DT-5: EXCLUSIVE
-    with a cap, SHARED without one, so an uncapped writer never overlaps a capped one), DT-2 check of B's originals,
-    ONE insert (extracted + merged), deletes (replace, B originals, C forgets), touch, A, retire, commit.
-    ``facts``/``vectors`` are what is to be inserted. Outcome ``written`` or a closed skip reason. Rows deleted
+                 conversation_id: int, touch_ids: Sequence[str] = (), cap: Optional[int] = None) -> _Written:
+    """One group's write in a short bounded transaction. Order: checks, shared silo lock, cap lock (EXCLUSIVE
+    with a cap, SHARED without one), ONE insert, deletes of ``replace``, touch, A, retire, commit.
+    ``cap`` is the snapshot's ``max_facts`` (None = no cap). ``facts``/``vectors`` are what is to be inserted. Outcome ``written`` or a closed skip reason. Rows deleted
     meanwhile (reset, unlink, purge) are skipped; the remaining ones are retired (context rows kept, the rest
     deleted) with the write, in the same commit. Without ``facts`` but with ``touch_ids`` (only duplicates) it only
     touches the existing silo."""
@@ -964,7 +855,7 @@ def _write_group(db: Any, memory: Any, key: SiloKey, ids: List[int], facts: List
             db.rollback()
             return _Written("excluded" if excluded else "memory_gone")
         silo_id = None
-        replaced = evicted = merged = touched = fallback = 0
+        replaced = evicted = touched = 0
         if facts:
             denial = _write_denial(db, agent_id, memory.memory_id, key, app_id)
             silo = None if denial else MemorySiloService.get_or_create_silo(db, memory, key)
@@ -981,64 +872,42 @@ def _write_group(db: Any, memory: Any, key: SiloKey, ids: List[int], facts: List
                 MemoryRepository.delete_pending_by_ids(db, alive)
                 db.commit()
                 return _Written("memory_gone", silo_id)
-            # After the shared lock, before the first store write (DT-5); a timeout propagates. Uncapped inserting
-            # writes take it SHARED: they cannot overlap a capped write (its FOR UPDATE on B's originals could
-            # otherwise chain with another writer's LangChain session, with no cycle and no timeout).
+            # After the shared lock, before the first store write; a timeout propagates. EXCLUSIVE with a cap, SHARED
+            # without one (a capped write never overlaps another inserting write of the silo). Never take a row lock on
+            # the embeddings before the insert: on PGVector LangChain writes on its own session and PostgreSQL cannot
+            # see that wait (an undetectable deadlock).
             MemoryRepository.lock_silo_cap(db, silo_id, _SILO_LOCK_TIMEOUT_MS, shared=cap is None)
             store = _get_vector_store(vector_db_type=vector_db_type)
             qdrant = _is_qdrant(vector_db_type)
             if qdrant:  # the memory's shared collection, this silo's tenant only
                 collection, tenant = memory_qdrant_target(memory.memory_id, silo_id)
             inserted = [_fact_id(silo_id, f) for f in facts]
-            fallback = cap.fallback if cap else 0
-            merged_texts: List[str] = []
-            merged_vectors: List[List[float]] = []
-            merged_ids: List[str] = []
-            b_delete: List[str] = []
-            if cap is not None and cap.merged:  # B: apply only if every original is still there, unchanged (DT-2)
-                all_ids = [_fact_id(silo_id, t) for t in cap.merged]
-                keep, b_del = plan_merge(cap.window_ids, all_ids, inserted)
-                if _originals_exist(db, memory.memory_id, silo_id, vector_db_type, cap, b_del):
-                    merged_texts = [cap.merged[i] for i in keep]
-                    merged_vectors = [cap.merged_vectors[i] for i in keep]
-                    merged_ids = [all_ids[i] for i in keep]
-                    b_delete = b_del
-                else:
-                    logger.warning("memory extraction: fact cap fallback: %s", "originals_missing")
-                    fallback = 1
             docs = _fact_documents(silo_id, facts, memory.memory_id, agent_id, conversation_id)
-            if merged_texts:
-                docs += _fact_documents(silo_id, merged_texts, memory.memory_id, agent_id, conversation_id,
-                                        created_at=cap.merged_created_at)
             # ponytail: on PGVector LangChain commits this insert on its own session, so a failure after it (A, the
-            # deletes, the commit) leaves merged facts next to their originals / the silo over the cap until the
+            # deletes, the commit) leaves the silo over the cap until the
             # next write WITH NEW FACTS (a retry finds the copies as duplicates and inserts nothing). Ceiling:
             # one inserting write; a single transaction would need a store write inside our session.
             if qdrant:
-                store.index_precomputed(collection, docs, list(vectors) + merged_vectors,
+                store.index_precomputed(collection, docs, list(vectors),
                                         embedding_service=embedding_service, tenant=tenant)
             else:
-                store.index_precomputed(f"{COLLECTION_PREFIX}{silo_id}", docs, list(vectors) + merged_vectors,
+                store.index_precomputed(f"{COLLECTION_PREFIX}{silo_id}", docs, list(vectors),
                                         embedding_service=embedding_service)
-            merged = len(merged_texts)
             if delete_ids:  # insert first, then delete; a missing id is a no-op
                 if qdrant:
                     replaced = store.delete_ids(collection, delete_ids, tenant=tenant)
                 else:  # same transaction and commit as retire_processed
                     # sorted: one lock order for concurrent writers of the same silo (no deadlock)
                     replaced = sum(MemoryRepository.delete_pgvector_fact(db, silo_id, x) for x in sorted(delete_ids))
-            evicted = _delete_facts(db, memory.memory_id, silo_id, vector_db_type,
-                                    b_delete + list(cap.forget_ids if cap else ()))
             touched = _touch(db, memory.memory_id, silo_id, vector_db_type, touch_ids)
-            if cap is not None:  # A last, always: the safety net of B/C
-                evicted += _evict_to_cap(db, memory.memory_id, silo_id, vector_db_type, cap.max_facts,
-                                         list(dict.fromkeys(inserted + merged_ids)))
+            if cap is not None:
+                evicted = _evict_to_cap(db, memory.memory_id, silo_id, vector_db_type, cap, inserted)
         elif touch_ids:
             silo_id, touched = _touch_only(db, memory, key, agent_id, app_id, vector_db_type, touch_ids)
         MemoryRepository.retire_processed(
             db, conversation_id, memory.memory_id, key.user_id, key.external_id, alive, memory.context_turns)
         db.commit()
-        return _Written("written", silo_id, replaced, evicted, merged, touched, fallback)
+        return _Written("written", silo_id, replaced, evicted, touched)
     except Exception:
         _rollback(db)  # rows stay for the next trigger
         raise

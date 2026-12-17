@@ -379,16 +379,13 @@ class MemoryRepository:
         return emb, emb.c.collection_id.in_(select(coll.c.uuid).where(coll.c.name == _pg_collection_name(silo_id)))
 
     @staticmethod
-    def count_pgvector_facts(db: Session, silo_id: int, ids: Optional[List[str]] = None) -> int:
-        """Number of embeddings of collection ``silo_<id>`` (only those in ``ids`` when given). No commit."""
+    def count_pgvector_facts(db: Session, silo_id: int) -> int:
+        """Number of embeddings of collection ``silo_<id>``. No commit."""
         scope = MemoryRepository._pg_scope(db, silo_id)
-        if scope is None or ids == []:
+        if scope is None:
             return 0
         emb, in_coll = scope
-        stmt = select(func.count()).select_from(emb).where(in_coll)
-        if ids is not None:
-            stmt = stmt.where(emb.c.id.in_(ids))
-        return int(db.execute(stmt).scalar() or 0)
+        return int(db.execute(select(func.count()).select_from(emb).where(in_coll)).scalar() or 0)
 
     @staticmethod
     def list_pgvector_facts_by_age(db: Session, silo_id: int,
@@ -407,30 +404,6 @@ class MemoryRepository:
         if limit is not None:
             stmt = stmt.limit(limit)
         return [(r[0], r[1] or "", r[2]) for r in db.execute(stmt).all()]
-
-    @staticmethod
-    def lock_pgvector_facts(db: Session, silo_id: int, ids: List[str]) -> Dict[str, str]:
-        """``SELECT ... FOR UPDATE`` the embeddings ``ids`` of ``silo_<id>`` (id order); returns ``{id: document}``
-        of those that exist.
-
-        Never pass an id that LangChain is going to rewrite in the same write: its own session would wait for this
-        transaction while the thread waits for LangChain, and PostgreSQL cannot detect that deadlock.
-        """
-        scope = MemoryRepository._pg_scope(db, silo_id)
-        if scope is None or not ids:
-            return {}
-        emb, in_coll = scope
-        return {r[0]: r[1] for r in db.execute(select(emb.c.id, emb.c.document).where(in_coll, emb.c.id.in_(ids))
-                                               .order_by(emb.c.id).with_for_update(of=emb)).all()}
-
-    @staticmethod
-    def get_pgvector_texts(db: Session, silo_id: int, ids: List[str]) -> Dict[str, str]:
-        """``{id: document}`` of the embeddings ``ids`` of ``silo_<id>`` that exist. No lock, no commit."""
-        scope = MemoryRepository._pg_scope(db, silo_id)
-        if scope is None or not ids:
-            return {}
-        emb, in_coll = scope
-        return {r[0]: r[1] for r in db.execute(select(emb.c.id, emb.c.document).where(in_coll, emb.c.id.in_(ids))).all()}
 
     @staticmethod
     def touch_pgvector_facts(db: Session, silo_id: int, ids: List[str], seen_at: str) -> int:

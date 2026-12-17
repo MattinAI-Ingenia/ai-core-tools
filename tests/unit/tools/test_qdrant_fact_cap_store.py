@@ -25,10 +25,8 @@ def _seed(store, tenant, n):
 
 
 def test_count_tenant(store):
-    mine, theirs = _seed(store, "7", 3), _seed(store, "8", 2)
+    _seed(store, "7", 3), _seed(store, "8", 2)
     assert store.count_tenant("memory_1", "7") == 3
-    assert store.count_tenant("memory_1", "7", mine[:2] + [theirs[0], str(uuid.uuid4())]) == 2
-    assert store.count_tenant("memory_1", "7", []) == 0
     assert store.count_tenant("memory_404", "7") == 0
 
 

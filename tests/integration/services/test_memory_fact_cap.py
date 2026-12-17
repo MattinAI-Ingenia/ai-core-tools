@@ -22,7 +22,6 @@ from tests.integration.services.test_memory_write_service import (  # noqa: F401
     _set_access, _silos, _unprocessed, _update, _written, pg_fakes, world,
 )
 from tools.memory.consolidation import CONSOLIDATION_PROMPT
-from tools.memory.fact_cap import FORGET_PROMPT, MERGE_PROMPT
 
 pytestmark = pytest.mark.integration
 
@@ -59,25 +58,6 @@ def test_oldest_cap_keeps_exactly_the_cap(world, pg_fakes, caplog):  # AC-18
 
 
 # ---- step_007 ----------------------------------------------------------------------------------------------------
-
-@pytest.fixture
-def capfx(pg_fakes):
-    """``capfx.cap`` (str, callable or Exception) answers the B (MERGE_PROMPT) / C (FORGET_PROMPT) call."""
-    cap = type("Cap", (), {"cap": None, "calls": []})()
-    orig = pg_fakes.llm.answer
-
-    def route(msgs):
-        if msgs[0].content in (MERGE_PROMPT, FORGET_PROMPT):
-            cap.calls.append(msgs[0].content)
-            out = cap.cap(msgs) if callable(cap.cap) else cap.cap
-            assert out is not None, "unexpected B/C call"
-            return out
-        return orig(msgs)
-
-    pg_fakes.llm.answer = route
-    cap.pg = pg_fakes
-    return cap
-
 
 def _seed(w, memory_id, key, items):
     """Create the silo of ``key`` and write ``(text, extra metadata)`` items; returns the silo id."""
@@ -147,7 +127,7 @@ def _dup_of(txt):
 
 
 def _fields(line):
-    return {k: int(v) for k, v in re.findall(r"\b(evicted|merged|touched|cap_calls|cap_fallback)=(\d+)", line)}
+    return {k: int(v) for k, v in re.findall(r"\b(evicted|touched)=(\d+)", line)}
 
 
 def _run(conv, timeout=60):
@@ -321,97 +301,6 @@ def test_cap_counts_per_external_key(world, pg_fakes):  # AC-22
     assert _texts(b) == sorted(f"B fact {i}" for i in range(10))
 
 
-def test_merge_within_projected_cap_makes_no_call(world, capfx, caplog):  # AC-24
-    w = world
-    _update(Memory, Memory.memory_id, w.m3, max_facts=10, cap_strategy="merge_oldest")
-    sid = _seed(w, w.m3, OPEN, _aged(_old(5)))
-    _add(w, w.m3, 3)
-    capfx.pg.facts, capfx.pg.consolidation = ["New A", "New B", "New C"], _all_add
-    with caplog.at_level(logging.INFO):
-        mws._extract_conversation(w.conv)
-    f = _fields(_written(caplog))
-    assert capfx.calls == [] and (f["cap_calls"], f["evicted"]) == (0, 0) and len(_facts(sid)) == 8
-
-
-def _merge_setup(w, capfx):
-    _update(Memory, Memory.memory_id, w.m3, max_facts=10, cap_strategy="merge_oldest")
-    sid = _seed(w, w.m3, OPEN, _aged(_old()))
-    _add(w, w.m3, 3)
-    capfx.pg.facts, capfx.pg.consolidation = ["New A", "New B", "New C"], _all_add
-    return sid
-
-
-def test_merge_end_to_end(world, capfx, caplog):  # AC-28, AC-29, AC-42
-    w = world
-    start = datetime.utcnow().isoformat()
-    sid = _merge_setup(w, capfx)
-    seen = {}
-
-    def merged(msgs):
-        seen["human"] = msgs[1].content
-        return json.dumps({"facts": [_old()[5], "New A", "Merged fact X"]})
-
-    capfx.cap = merged
-    with caplog.at_level(logging.INFO):
-        _run(w.conv)  # AC-28 canary: the identical original is rewritten while LangChain's session is open
-    rows = {r[1]: r for r in _facts(sid)}
-    assert "Maximum facts: 6" in seen["human"]
-    assert sorted(rows) == sorted([_old()[5], "New A", "New B", "New C", "Merged fact X"])
-    assert rows[_old()[5]][0] == mws._fact_id(sid, _old()[5])
-    assert rows[_old()[5]][2]["created_at"] == "2026-01-10T00:00:00"  # newest age of W
-    assert rows["New A"][2]["created_at"] >= start  # AC-29: once, with the extraction's date
-    assert len([r for r in _facts(sid) if r[1] == "New A"]) == 1
-    assert _fields(_written(caplog)) == {"evicted": 9, "merged": 2, "touched": 0, "cap_calls": 1, "cap_fallback": 0}
-    assert _unprocessed(w, w.m3) == [] and len(_context(w, w.m3)) == 2
-
-
-def test_merge_with_an_original_gone_falls_back_to_oldest(world, capfx, caplog):  # AC-30
-    w = world
-    sid = _merge_setup(w, capfx)
-
-    def delete_then_merge(msgs):
-        s = SessionLocal()
-        try:
-            MemoryRepository.delete_pgvector_fact(s, sid, mws._fact_id(sid, _old()[3]))
-            s.commit()
-        finally:
-            s.close()
-        return json.dumps({"facts": ["Merged fact X"]})
-
-    capfx.cap = delete_then_merge
-    with caplog.at_level(logging.INFO):
-        _run(w.conv)
-    # 9 left + 3 new = 12 -> A drops the 2 oldest; the deleted text never comes back and nothing merged is inserted
-    assert _texts(sid) == sorted([_old()[2], *_old()[4:], "New A", "New B", "New C"])
-    f = _fields(_written(caplog))
-    assert (f["cap_fallback"], f["evicted"], f["merged"]) == (1, 2, 0)
-
-
-def test_forget_end_to_end(world, capfx, caplog):  # AC-34
-    w = world
-    _update(Memory, Memory.memory_id, w.m3, max_facts=10, cap_strategy="llm_forget")
-    sid = _seed(w, w.m3, OPEN, _aged(_old()))
-    _add(w, w.m3, 3)
-    capfx.pg.facts, capfx.pg.consolidation = ["New A", "New B", "New C"], _all_add
-    capfx.cap = json.dumps({"forget": ["E1", "E2", "E3", "E4"]})
-    with caplog.at_level(logging.INFO):
-        mws._extract_conversation(w.conv)
-    assert _texts(sid) == sorted([*_old()[4:], "New A", "New B", "New C"]) and len(_facts(sid)) == 9
-    f = _fields(_written(caplog))
-    assert (f["evicted"], f["merged"], f["cap_calls"], f["cap_fallback"]) == (4, 0, 1, 0)
-
-
-def test_failing_merge_call_applies_only_oldest(world, capfx, caplog):  # AC-37, AC-42
-    w = world
-    sid = _merge_setup(w, capfx)
-    capfx.cap = TimeoutError("slow")
-    with caplog.at_level(logging.INFO):
-        mws._extract_conversation(w.conv)
-    assert _texts(sid) == sorted([*_old()[3:], "New A", "New B", "New C"]) and len(_facts(sid)) == 10
-    assert _fields(_written(caplog)) == {"evicted": 3, "merged": 0, "touched": 0, "cap_calls": 1, "cap_fallback": 1}
-    assert _unprocessed(w, w.m3) == [] and len(_context(w, w.m3)) == 2
-
-
 def test_written_line_has_cap_fields_and_no_content(world, pg_fakes, caplog):  # AC-18 / AC-42
     w = world
     _update(Memory, Memory.memory_id, w.m3, max_facts=10)
@@ -420,7 +309,12 @@ def test_written_line_has_cap_fields_and_no_content(world, pg_fakes, caplog):  #
     pg_fakes.facts, pg_fakes.consolidation = [f"New {SENTINEL} {i}" for i in range(3)], _all_add
     with caplog.at_level(logging.INFO):
         mws._extract_conversation(w.conv)
-    assert _fields(_written(caplog)) == {"evicted": 3, "merged": 0, "touched": 0, "cap_calls": 0, "cap_fallback": 0}
+    line = _written(caplog)
+    assert re.findall(r"\b(\w+)=", line) == [
+        "reason", "trigger", "memory_id", "silo_id", "conversation_id", "turns", "facts", "facts_dropped",
+        "duplicates", "replaced", "consolidations", "consolidation_invalid", "consolidation_skipped", "evicted",
+        "touched", "duration_ms"]
+    assert _fields(line) == {"evicted": 3, "touched": 0}
     assert len(_facts(sid)) == 10 and SENTINEL not in caplog.text
 
 

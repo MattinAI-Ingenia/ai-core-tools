@@ -305,34 +305,15 @@ class QdrantStore(VectorStoreInterface):
             raise
         return len(found)
 
-    def count_tenant(self, collection_name: str, tenant: str, ids: Optional[List[str]] = None) -> int:
-        """Exact number of points of ``tenant`` (only those in ``ids`` when given). Missing collection -> 0."""
-        if ids == []:
-            return 0
-        from qdrant_client.models import Filter, HasIdCondition
-        must = list(self._tenant_filter(tenant).must)
-        if ids is not None:
-            must.append(HasIdCondition(has_id=list(ids)))
+    def count_tenant(self, collection_name: str, tenant: str) -> int:
+        """Exact number of points of ``tenant``. Missing collection -> 0."""
         try:
-            return self.client.count(collection_name=collection_name, count_filter=Filter(must=must), exact=True,
-                                     timeout=self._PRECOMPUTED_TIMEOUT_S).count
+            return self.client.count(collection_name=collection_name, count_filter=self._tenant_filter(tenant),
+                                     exact=True, timeout=self._PRECOMPUTED_TIMEOUT_S).count
         except Exception as exc:
             if is_qdrant_not_found(exc):
                 return 0
             raise
-
-    def get_tenant_texts(self, collection_name: str, tenant: str, ids: List[str]) -> Dict[str, str]:
-        """``{id: text}`` of the points ``ids`` that exist in ``tenant`` (others count as missing). Missing collection -> {}."""
-        if not ids:
-            return {}
-        try:
-            found = self.client.retrieve(collection_name=collection_name, ids=ids, with_payload=True,
-                                         with_vectors=False, timeout=self._PRECOMPUTED_TIMEOUT_S)
-        except Exception as exc:
-            if is_qdrant_not_found(exc):
-                return {}
-            raise
-        return {str(p.id): (p.payload or {}).get("page_content", "") for p in found if self._owned(p, tenant)}
 
     def touch_ids(self, collection_name: str, ids: List[str], seen_at: str, tenant: str) -> int:
         """Set ``metadata.last_seen_at`` on the existing points ``ids`` of ``tenant``; returns how many.

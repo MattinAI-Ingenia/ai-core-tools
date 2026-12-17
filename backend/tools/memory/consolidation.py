@@ -1,6 +1,6 @@
 """Pure logic of the memory writer (no DB, no network; also reusable by offline evaluations).
 
-Two parts: the text rules of a fact (shared by the extraction and the per-silo fact cap) and the consolidation.
+Two parts: the text rules of a fact (used by the extraction) and the consolidation.
 Before new facts are stored, an LLM compares them with their stored neighbours
 and picks add / duplicate / replace for each. The prompt is fixed. All texts are
 treated as untrusted data (neutralised and truncated), and the LLM can only

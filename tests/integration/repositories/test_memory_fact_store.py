@@ -83,8 +83,6 @@ def test_order_count_and_limit(store):
         assert [r[0] for r in R.list_pgvector_facts_by_age(s, store.silo, limit=2)] == ["none", "a"]
         assert R.list_pgvector_facts_by_age(s, store.silo + 5000) == []
         assert R.count_pgvector_facts(s, store.silo) == 6
-        assert R.count_pgvector_facts(s, store.silo, ["a", "b", "ghost", "other"]) == 2
-        assert R.count_pgvector_facts(s, store.silo, []) == 0
         assert R.count_pgvector_facts(s, store.silo + 5000) == 0
 
 
@@ -110,17 +108,6 @@ def test_delete(store):
         assert R.count_pgvector_facts(s, store.silo) == 5
         assert R.count_pgvector_facts(s, store.other) == 1
         s.rollback()
-
-
-def test_row_lock_blocks_delete(store):
-    s1, s2 = store.maker(), store.maker()
-    try:
-        assert R.lock_pgvector_facts(s1, store.silo, ["a", "ghost"]) == {"a": "fact a"}
-        s2.execute(text("SET LOCAL lock_timeout = '200ms'"))
-        with pytest.raises(OperationalError):
-            R.delete_pgvector_facts(s2, store.silo, ["a"])
-    finally:
-        s1.rollback(); s2.rollback(); s1.close(); s2.close()
 
 
 def test_cap_lock_exclusive_and_independent_of_shared(store):
@@ -152,9 +139,3 @@ def test_cap_lock_shared_holders_coexist_and_block_the_exclusive_one(store):
         for s in (s1, s2, s3):
             s.rollback(); s.close()
 
-
-def test_get_pgvector_texts(store):
-    with store.maker() as s:
-        assert R.get_pgvector_texts(s, store.silo, ["a", "ghost", "other"]) == {"a": "fact a"}
-        assert R.get_pgvector_texts(s, store.silo, []) == {}
-        s.rollback()
