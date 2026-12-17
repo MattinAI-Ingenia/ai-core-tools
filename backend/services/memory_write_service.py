@@ -55,7 +55,8 @@ the system message between the stored prompt and the fixed suffix; never a link 
 tolerant with the score: a plain string item or a missing/invalid score is kept with 3 (``unscored`` counts
 them); any other invalid output is ``invalid_output``. Every inserted fact carries ``metadata.score`` and
 ``metadata.recall_count = 0``; a ``duplicate`` keeps the existing fact's values (only the touch) and an
-identical text is upserted, overwriting both (no inheritance).
+identical text is upserted, overwriting both (no inheritance). ``recall_count`` is incremented only by
+``recall_*`` (``tools/memory_tools.py``), in the background, once per returned fact and call.
 
 Fact cap (``Memory.max_facts``, NULL = off, and ``Memory.cap_strategy``, read at the start): only a write that
 inserts takes, after the shared lock and before the first store write, the EXCLUSIVE per-silo lock

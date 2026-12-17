@@ -79,3 +79,54 @@ def test_score_metadata_round_trips_and_an_upsert_overwrites_it():  # AC-11 / AC
     assert new[0].id == fid
     s.index_precomputed("memory_1", new, [[0.1, 0.5, 0.2]], tenant="7")
     assert s.get_point("memory_1", fid).metadata == {**new[0].metadata, "silo_key": "7"}
+
+
+def test_add_recalls_increments_only_own_existing_points(store):  # AC-38 / AC-39
+    mine, theirs = _seed(store, "7", 3), _seed(store, "8", 1)
+    ghost = str(uuid.uuid4())
+    for pid, extra in zip(mine, [{"recall_count": 2}, {"recall_count": "x"}, {}]):
+        store.client.set_payload("memory_1", payload={**extra, "score": 4}, key="metadata", points=[pid])
+    before = [store.get_point("memory_1", i) for i in mine]
+    other_before = store.get_point("memory_1", theirs[0])
+    assert store.add_recalls("memory_1", [*mine, theirs[0], ghost], "7") == 3
+    after = [store.get_point("memory_1", i) for i in mine]
+    assert [a.metadata["recall_count"] for a in after] == [3, 1, 1]
+    for b, a in zip(before, after):
+        assert {k: v for k, v in a.metadata.items() if k != "recall_count"} == \
+            {k: v for k, v in b.metadata.items() if k != "recall_count"}
+        assert a.page_content == b.page_content
+    assert store.get_point("memory_1", theirs[0]).metadata == other_before.metadata
+    assert store.client.count("memory_1").count == 4
+    assert store.add_recalls("memory_1", [ghost], "7") == 0
+    assert store.add_recalls("memory_404", [ghost], "7") == 0
+
+
+def test_add_recalls_client_calls():
+    s = QdrantStore.__new__(QdrantStore)
+    s.client = MagicMock()
+    s.client.retrieve.return_value = []
+    assert s.add_recalls("c", ["x"], "7") == 0
+    s.client.batch_update_points.assert_not_called()
+    s.client.retrieve.return_value = [MagicMock(id="x", payload={"metadata": {"silo_key": "7"}}),
+                                      MagicMock(id="y", payload={"metadata": {"silo_key": "7", "recall_count": 2}})]
+    assert s.add_recalls("c", ["x", "y"], "7") == 2
+    s.client.batch_update_points.assert_called_once()
+    ops = s.client.batch_update_points.call_args.kwargs["update_operations"]
+    assert len(ops) == 2 and all(type(o).__name__ == "SetPayloadOperation" for o in ops)
+    assert [o.set_payload.payload for o in ops] == [{"recall_count": 1}, {"recall_count": 3}]
+    for o in ops:
+        assert o.set_payload.key == "metadata" and o.set_payload.points is None
+        assert {type(c).__name__ for c in o.set_payload.filter.must} == {"HasIdCondition", "FieldCondition"}
+    s.client.retrieve.side_effect = RuntimeError("boom")
+    with pytest.raises(RuntimeError):
+        s.add_recalls("c", ["x"], "7")
+
+
+def test_add_recalls_skips_malformed_metadata():
+    s = QdrantStore.__new__(QdrantStore)
+    s.client = MagicMock()
+    s.client.retrieve.return_value = [MagicMock(id="bad", payload={"metadata": "oops"}),
+                                      MagicMock(id="ok", payload={"metadata": {"silo_key": "7"}})]
+    assert s.add_recalls("c", ["bad", "ok"], "7") == 1
+    ops = s.client.batch_update_points.call_args.kwargs["update_operations"]
+    assert len(ops) == 1 and ops[0].set_payload.payload == {"recall_count": 1}

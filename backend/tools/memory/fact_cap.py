@@ -1,7 +1,8 @@
 """Pure per-silo fact cap logic: effective values, eviction order, protected ids and eviction plan. No DB, no
 network, no project imports (a leaf module): it is the single source of the score and count validity rules, which
 the extraction parser, the order, the Qdrant counter and the facts API share and the SQL of
-``MemoryRepository.list_pgvector_facts_for_eviction`` replicates with CASE.
+``MemoryRepository.list_pgvector_facts_for_eviction`` replicates with CASE (the SQL copy lives in
+``MemoryRepository._effective_score`` / ``_effective_recalls``, used by the eviction order and the recall counter).
 
 Effective values (never an error): score = int 1-5 that is not a bool, else 3; recall count = int >= 0 that is not
 a bool, else 0. Age = ``last_seen_at``, else ``created_at``; with neither, the oldest.

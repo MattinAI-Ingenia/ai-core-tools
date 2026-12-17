@@ -166,6 +166,36 @@ def test_touch_keeps_everything_else(store):
         s.rollback()
 
 
+def test_add_pgvector_recalls(store, scored):  # AC-38 / AC-39 (repository level)
+    with scored.maker() as s:
+        before = {i: _row(s, scored.silo, i) for i in ("s1", "s5", "bad", "absent", "s4")}
+        assert R.add_pgvector_recalls(s, scored.silo, ["s1", "s5", "bad", "absent", "ghost", "other"]) == 4
+        got = {i: _row(s, scored.silo, i)[0] for i in before}
+        assert [got[i]["recall_count"] for i in ("s1", "s5", "bad", "absent")] == [4, 1, 1, 1]
+        for i in ("s1", "s5", "bad", "absent"):  # the other keys stay
+            assert {k: v for k, v in got[i].items() if k != "recall_count"} == \
+                {k: v for k, v in before[i][0].items() if k != "recall_count"}
+        assert got["s4"] == before["s4"][0]
+        assert R.add_pgvector_recalls(s, scored.silo, ["s1"]) == 1
+        assert _row(s, scored.silo, "s1")[0]["recall_count"] == 5
+        assert R.add_pgvector_recalls(s, scored.silo, []) == 0
+        assert R.add_pgvector_recalls(s, scored.silo + 5000, ["s1"]) == 0
+        s.rollback()
+    with store.maker() as s:
+        other_before = _row(s, store.other, "other")
+        s.execute(text("UPDATE langchain_pg_embedding SET cmetadata = NULL WHERE id = 'none' AND collection_id IN "
+                       "(SELECT uuid FROM langchain_pg_collection WHERE name = :n)"), {"n": f"silo_{store.silo}"})
+        assert R.add_pgvector_recalls(s, store.silo, ["none", "other"]) == 1  # "other" is in another collection
+        assert _row(s, store.silo, "none")[0] == {"recall_count": 1}
+        assert _row(s, store.other, "other") == other_before
+        s.execute(text("UPDATE langchain_pg_embedding SET cmetadata = '\"str\"'::jsonb WHERE id = 'b' AND collection_id "
+                       "IN (SELECT uuid FROM langchain_pg_collection WHERE name = :n)"), {"n": f"silo_{store.silo}"})
+        assert R.add_pgvector_recalls(s, store.silo, ["b", "c"]) == 1  # non-object metadata: skipped, no failure
+        assert R.delete_pgvector_facts(s, store.silo, ["a"]) == 1
+        assert R.add_pgvector_recalls(s, store.silo, ["a"]) == 0  # deleted meanwhile: nothing, no error
+        s.rollback()
+
+
 def test_delete(store):
     with store.maker() as s:
         assert R.delete_pgvector_facts(s, store.silo, ["a", "ghost", "other"]) == 1

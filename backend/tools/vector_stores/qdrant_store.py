@@ -13,6 +13,7 @@ from typing import List, Optional, Dict, Any, Tuple
 from langchain_core.documents import Document
 from langchain_core.vectorstores.base import VectorStoreRetriever
 
+from tools.memory.fact_cap import fact_from_metadata
 from tools.vector_stores.vector_store_interface import VectorStoreInterface
 from tools.embeddingTools import get_embeddings_model
 
@@ -336,6 +337,34 @@ class QdrantStore(VectorStoreInterface):
                                     key="metadata", wait=True, timeout=self._PRECOMPUTED_TIMEOUT_S,
                                     points=Filter(must=[HasIdCondition(has_id=found),
                                                         *self._tenant_filter(tenant).must]))
+        except Exception as exc:
+            if is_qdrant_not_found(exc):
+                return 0
+            raise
+        return len(found)
+
+    def add_recalls(self, collection_name: str, ids: List[str], tenant: str) -> int:
+        """Add 1 to ``metadata.recall_count`` of the existing points ``ids`` of ``tenant``; returns how many.
+
+        Never creates points and never leaves the tenant (every call carries the tenant filter); other payload keys
+        are untouched. Two simultaneous recalls can lose one increment (accepted). Missing collection -> 0.
+        """
+        from qdrant_client.models import Filter, HasIdCondition, SetPayload, SetPayloadOperation
+        try:
+            found = self.client.retrieve(collection_name=collection_name, ids=ids, with_payload=True,
+                                         with_vectors=False, timeout=self._PRECOMPUTED_TIMEOUT_S)
+            found = [p for p in found if isinstance((p.payload or {}).get("metadata") or {}, dict)
+                     and self._owned(p, tenant)]  # malformed metadata is skipped, never fails the batch
+            if not found:
+                return 0
+            self.client.batch_update_points(
+                collection_name=collection_name, wait=True, timeout=self._PRECOMPUTED_TIMEOUT_S,
+                update_operations=[SetPayloadOperation(set_payload=SetPayload(
+                    payload={"recall_count": fact_from_metadata(
+                        p.id, (p.payload or {}).get("metadata")).recalls + 1},
+                    key="metadata",
+                    filter=Filter(must=[HasIdCondition(has_id=[p.id]), *self._tenant_filter(tenant).must])))
+                    for p in found])
         except Exception as exc:
             if is_qdrant_not_found(exc):
                 return 0

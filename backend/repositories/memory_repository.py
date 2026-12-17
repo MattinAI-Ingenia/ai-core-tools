@@ -1,7 +1,9 @@
 from typing import Dict, List, Optional, Tuple
 
-from sqlalchemy import Integer, Numeric, and_, case, cast, column, delete, func, select, table, text, update
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import (
+    Integer, Numeric, Text, and_, case, cast, column, delete, func, literal, select, table, text, update,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 
@@ -440,6 +442,25 @@ class MemoryRepository:
         patch = cast({"last_seen_at": seen_at}, JSONB)  # a dict: JSONB serializes the bound value itself
         result = db.execute(update(emb).where(emb.c.id.in_(ids), in_coll).values(
             cmetadata=func.coalesce(emb.c.cmetadata, cast({}, JSONB)).op("||")(patch)))
+        return result.rowcount or 0
+
+    @staticmethod
+    def add_pgvector_recalls(db: Session, silo_id: int, ids: List[str]) -> int:
+        """Add 1 to ``cmetadata.recall_count`` of existing embeddings ``ids`` of ``silo_<id>`` in one atomic UPDATE.
+
+        Uses the eviction's effective counter (malformed -> 0), keeps the other keys, never inserts, takes no cap
+        lock (the row lock suffices). Rowcount; no commit.
+        """
+        scope = MemoryRepository._pg_scope(db, silo_id)
+        if scope is None or not ids:
+            return 0
+        emb, in_coll = scope
+        recalls = MemoryRepository._effective_recalls(emb.c.cmetadata)
+        result = db.execute(update(emb).where(
+            emb.c.id.in_(ids), in_coll,
+            func.jsonb_typeof(func.coalesce(emb.c.cmetadata, cast({}, JSONB))) == "object").values(
+            cmetadata=func.jsonb_set(func.coalesce(emb.c.cmetadata, cast({}, JSONB)),
+                                     literal(["recall_count"], ARRAY(Text)), func.to_jsonb(recalls + 1))))
         return result.rowcount or 0
 
     @staticmethod
