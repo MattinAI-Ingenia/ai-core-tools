@@ -86,7 +86,7 @@ def test_max_facts_bounds_accepted(value):  # AC-4
     assert MemoryUpdateSchema(max_facts=value).max_facts == value
 
 
-@pytest.mark.parametrize("strategy", ["oldest", "merge_oldest", "llm_forget"])
+@pytest.mark.parametrize("strategy", ["oldest", "least_useful", "least_recalled"])
 def test_cap_strategies_accepted(strategy):  # AC-4
     assert _create(cap_strategy=strategy).cap_strategy == strategy
     assert MemoryUpdateSchema(cap_strategy=strategy).cap_strategy == strategy
@@ -100,11 +100,12 @@ def test_max_facts_rejects_bad_values(bad):  # AC-4
         MemoryUpdateSchema(max_facts=bad)
 
 
-def test_cap_strategy_rejects_unknown():  # AC-4
+@pytest.mark.parametrize("bad", ["lru", "merge_oldest", "llm_forget"])
+def test_cap_strategy_rejects_unknown(bad):  # AC-4
     with pytest.raises(ValidationError):
-        _create(cap_strategy="lru")
+        _create(cap_strategy=bad)
     with pytest.raises(ValidationError):
-        MemoryUpdateSchema(cap_strategy="lru")
+        MemoryUpdateSchema(cap_strategy=bad)
 
 
 def test_update_distinguishes_null_max_facts():  # AC-4

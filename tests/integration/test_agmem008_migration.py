@@ -145,11 +145,11 @@ def test_agmem008_round_trip(ephemeral_db):
     upd_s = 'UPDATE "Memory" SET cap_strategy = :v'
     for v in (9, 1001):
         _stmt(ephemeral_db, upd_f, v, True)
-    for v in ("lru", None):
+    for v in ("merge_oldest", "llm_forget", "lru", None):
         _stmt(ephemeral_db, upd_s, v, True)
     for v in (10, 1000, None):
         _stmt(ephemeral_db, upd_f, v, False)
-    for v in ("oldest", "merge_oldest", "llm_forget", "oldest"):
+    for v in ("least_useful", "least_recalled", "oldest"):
         _stmt(ephemeral_db, upd_s, v, False)
     assert _caps(ephemeral_db) == [("m", None, "oldest"), ("m2", None, "oldest")]
 

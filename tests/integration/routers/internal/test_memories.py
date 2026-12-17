@@ -353,31 +353,36 @@ def test_create_cap_fields(client, db, fake_app, owner_headers, emb):  # AC-4
     a = url(fake_app.app_id, "/")
     r = client.post(a, json=payload(emb), headers=owner_headers)
     assert r.status_code == 201 and (r.json()["max_facts"], r.json()["cap_strategy"]) == (None, "oldest")
-    r = client.post(a, json=payload(emb, name="Capped", max_facts=10, cap_strategy="llm_forget"), headers=owner_headers)
-    assert r.status_code == 201 and (r.json()["max_facts"], r.json()["cap_strategy"]) == (10, "llm_forget")
+    r = client.post(a, json=payload(emb, name="Capped", max_facts=10, cap_strategy="least_recalled"), headers=owner_headers)
+    assert r.status_code == 201 and (r.json()["max_facts"], r.json()["cap_strategy"]) == (10, "least_recalled")
+    r = client.post(a, json=payload(emb, name="Useful", max_facts=100, cap_strategy="least_useful"), headers=owner_headers)
+    assert r.status_code == 201 and (r.json()["max_facts"], r.json()["cap_strategy"]) == (100, "least_useful")
     before = client.get(a, headers=owner_headers).json()
-    for i, bad in enumerate(({"max_facts": 9}, {"max_facts": 1001}, {"cap_strategy": "lru"})):
+    for i, bad in enumerate(({"max_facts": 9}, {"max_facts": 1001}, {"cap_strategy": "lru"},
+                                {"cap_strategy": "merge_oldest"}, {"cap_strategy": "llm_forget"})):
         r = client.post(a, json=payload(emb, name=f"Bad{i}", **bad), headers=owner_headers)
         assert r.status_code == 422
     assert client.get(a, headers=owner_headers).json() == before
     by_name = {m["name"]: m for m in before}
-    assert (by_name["Capped"]["max_facts"], by_name["Capped"]["cap_strategy"]) == (10, "llm_forget")
+    assert (by_name["Capped"]["max_facts"], by_name["Capped"]["cap_strategy"]) == (10, "least_recalled")
     assert (by_name["Prefs"]["max_facts"], by_name["Prefs"]["cap_strategy"]) == (None, "oldest")
     mid = by_name["Capped"]["memory_id"]
-    assert _cap_of(client, fake_app.app_id, mid, owner_headers) == (10, "llm_forget")
+    assert _cap_of(client, fake_app.app_id, mid, owner_headers) == (10, "least_recalled")
 
 
 def test_update_cap_fields(client, db, fake_app, owner_headers, emb):  # AC-5
     a = fake_app.app_id
-    mid = client.post(url(a, "/"), json=payload(emb, max_facts=50, cap_strategy="merge_oldest"),
+    mid = client.post(url(a, "/"), json=payload(emb, max_facts=50, cap_strategy="least_useful"),
                       headers=owner_headers).json()["memory_id"]
     put = lambda body: client.put(url(a, f"/{mid}"), json=body, headers=owner_headers)  # noqa: E731
-    assert put({"recall_k": 7}).status_code == 200 and _cap_of(client, a, mid, owner_headers) == (50, "merge_oldest")
-    assert put({"cap_strategy": None}).status_code == 200 and _cap_of(client, a, mid, owner_headers) == (50, "merge_oldest")
-    assert put({"max_facts": 1001}).status_code == 422 and _cap_of(client, a, mid, owner_headers) == (50, "merge_oldest")
+    assert put({"recall_k": 7}).status_code == 200 and _cap_of(client, a, mid, owner_headers) == (50, "least_useful")
+    assert put({"cap_strategy": None}).status_code == 200 and _cap_of(client, a, mid, owner_headers) == (50, "least_useful")
+    assert put({"max_facts": 1001}).status_code == 422 and _cap_of(client, a, mid, owner_headers) == (50, "least_useful")
+    for old in ("merge_oldest", "llm_forget"):
+        assert put({"cap_strategy": old}).status_code == 422 and _cap_of(client, a, mid, owner_headers) == (50, "least_useful")
     r = put({"max_facts": None})
-    assert r.status_code == 200 and (r.json()["max_facts"], r.json()["cap_strategy"]) == (None, "merge_oldest")
-    assert _cap_of(client, a, mid, owner_headers) == (None, "merge_oldest")
+    assert r.status_code == 200 and (r.json()["max_facts"], r.json()["cap_strategy"]) == (None, "least_useful")
+    assert _cap_of(client, a, mid, owner_headers) == (None, "least_useful")
 
 
 def test_roles_max_facts(client, db, fake_app, emb, own_session, app_viewer_headers, app_editor_headers):  # AC-6

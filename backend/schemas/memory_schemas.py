@@ -9,7 +9,7 @@ _NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 ._-]*$')
 _MAX_PROMPT_CHARS = 10000
 
 MemoryAccess = Literal['read', 'write', 'read_write']
-MemoryCapStrategy = Literal['oldest', 'merge_oldest', 'llm_forget']
+MemoryCapStrategy = Literal['oldest', 'least_useful', 'least_recalled']
 
 
 def _blank_to_none(value: Optional[str]) -> Optional[str]:

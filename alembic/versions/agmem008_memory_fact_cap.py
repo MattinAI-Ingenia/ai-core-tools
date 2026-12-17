@@ -1,7 +1,7 @@
 """Memory fact cap: Memory.max_facts and Memory.cap_strategy.
 
 `max_facts` INTEGER NULL (NULL = no cap), CHECK 10-1000. `cap_strategy` VARCHAR(20) NOT NULL, default
-'oldest', CHECK in ('oldest','merge_oldest','llm_forget'). Existing memories end up with NULL / 'oldest':
+'oldest', CHECK in ('oldest','least_useful','least_recalled'). Existing memories end up with NULL / 'oldest':
 no cap and no change of behaviour.
 
 Revision ID: agmem008
@@ -28,7 +28,7 @@ def upgrade():
     op.add_column("Memory", sa.Column("cap_strategy", sa.String(20), nullable=False, server_default="oldest"))
     op.create_check_constraint("ck_memory_max_facts", "Memory", "max_facts IS NULL OR max_facts BETWEEN 10 AND 1000")
     op.create_check_constraint(
-        "ck_memory_cap_strategy", "Memory", "cap_strategy IN ('oldest','merge_oldest','llm_forget')"
+        "ck_memory_cap_strategy", "Memory", "cap_strategy IN ('oldest','least_useful','least_recalled')"
     )
 
 
