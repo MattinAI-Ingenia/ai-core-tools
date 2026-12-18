@@ -688,7 +688,7 @@
       "least_useful": "Borra primero los recuerdos de menor utilidad y, a igual utilidad, los más antiguos. La puntuación la pone el modelo al extraer, sin llamadas extra.",
       "least_recalled": "Borra primero los recuerdos de menor utilidad y, a igual utilidad, los que menos veces ha recuperado un agente. Solo cuenta lo que devuelven las herramientas de recall."
     },
-    "capAdminOnly": "Solo un administrador puede cambiar los ajustes del límite de recuerdos.",
+    "capAdminOnly": "Solo un administrador puede activar o bajar el límite de recuerdos.",
     "immutableHelp": "No se puede cambiar una vez creada la memoria.",
     "scopeHelp": {
       "user": "Cada usuario tiene sus propios recuerdos privados.",
@@ -702,7 +702,8 @@
       "recallK": "Debe ser un entero entre 1 y 20.",
       "writeEvery": "Debe ser un entero entre 1 y 100.",
       "contextTurns": "Debe ser un entero entre 0 y 10.",
-      "maxFacts": "Debe ser un entero entre 10 y 1000."
+      "maxFacts": "Debe ser un entero entre 10 y 1000.",
+      "maxFactsBelowSaved": "Debe ser al menos {{min}}: solo un administrador puede bajar el límite."
     },
     "defaultAccess": "Acceso por defecto",
     "defaultAccessHelp": "Los agentes vinculados lo heredan salvo que su vínculo lo sobrescriba. La escritura requiere que el agente tenga memoria de conversación.",

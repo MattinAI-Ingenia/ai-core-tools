@@ -9,6 +9,7 @@ for (const language of ['en', 'es']) {
     assert.deepEqual(Object.keys(memoryForm.capStrategies), STRATEGIES);
     assert.deepEqual(Object.keys(memoryForm.capStrategyHelp), STRATEGIES);
     assert.ok(memoryForm.capAdminOnly);
+    assert.match(memoryForm.validation.maxFactsBelowSaved, /\{\{min\}\}/);
     assert.ok(memoryFacts.columns.score);
     assert.ok(memoryFacts.columns.recallCount);
   });

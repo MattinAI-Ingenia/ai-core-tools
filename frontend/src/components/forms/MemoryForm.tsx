@@ -27,8 +27,9 @@ export interface MemoryFormProps {
   readonly onDirtyChange?: (dirty: boolean) => void;
   /** Every field disabled and no save button, only a way back (VIEWER). */
   readonly readOnly?: boolean;
-  /** Cap checkbox, number and strategy editable (ADMINISTRATOR+); otherwise locked with a role help. */
-  readonly capEditable?: boolean;
+  /** May turn the cap on or lower it (ADMINISTRATOR+). Otherwise raising, turning off and the strategy stay open
+   *  and a role help explains the rest, as the backend allows. */
+  readonly capAdmin?: boolean;
 }
 
 type FieldKey = 'name' | 'embedding' | 'prompt' | 'recallK' | 'writeEvery' | 'contextTurns' | 'maxFacts';
@@ -49,7 +50,7 @@ function inRange(v: string, min: number, max: number): boolean {
   return v.trim() !== '' && Number.isInteger(n) && n >= min && n <= max;
 }
 
-function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly = false, capEditable = true }: MemoryFormProps) {
+function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly = false, capAdmin = true }: MemoryFormProps) {
   const { t } = useTranslation('common');
   const isEditing = !!memory;
   const [name, setName] = useState(memory?.name ?? '');
@@ -64,7 +65,9 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
   const [recallK, setRecallK] = useState(String(memory?.recall_k ?? 5));
   const [writeEvery, setWriteEvery] = useState(String(memory?.write_every_n_turns ?? 5));
   const [contextTurns, setContextTurns] = useState(String(memory?.context_turns ?? 2));
-  const [capOn, setCapOn] = useState(memory?.max_facts != null);
+  const storedCap = memory?.max_facts ?? null;
+  const minCap = capAdmin || storedCap == null ? 10 : storedCap;
+  const [capOn, setCapOn] = useState(storedCap != null);
   const [maxFacts, setMaxFacts] = useState(String(memory?.max_facts ?? DEFAULT_MAX_FACTS));
   const [capStrategy, setCapStrategy] = useState<MemoryCapStrategy>(memory?.cap_strategy ?? 'oldest');
 
@@ -116,6 +119,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
   if (!inRange(writeEvery, 1, 100)) errors.writeEvery = t('memoryForm.validation.writeEvery');
   if (!inRange(contextTurns, 0, 10)) errors.contextTurns = t('memoryForm.validation.contextTurns');
   if (capOn && !inRange(maxFacts, 10, 1000)) errors.maxFacts = t('memoryForm.validation.maxFacts');
+  else if (capOn && Number(maxFacts) < minCap) errors.maxFacts = t('memoryForm.validation.maxFactsBelowSaved', { min: minCap });
   const shown = submitAttempted ? errors : {};
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -155,7 +159,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
   const embeddingOptions = selectableServiceOptions(embeddings, memory?.embedding_service_id ?? null);
   const aiOptions = selectableServiceOptions(aiServices, memory?.ai_service_id ?? null);
   const locked = isSubmitting || readOnly;
-  const capLocked = !capEditable && !readOnly;
+  const capLocked = !capAdmin && !readOnly;
   const capHelpId = capLocked ? 'mem-cap-enabled-help' : undefined;
   const inheriting = memory ? memory.agents.filter((a) => a.access == null).length : 0;
   const showAccessWarning = isEditing && memory && defaultAccess !== memory.default_access && inheriting > 0;
@@ -322,7 +326,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
         label={t('memoryForm.capEnabled')}
         checked={capOn}
         onChange={(e) => setCapOn(e.target.checked)}
-        disabled={locked || !capEditable}
+        disabled={locked || (!capAdmin && storedCap == null)}
         helpText={capLocked ? t('memoryForm.capAdminOnly') : undefined}
       />
       {capOn && (
@@ -332,13 +336,13 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
             type="number"
             label={t('memoryForm.maxFacts')}
             helpText={t(`memoryForm.maxFactsHelp.${scope}`)}
-            min={10}
+            min={minCap}
             max={1000}
             step={1}
             value={maxFacts}
             onChange={(e) => setMaxFacts(e.target.value)}
             disabled={isSubmitting}
-            readOnly={readOnly || !capEditable}
+            readOnly={readOnly}
             ariaDescribedBy={capHelpId}
             error={shown.maxFacts}
           />
@@ -348,7 +352,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
             value={capStrategy}
             onChange={(e) => setCapStrategy(e.target.value as MemoryCapStrategy)}
             options={CAP_STRATEGIES.map((s) => ({ value: s, label: t(`memoryForm.capStrategies.${s}`) }))}
-            disabled={locked || !capEditable}
+            disabled={locked}
             ariaDescribedBy={capHelpId}
             helpText={t(`memoryForm.capStrategyHelp.${capStrategy}`)}
           />

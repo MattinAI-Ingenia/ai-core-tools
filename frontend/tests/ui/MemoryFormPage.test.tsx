@@ -396,20 +396,52 @@ describe('Memory form page', () => {
       expect(apiMock.updateMemory.mock.calls[0][2]).toMatchObject({ max_facts: 20, cap_strategy: 'least_useful' });
     });
 
-    it('locks the cap for an editor when editing and keeps the saved values', async () => {
+    it('lets an editor raise the cap and change the strategy, with the role help', async () => {
       apiMock.updateMemory.mockResolvedValue(CAPPED as never);
       const { user } = setup('editor', '/apps/7/memories/3', undefined, CAPPED);
       const box = await capBox();
       const help = screen.getByText(tr('memoryForm.capAdminOnly'));
-      expect(box).toBeDisabled();
-      expect(strategySelect()).toBeDisabled();
-      expect(maxBox()).toHaveAttribute('readonly');
+      expect(box).toBeEnabled();
+      expect(maxBox()).not.toHaveAttribute('readonly');
+      expect(maxBox()).toHaveAttribute('min', '50');
       for (const el of [box, maxBox(), strategySelect()]) expect(el).toHaveAttribute('aria-describedby', expect.stringContaining(help.id));
+      await user.clear(maxBox());
+      await user.type(maxBox(), '80');
+      await user.selectOptions(strategySelect(), 'least_useful');
+      await user.click(screen.getByRole('button', { name: tr('formActions.update') }));
+      await waitFor(() => expect(apiMock.updateMemory).toHaveBeenCalledTimes(1));
+      expect(apiMock.updateMemory.mock.calls[0][2]).toMatchObject({ max_facts: 80, cap_strategy: 'least_useful' });
+    });
+
+    it('lets an editor turn the cap off', async () => {
+      apiMock.updateMemory.mockResolvedValue(CAPPED as never);
+      const { user } = setup('editor', '/apps/7/memories/3', undefined, CAPPED);
+      await user.click(await capBox());
+      await user.click(screen.getByRole('button', { name: tr('formActions.update') }));
+      await waitFor(() => expect(apiMock.updateMemory).toHaveBeenCalledTimes(1));
+      expect(apiMock.updateMemory.mock.calls[0][2]).toMatchObject({ max_facts: null });
+    });
+
+    it('stops an editor lowering the cap before it reaches the server', async () => {
+      const { user } = setup('editor', '/apps/7/memories/3', undefined, CAPPED);
+      await capBox();
+      await user.clear(maxBox());
+      await user.type(maxBox(), '40');
+      await user.click(screen.getByRole('button', { name: tr('formActions.update') }));
+      expect(await screen.findByText(tr('memoryForm.validation.maxFactsBelowSaved', { min: 50 }))).toBeInTheDocument();
+      expect(maxBox()).toHaveFocus();
+      expect(apiMock.updateMemory).not.toHaveBeenCalled();
+    });
+
+    it('keeps the cap off for an editor editing a memory without one', async () => {
+      apiMock.updateMemory.mockResolvedValue(DETAIL as never);
+      const { user } = setup('editor', '/apps/7/memories/3', undefined, DETAIL);
+      expect(await capBox()).toBeDisabled();
       await user.clear(contextBox());
       await user.type(contextBox(), '5');
       await user.click(screen.getByRole('button', { name: tr('formActions.update') }));
       await waitFor(() => expect(apiMock.updateMemory).toHaveBeenCalledTimes(1));
-      expect(apiMock.updateMemory.mock.calls[0][2]).toMatchObject({ max_facts: 50, cap_strategy: 'least_recalled' });
+      expect(apiMock.updateMemory.mock.calls[0][2]).toMatchObject({ max_facts: null });
     });
 
     it('locks the cap for an editor when creating and sends no cap', async () => {

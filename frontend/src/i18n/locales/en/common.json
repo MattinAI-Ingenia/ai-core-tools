@@ -688,7 +688,7 @@
       "least_useful": "Deletes the memories with the lowest usefulness first and, among equals, the oldest. The model scores each memory when it extracts it, with no extra calls.",
       "least_recalled": "Deletes the memories with the lowest usefulness first and, among equals, the ones agents have recalled the fewest times. Only what the recall tools return counts."
     },
-    "capAdminOnly": "Only an administrator can change the fact limit settings.",
+    "capAdminOnly": "Only an administrator can turn on or lower the memory limit.",
     "immutableHelp": "This cannot be changed after the memory is created.",
     "scopeHelp": {
       "user": "Each user has their own private memories.",
@@ -702,7 +702,8 @@
       "recallK": "Must be a whole number between 1 and 20.",
       "writeEvery": "Must be a whole number between 1 and 100.",
       "contextTurns": "Must be a whole number between 0 and 10.",
-      "maxFacts": "Must be a whole number between 10 and 1000."
+      "maxFacts": "Must be a whole number between 10 and 1000.",
+      "maxFactsBelowSaved": "Must be at least {{min}}: only an administrator can lower the limit."
     },
     "defaultAccess": "Default access",
     "defaultAccessHelp": "Linked agents inherit it unless their link overrides it. Writing requires the agent to have conversation memory.",
