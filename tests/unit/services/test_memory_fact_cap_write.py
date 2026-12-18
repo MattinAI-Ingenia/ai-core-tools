@@ -315,6 +315,7 @@ def test_small_insert_batch_least_recalled_evicts_old_least_useful_evicts_the_ne
         out = _write(h, _memory(10, strategy), texts, 10, scores=[1, 1, 1])
         new = set(_ids_of(texts).values())
         assert out.evicted == 3 and len(h.facts) == 10
+        assert out.kept == (3 if gone == "old" else 0)  # 0 = no "Memory updated" stamp for this write
         if gone == "old":  # inserts protected (|P| <= cap): 3 old facts go
             assert new <= set(h.facts) and len([i for i in h.facts if i.startswith("hi")]) == 7
         else:  # no protection: the 3 low-score inserts go

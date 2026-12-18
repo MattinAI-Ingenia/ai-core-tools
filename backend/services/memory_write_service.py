@@ -78,7 +78,8 @@ inserts nothing).
 
 The ``written`` line also carries ``evicted``, ``touched`` and ``unscored``.
 
-An extraction that inserted facts stamps ``Conversation.memory_updated_at`` (own short transaction, fail-soft). A turn
+An extraction that inserted facts that survive the cap stamps ``Conversation.memory_updated_at`` (own short
+transaction, fail-soft; under ``least_useful`` a write can evict every fact it inserted: nothing is stamped). A turn
 that schedules an extraction returns a marker with the stamp read BEFORE scheduling; the playground polls the
 conversation until the stamp moves to show its "memory updated" badge.
 
@@ -607,7 +608,7 @@ def _extract_memory(db: Any, conversation_id: int, agent_id: int, agent_service_
 
         written_turns = written_facts = dropped_total = unscored_total = 0
         duplicates = replaced = consolidations = consolidation_invalid = consolidation_skipped = 0
-        evicted = touched = 0
+        evicted = touched = kept = 0
         last_silo = None
         for group_key, group in groups.items():
             ids = [r.id for r in group]
@@ -668,6 +669,7 @@ def _extract_memory(db: Any, conversation_id: int, agent_id: int, agent_service_
                 replaced += outcome.replaced
                 evicted += outcome.evicted
                 touched += outcome.touched
+                kept += outcome.kept
                 last_silo = outcome.silo_id or last_silo
             else:
                 _log(outcome.outcome, silo_id=outcome.silo_id, start=start, **ctxlog)
@@ -677,7 +679,7 @@ def _extract_memory(db: Any, conversation_id: int, agent_id: int, agent_service_
                  consolidation_invalid=consolidation_invalid, consolidation_skipped=consolidation_skipped,
                  evicted=evicted, touched=touched, unscored=unscored_total,
                  start=start, **ctxlog)
-        if written_facts:  # a replace always inserts too: no inserted fact = the memory did not change
+        if kept:  # a replace always inserts too; inserts all evicted by the cap (least_useful) = nothing new to show
             _mark_updated(db, conversation_id)
     except Exception as exc:
         _rollback(db)
@@ -778,6 +780,7 @@ class _Written(NamedTuple):
     replaced: int = 0
     evicted: int = 0              # deleted by the cap
     touched: int = 0
+    kept: int = 0                 # inserted facts still in the silo after the cap
 
 
 # ---- store dispatch (PGVector through the repository on ``db``, Qdrant through its store) ----
@@ -833,16 +836,16 @@ def _touch(db: Any, memory_id: int, silo_id: int, vector_db_type: str, ids: Sequ
 # ---- fact cap ----
 
 def _evict_to_cap(db: Any, memory_id: int, silo_id: int, vector_db_type: str, cap: int, strategy: str,
-                  protected: List[str]) -> int:
+                  protected: List[str]) -> Tuple[int, List[str]]:
     """Delete the excess in the strategy's eviction order so the silo keeps exactly ``min(count, cap)``, never an id
-    of ``protected`` (unless the inserts alone exceed the cap). Errors propagate: the write fails and the rows
-    stay (NFR-6)."""
+    of ``protected`` (unless the inserts alone exceed the cap). Returns ``(deleted, victim ids)``. Errors propagate:
+    the write fails and the rows stay (NFR-6)."""
     count = _count_facts(db, memory_id, silo_id, vector_db_type)
     if count <= cap:
-        return 0
+        return 0, []
     facts = _facts_for_eviction(db, memory_id, silo_id, vector_db_type, strategy, limit=count - cap + len(protected))
-    return _delete_facts(db, memory_id, silo_id, vector_db_type,
-                         plan_eviction([f.id for f in facts], count, cap, protected))
+    victims = plan_eviction([f.id for f in facts], count, cap, protected)
+    return _delete_facts(db, memory_id, silo_id, vector_db_type, victims), victims
 
 
 def _known_strategy(strategy: Any) -> str:
@@ -910,7 +913,7 @@ def _write_group(db: Any, memory: Any, key: SiloKey, ids: List[int], facts: List
             db.rollback()
             return _Written("excluded" if excluded else "memory_gone")
         silo_id = None
-        replaced = evicted = touched = 0
+        replaced = evicted = touched = kept = 0
         if facts:
             denial = _write_denial(db, agent_id, memory.memory_id, key, app_id)
             silo = None if denial else MemorySiloService.get_or_create_silo(db, memory, key)
@@ -955,16 +958,18 @@ def _write_group(db: Any, memory: Any, key: SiloKey, ids: List[int], facts: List
                     # sorted: one lock order for concurrent writers of the same silo (no deadlock)
                     replaced = sum(MemoryRepository.delete_pgvector_fact(db, silo_id, x) for x in sorted(delete_ids))
             touched = _touch(db, memory.memory_id, silo_id, vector_db_type, touch_ids)
+            victims: List[str] = []
             if cap is not None:
                 strategy = memory.cap_strategy  # normalised once per extraction (snapshot)
-                evicted = _evict_to_cap(db, memory.memory_id, silo_id, vector_db_type, cap, strategy,
-                                        protected_ids(strategy, inserted, scores))
+                evicted, victims = _evict_to_cap(db, memory.memory_id, silo_id, vector_db_type, cap, strategy,
+                                                 protected_ids(strategy, inserted, scores))
+            kept = len(set(inserted) - set(victims))
         elif touch_ids:
             silo_id, touched = _touch_only(db, memory, key, agent_id, app_id, vector_db_type, touch_ids)
         MemoryRepository.retire_processed(
             db, conversation_id, memory.memory_id, key.user_id, key.external_id, alive, memory.context_turns)
         db.commit()
-        return _Written("written", silo_id, replaced, evicted, touched)
+        return _Written("written", silo_id, replaced, evicted, touched, kept)
     except Exception:
         _rollback(db)  # rows stay for the next trigger
         raise

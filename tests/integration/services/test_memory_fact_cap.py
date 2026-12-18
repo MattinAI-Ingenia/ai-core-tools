@@ -421,6 +421,7 @@ def test_least_useful_never_protects_the_new_fact(world, pg_fakes, caplog):  # A
     line = _extract_with(w, pg_fakes, caplog, [{"text": "Weak new fact", "score": 1}], n=3)
     assert _texts(sid) == sorted(old)
     assert re.search(r"\bfacts=1\b", line) and _fields(line)["evicted"] == 1
+    assert _memory_updated_at(w)[0] is None  # the only insert was evicted: no "Memory updated" badge
 
 
 def test_least_useful_ties_evict_the_oldest_and_keep_the_new(world, pg_fakes, caplog):  # AC-18
