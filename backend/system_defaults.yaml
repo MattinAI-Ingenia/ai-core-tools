@@ -44,13 +44,13 @@ settings:
     value: "1"
     type: "integer"
     category: "memory"
-    description: "Agent memory: hours without activity in a conversation after which its pending turns are memorized even below the memory's N (also retries skipped or failed extractions). 0 = off. Applied on the next hourly sweep."
+    description: "Agent memory: hours without activity in a conversation after which its pending turns are memorized even below the memory's N (also retries skipped or failed extractions). 0 = off. Applied on the next sweep."
 
   memory_context_retention_days:
     value: "7"
     type: "integer"
     category: "memory"
-    description: "Agent memory: days without activity after which the context turns kept per conversation for the next extraction are deleted. A value lower than the idle flush hours loses that context before it is used. 0 = deleted on every sweep. Applied on the next hourly sweep."
+    description: "Agent memory: days without activity after which the context turns kept per conversation for the next extraction are deleted. A value lower than the idle flush hours loses that context before it is used. 0 = deleted on every sweep. Applied on the next sweep."
 
 # System (platform) skill packages, seeded create-if-missing on startup by
 # backend/services/system_skills_seeder.py. `path` is relative to backend/system_skills/.
