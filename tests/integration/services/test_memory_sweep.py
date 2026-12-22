@@ -79,7 +79,7 @@ def _candidates(*convs, hours=1):
 
 
 def _expire_all(days=7):
-    """Run the retention batches the way ``sweep_once`` does (without the lock and the flush phase)."""
+    """Run the retention batches the way ``sweep_once`` does (without the flush phase)."""
     while memory_sweep_worker._expire_batch(days) >= memory_sweep_worker._BATCH:
         pass
 

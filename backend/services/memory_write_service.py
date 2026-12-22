@@ -326,9 +326,10 @@ async def run_idle_extractions(batches: Sequence[Tuple[int, frozenset]],
     """Idle sweep side of the pool: one extraction per conversation, in the given order, sharing the turn
     trigger's bound (``_pending``). Waits for a free slot instead of skipping; with a bound > 1 it never takes the
     last slot (the turn trigger can always start one). Waits for its own extractions, but ``budget_s`` at most in
-    all: then it stops starting new ones and returns, so the sweep releases its lock even if an LLM never answers
-    (a provider that trickles bytes never hits the client's read timeout). Extractions still running keep their
-    thread and their per-pair lease; the pairs not reached wait for the next sweep. Returns how many started."""
+    all: then it stops starting new ones and returns, so the sweep ends and frees its ``memory-sweep`` queue slot
+    even if an LLM never answers (a provider that trickles bytes never hits the client's read timeout). Extractions
+    still running keep their thread and their per-pair lease; the pairs not reached wait for the next sweep.
+    Returns how many started."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + budget_s
     busy = max(1, max_concurrent_extractions() - 1)

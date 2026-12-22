@@ -74,17 +74,23 @@ def max_concurrent_extractions() -> int:
     return _env_int("AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS", 4)
 
 
+MEMORY_SWEEP_CRON_DEFAULT = "0 * * * *"
+
+
 def memory_sweep_cron() -> str:
     """AICT_MEMORY_SWEEP_CRON (default hourly, "0 * * * *"): cron schedule of the memory buffer sweep DBOS workflow.
-    An invalid expression must not fail application startup: WARNING and the default."""
-    default = "0 * * * *"
+    An invalid expression must not fail application startup: WARNING and the default. This is a best-effort
+    syntax check (``second_at_beginning``: a 6th field is leading seconds, as DBOS itself expects; ``strict``:
+    also rejects a day that cannot occur in its month, e.g. February 30) -- DBOS's own validation is stricter
+    still (e.g. a descending range), so ``scheduling/periodic_agent_task.py`` falls back to this default too if
+    DBOS itself rejects the value when the schedule is applied."""
     raw = os.getenv("AICT_MEMORY_SWEEP_CRON", "").strip()
     if not raw:
-        return default
-    if croniter.is_valid(raw):
+        return MEMORY_SWEEP_CRON_DEFAULT
+    if croniter.is_valid(raw, second_at_beginning=True, strict=True):
         return raw
-    logger.warning("memory settings: invalid AICT_MEMORY_SWEEP_CRON %r, using default %r", raw, default)
-    return default
+    logger.warning("memory settings: invalid AICT_MEMORY_SWEEP_CRON %r, using default %r", raw, MEMORY_SWEEP_CRON_DEFAULT)
+    return MEMORY_SWEEP_CRON_DEFAULT
 
 
 # Used only if system_defaults.yaml is unreadable.

@@ -306,6 +306,8 @@ async def initialize_dbos() -> bool:
     """Initialize DBOS once when enabled and a system database is available."""
     system_database_url = _system_database_url()
     if DBOS is None or not system_database_url or not dbos_enabled():
+        logger.warning("DBOS is disabled or unavailable: scheduled tasks, output-delivery reconciliation and "
+                        "the memory buffer sweep will not run")
         return False
     if getattr(initialize_dbos, "started", False):
         return True
@@ -331,26 +333,35 @@ async def initialize_dbos() -> bool:
     await DBOS.register_queue_async("memory-sweep", global_concurrency=1)
     from scheduling.output_delivery import output_delivery_reconciler
     from scheduling.memory_sweep import memory_sweep_workflow
-    from tools.memory.settings import memory_sweep_cron
-    DBOS.apply_schedules([
-        {
-            "schedule_name": "output-delivery-reconciler",
-            "workflow_fn": output_delivery_reconciler,
-            "schedule": "* * * * *",
-            "cron_timezone": "UTC",
-            "context": None,
-            "queue_name": "output-delivery-reconciler",
-        },
-        {
-            "schedule_name": "memory-buffer-sweep",
-            "workflow_fn": memory_sweep_workflow,
-            "schedule": memory_sweep_cron(),
-            "cron_timezone": "UTC",
-            "context": None,
-            "queue_name": "memory-sweep",
-        },
-    ])
+    from tools.memory.settings import MEMORY_SWEEP_CRON_DEFAULT, memory_sweep_cron
+    DBOS.apply_schedules([{
+        "schedule_name": "output-delivery-reconciler",
+        "workflow_fn": output_delivery_reconciler,
+        "schedule": "* * * * *",
+        "cron_timezone": "UTC",
+        "context": None,
+        "queue_name": "output-delivery-reconciler",
+    }])
     DBOS.resume_schedule("output-delivery-reconciler")
+
+    # Applied separately from the reconciler: DBOS validates a cron expression more strictly than
+    # tools.memory.settings.memory_sweep_cron()'s own check, and an entry it rejects must fall back
+    # to the default, not take the whole apply_schedules() call -- and thus startup -- down with it.
+    memory_sweep_entry = {
+        "schedule_name": "memory-buffer-sweep",
+        "workflow_fn": memory_sweep_workflow,
+        "schedule": memory_sweep_cron(),
+        "cron_timezone": "UTC",
+        "context": None,
+        "queue_name": "memory-sweep",
+    }
+    try:
+        DBOS.apply_schedules([memory_sweep_entry])
+    except Exception as exc:
+        logger.warning("memory sweep: DBOS rejected cron %r, using the default %r: %s",
+                        memory_sweep_entry["schedule"], MEMORY_SWEEP_CRON_DEFAULT, type(exc).__name__)
+        memory_sweep_entry["schedule"] = MEMORY_SWEEP_CRON_DEFAULT
+        DBOS.apply_schedules([memory_sweep_entry])
     DBOS.resume_schedule("memory-buffer-sweep")
     # Reconcile application-active schedules with DBOS after a restart. DBOS
     # persists a paused state, while the application row can still be active.

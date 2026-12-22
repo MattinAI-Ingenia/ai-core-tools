@@ -78,6 +78,16 @@ def test_sweep_cron_invalid_falls_back_to_default_with_a_warning(monkeypatch, ca
     assert "AICT_MEMORY_SWEEP_CRON" in caplog.text
 
 
+@pytest.mark.parametrize("bad", [
+    "0 2 * * * 30",  # a 6-field value: without second_at_beginning this reads as trailing seconds and DBOS
+                      # (which parses 6 fields as leading seconds) would reject it instead of running it hourly
+    "0 0 30 2 *",     # February has no 30th: a non-occurring date
+])
+def test_sweep_cron_rejects_values_dbos_would_reject(monkeypatch, bad):
+    monkeypatch.setenv("AICT_MEMORY_SWEEP_CRON", bad)
+    assert settings.memory_sweep_cron() == "0 * * * *"
+
+
 def test_write_access_values():
     assert settings.WRITE_ACCESS == ("write", "read_write")
     assert [settings.can_write(a) for a in ("read", "write", "read_write")] == [False, True, True]

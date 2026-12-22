@@ -14,8 +14,9 @@ Two phases per sweep:
 Both settings are global (System settings page, env ``AICT_SYSTEM_MEMORY_*``) and read at the start of every sweep.
 Last activity = newest ``create_date`` of the pair's rows, on the database clock, no index.
 
-The queue's ``global_concurrency=1`` keeps one sweep running at a time across every replica; per-pair leases and
-the retention's ``SKIP LOCKED`` cover the rest. No texts, facts, prompts, external ids or hashes are ever logged.
+The queue's ``global_concurrency=1`` normally keeps one sweep running at a time across every replica (not a strict
+mutex: a worker restart can briefly let two overlap); per-pair leases and the retention's ``SKIP LOCKED`` keep that
+safe regardless. No texts, facts, prompts, external ids or hashes are ever logged.
 """
 import asyncio
 import time

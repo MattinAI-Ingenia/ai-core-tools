@@ -211,7 +211,7 @@ Every eligible pair is processed on every sweep, with no cap, grouped by convers
 
 **Pool sharing.** Sweep extractions count toward `AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS`. With a bound above 1 the sweep always leaves one slot to turns; with 1 it uses the only slot when it is free. The sweep waits for a slot (a turn trigger still skips with `saturated`) and waits for its own extractions to finish, for 15 minutes at most in all. After that it starts no more extractions and ends. This holds even if an LLM never answers: a provider that trickles bytes never hits the client's read timeout. Extractions still running keep their thread and their per-pair lease. The pairs it did not reach wait for the next sweep.
 
-**Concurrency.** The `memory-sweep` DBOS queue (`global_concurrency=1`) lets one sweep run at a time across every replica; per-(conversation, memory) extraction leases and the retention's `SKIP LOCKED` cover the rest. There is no separate advisory lock for the sweep itself.
+**Concurrency.** The `memory-sweep` DBOS queue (`global_concurrency=1`) normally lets one sweep run at a time across every replica (not a strict mutex across a worker restart, see [Known limits](#known-limits)); per-(conversation, memory) extraction leases and the retention's `SKIP LOCKED` keep that safe regardless. There is no separate advisory lock for the sweep itself.
 
 **Logs.** One INFO line per sweep, `memory sweep: flushed=<conversations> expired_rows=<n> idle_flush_hours=<h> context_retention_days=<d> duration_ms=<n>` (the settings that sweep applied), and `trigger=turn|idle` on every `memory extraction:` line. A failed phase logs a WARNING with the exception class name only. Batches already committed still count in `expired_rows` if a later one fails.
 
@@ -235,7 +235,8 @@ Every eligible pair is processed on every sweep, with no cap, grouped by convers
 - A pair with a retired service is re-checked on every sweep (cheap, no LLM call).
 - Every sweep phase, and every retention batch, runs the buffer aggregate (no index, bounded table). Fine in steady state; a large first-deploy backlog of expired context takes many batches.
 - The first deploy flushes the backlog of every idle conversation with pending turns (an LLM cost, once).
-- The sweep holds its lock connection for the whole sweep, including the LLM-bound flush.
+- The `memory-sweep` queue's `global_concurrency=1` is not a strict mutex across a worker restart (DBOS can briefly re-enqueue a run that is still active elsewhere); per-pair leases and retention's `SKIP LOCKED` keep that safe, at the cost of some duplicated scan work.
+- A process killed mid-sweep, in a deployment that also changes `APP_VERSION` before it restarts, can leave an orphaned `PENDING` row on the `memory-sweep` queue that never clears (DBOS only recovers rows of the current app version), blocking every later sweep. Cancel it by hand (DBOS queue tooling) if this happens; this repo's own deployment does not set `APP_VERSION`, so it is not exposed to this.
 - With `AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS=1` the sweep and the turn trigger compete for the single slot.
 - A turn that arrives between the sweep query and the extraction can make a pair be extracted once below N (accepted).
 - On shutdown, queued extractions are dropped and running ones keep their thread until their LLM call returns.
