@@ -118,13 +118,19 @@ class TestSettings:
         return worker._setting(db, *worker.IDLE_FLUSH_HOURS), worker._setting(db, *worker.CONTEXT_RETENTION_DAYS)
 
     def test_values_in_range_pass_through(self, monkeypatch):
-        assert self._read(monkeypatch, {"memory_idle_flush_hours": 0, "memory_context_retention_days": 365}) == (0, 365)
+        assert self._read(monkeypatch, {"memory_idle_flush_hours": 0, "memory_context_retention_days": 36500}) == (0, 36500)
 
     def test_out_of_range_values_are_clamped_with_a_warning(self, monkeypatch, caplog):
         with caplog.at_level(logging.WARNING):
-            got = self._read(monkeypatch, {"memory_idle_flush_hours": 72, "memory_context_retention_days": 1})
-        assert got == (48, 3)
-        assert "memory_idle_flush_hours=72" in caplog.text and "memory_context_retention_days=1" in caplog.text
+            got = self._read(monkeypatch, {"memory_idle_flush_hours": 72, "memory_context_retention_days": -1})
+        assert got == (48, 0)
+        assert "memory_idle_flush_hours=72" in caplog.text and "memory_context_retention_days=-1" in caplog.text
+
+    def test_retention_above_the_technical_cap_is_clamped(self, monkeypatch, caplog):
+        with caplog.at_level(logging.WARNING):
+            got = self._read(monkeypatch, {"memory_idle_flush_hours": 1, "memory_context_retention_days": 100000})
+        assert got == (1, 36500)
+        assert "memory_context_retention_days=100000" in caplog.text
 
     def test_unreadable_or_missing_values_use_the_defaults(self, monkeypatch, caplog):
         def boom(self, key):

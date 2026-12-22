@@ -34,10 +34,11 @@ logger = get_logger(__name__)
 _BATCH = 1000
 _LOCK_TIMEOUT_MS = 2_000
 _STATEMENT_TIMEOUT_MS = 60_000
-# System settings (backend/system_defaults.yaml): (key, default, min, max). The minimum retention (3 days) is above
-# the maximum idle flush (48 h), so the context of a pair is never expired before its pending turns are flushed.
+# System settings (backend/system_defaults.yaml): (key, default, min, max).
 IDLE_FLUSH_HOURS = ("memory_idle_flush_hours", 1, 0, 48)
-CONTEXT_RETENTION_DAYS = ("memory_context_retention_days", 7, 3, 365)
+# 36500 (100 years) is an internal technical cap, not a usable range: above it Postgres's make_interval (int4 days)
+# or the timestamp subtraction can overflow/fail.
+CONTEXT_RETENTION_DAYS = ("memory_context_retention_days", 7, 0, 36500)
 
 
 def _setting(db, key: str, default: int, lo: int, hi: int) -> int:
