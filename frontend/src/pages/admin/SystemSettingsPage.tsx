@@ -178,7 +178,8 @@ function SystemSettingsPage() {
         <FormField
           id={setting.key}
           type="checkbox"
-          ariaLabel={settingDescription(setting)}
+          ariaLabel={setting.key}
+          ariaDescribedBy={`${setting.key}-desc`}
           checked={boolValue}
           onChange={(e) =>
             setEditingValues((prev) => ({
@@ -196,7 +197,8 @@ function SystemSettingsPage() {
         <FormField
           id={setting.key}
           type="number"
-          ariaLabel={settingDescription(setting)}
+          ariaLabel={setting.key}
+          ariaDescribedBy={`${setting.key}-desc`}
           value={currentValue}
           onChange={(e) =>
             setEditingValues((prev) => ({
@@ -214,7 +216,8 @@ function SystemSettingsPage() {
       <FormField
         id={setting.key}
         type="text"
-        ariaLabel={settingDescription(setting)}
+        ariaLabel={setting.key}
+        ariaDescribedBy={`${setting.key}-desc`}
         value={currentValue}
         onChange={(e) =>
           setEditingValues((prev) => ({
@@ -289,7 +292,7 @@ function SystemSettingsPage() {
                           {t(`systemSettingsPage.types.${setting.type}`, { defaultValue: setting.type })}
                         </span>
                       </div>
-                      <p className="mt-1.5 text-[13px] leading-relaxed text-fg-secondary dark:text-fg-secondary-dark">
+                      <p id={`${setting.key}-desc`} className="mt-1.5 text-[13px] leading-relaxed text-fg-secondary dark:text-fg-secondary-dark">
                         {settingDescription(setting)}
                       </p>
                     </div>
