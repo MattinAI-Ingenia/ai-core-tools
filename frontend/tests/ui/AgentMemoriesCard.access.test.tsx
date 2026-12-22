@@ -53,17 +53,17 @@ describe('AgentMemoriesCard access', () => {
 
     await user.selectOptions(select, 'write');
     expect(screen.queryByRole('textbox', { name: descriptionLabel })).not.toBeInTheDocument();
-    expect(screen.queryByLabelText('Memories recalled')).not.toBeInTheDocument();
-    expect(screen.getByLabelText('Extract every N turns')).toHaveValue(3);
+    expect(screen.queryByLabelText('Memories per lookup')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Save every N turns')).toHaveValue(3);
 
     await user.selectOptions(select, 'read');
-    expect(screen.queryByLabelText('Extract every N turns')).not.toBeInTheDocument();
-    expect(screen.getByLabelText('Memories recalled')).toHaveValue(7);
+    expect(screen.queryByLabelText('Save every N turns')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Memories per lookup')).toHaveValue(7);
 
     await user.selectOptions(select, 'read_write');
     expect(screen.getByRole('textbox', { name: descriptionLabel })).toHaveValue('Own team notes');
-    expect(screen.getByLabelText('Memories recalled')).toHaveValue(7);
-    expect(screen.getByLabelText('Extract every N turns')).toHaveValue(3);
+    expect(screen.getByLabelText('Memories per lookup')).toHaveValue(7);
+    expect(screen.getByLabelText('Save every N turns')).toHaveValue(3);
   });
 
   it('uses the memory default in the inherit label', () => {

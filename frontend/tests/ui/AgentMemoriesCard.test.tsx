@@ -117,14 +117,14 @@ describe('AgentMemoriesCard', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Team notes' }));
     expect(changes.at(-1)).toEqual([{ memory_id: 1, description: 'Own team notes' }]);
 
-    await user.type(screen.getByLabelText('Memories recalled'), '9');
+    await user.type(screen.getByLabelText('Memories per lookup'), '9');
     expect(changes.at(-1)).toEqual([{ memory_id: 1, description: 'Own team notes', recall_k: 9 }]);
-    await user.type(screen.getByLabelText('Extract every N turns'), '2');
+    await user.type(screen.getByLabelText('Save every N turns'), '2');
     expect(changes.at(-1)).toEqual([{ memory_id: 1, description: 'Own team notes', recall_k: 9, write_every_n_turns: 2 }]);
 
-    await user.clear(screen.getByLabelText('Memories recalled'));
+    await user.clear(screen.getByLabelText('Memories per lookup'));
     expect(changes.at(-1)).toEqual([{ memory_id: 1, description: 'Own team notes', recall_k: null, write_every_n_turns: 2 }]);
-    await user.clear(screen.getByLabelText('Extract every N turns'));
+    await user.clear(screen.getByLabelText('Save every N turns'));
     expect(changes.at(-1)).toEqual([{ memory_id: 1, description: 'Own team notes', recall_k: null, write_every_n_turns: null }]);
   });
 

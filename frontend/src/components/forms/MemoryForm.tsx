@@ -283,6 +283,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
           id="mem-recall-k"
           type="number"
           label={t('memoryForm.recallK')}
+          helpText={t('memoryForm.recallKHelp')}
           min={1}
           max={20}
           step={1}
@@ -296,6 +297,7 @@ function MemoryForm({ memory, appId, onSubmit, onCancel, onDirtyChange, readOnly
           id="mem-write-every"
           type="number"
           label={t('memoryForm.writeEvery')}
+          helpText={t('memoryForm.writeEveryHelp')}
           min={1}
           max={100}
           step={1}
