@@ -3746,6 +3746,10 @@
       "boolean": "Booleano",
       "integer": "Entero",
       "string": "Texto"
+    },
+    "descriptions": {
+      "memory_idle_flush_hours": "Horas sin actividad en una conversación tras las cuales sus turnos pendientes se convierten en recuerdos, aunque no se haya llegado al número de turnos de la memoria. También reintenta extracciones saltadas o fallidas. 0 = desactivado. Se aplica en el siguiente barrido horario.",
+      "memory_context_retention_days": "Días sin actividad tras los cuales se borran los turnos de contexto guardados para la siguiente extracción. Si es menor que el vaciado por inactividad, ese contexto se pierde antes. 0 = se borran en cada barrido. Se aplica en el siguiente barrido horario."
     }
   },
   "systemStatsPage": {
