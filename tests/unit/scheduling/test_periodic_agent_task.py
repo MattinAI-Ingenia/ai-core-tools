@@ -181,6 +181,54 @@ async def test_initialize_dbos_does_nothing_when_disabled(monkeypatch):
     assert module.dbos_running() is False
 
 
+@pytest.mark.asyncio
+async def test_initialize_dbos_registers_the_memory_sweep_queue_and_schedule(monkeypatch):
+    monkeypatch.setattr(module.initialize_dbos, "started", False, raising=False)
+    monkeypatch.setenv("DBOS_ENABLED", "true")
+    monkeypatch.setenv("SQLALCHEMY_DATABASE_URI", "postgresql://app@db/app")
+    monkeypatch.delenv("AICT_MEMORY_SWEEP_CRON", raising=False)
+    dbos = MagicMock()
+    dbos.register_queue_async = AsyncMock()
+    db = MagicMock()
+    db.query.return_value.filter.return_value.all.return_value = []
+    with patch.object(module, "DBOS", dbos), patch.object(module, "SessionLocal", return_value=db):
+        assert await module.initialize_dbos() is True
+
+    dbos.register_queue_async.assert_any_await("memory-sweep", global_concurrency=1)
+    schedules = dbos.apply_schedules.call_args.args[0]
+    memory_entry = next(s for s in schedules if s["schedule_name"] == "memory-buffer-sweep")
+    from scheduling.memory_sweep import memory_sweep_workflow
+    assert memory_entry["workflow_fn"] is memory_sweep_workflow
+    assert memory_entry["queue_name"] == "memory-sweep"
+    assert memory_entry["cron_timezone"] == "UTC"
+    assert memory_entry["context"] is None
+    assert memory_entry["schedule"] == "0 * * * *"
+    dbos.resume_schedule.assert_any_call("memory-buffer-sweep")
+
+
+@pytest.mark.asyncio
+async def test_initialize_dbos_falls_back_to_the_default_cron_when_dbos_rejects_it(monkeypatch):
+    # tools.memory.settings.memory_sweep_cron()'s own check can still pass a value DBOS's stricter
+    # validation rejects (e.g. a descending range); apply_schedules() must not take startup down with it.
+    monkeypatch.setattr(module.initialize_dbos, "started", False, raising=False)
+    monkeypatch.setenv("DBOS_ENABLED", "true")
+    monkeypatch.setenv("SQLALCHEMY_DATABASE_URI", "postgresql://app@db/app")
+    monkeypatch.setenv("AICT_MEMORY_SWEEP_CRON", "0 22-6 * * *")
+    dbos = MagicMock()
+    dbos.register_queue_async = AsyncMock()
+    dbos.apply_schedules.side_effect = [None, RuntimeError("DBOS: invalid cron schedule"), None]
+    db = MagicMock()
+    db.query.return_value.filter.return_value.all.return_value = []
+    with patch.object(module, "DBOS", dbos), patch.object(module, "SessionLocal", return_value=db):
+        assert await module.initialize_dbos() is True
+
+    assert dbos.apply_schedules.call_count == 3  # reconciler, rejected memory cron, retry with the default
+    retried_entry = dbos.apply_schedules.call_args_list[-1].args[0][0]
+    assert retried_entry["schedule_name"] == "memory-buffer-sweep"
+    assert retried_entry["schedule"] == "0 * * * *"
+    dbos.resume_schedule.assert_any_call("memory-buffer-sweep")
+
+
 def _retired_error():
     from utils.service_lifecycle import ServiceRetiredError
 

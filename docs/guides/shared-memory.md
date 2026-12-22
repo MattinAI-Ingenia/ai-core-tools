@@ -179,18 +179,28 @@ A memory **reset does not** delete them (deliberate): retention does, later.
 
 #### Buffer timers
 
+How often the sweep runs and what it does are configured in different places:
+
+| Question | Where | Takes effect |
+|---|---|---|
+| How often does the sweep run? | `AICT_MEMORY_SWEEP_CRON` (environment variable, UTC cron, default `0 * * * *`) | After recreating the backend |
+| Which idle conversations are extracted? | `memory_idle_flush_hours` (System settings page, stored in the database) | Next sweep, no restart |
+| Which context rows are deleted? | `memory_context_retention_days` (System settings page, stored in the database) | Next sweep, no restart |
+
+Example with the defaults: a sweep runs every hour on the hour, never at startup (backend started at 10:20 -> first sweep at 11:00). Each sweep extracts the pending turns of conversations idle for more than 1 hour and deletes the context rows of those idle for more than 7 days. It never deletes facts already stored in a memory.
+
 Two global system settings, the same for every memory and agent (they are buffer housekeeping, not agent behaviour). An omniadmin changes them on the **System settings** page (category "Agent memory"); an `AICT_SYSTEM_*` environment variable overrides the page, and `backend/system_defaults.yaml` holds the defaults.
 
 | System setting | Env override | Range | Default | Effect |
 |---|---|---|---|---|
 | `memory_idle_flush_hours` | `AICT_SYSTEM_MEMORY_IDLE_FLUSH_HOURS` | 0-48 | 1 | Hours without activity before pending turns are extracted. 0 = off |
-| `memory_context_retention_days` | `AICT_SYSTEM_MEMORY_CONTEXT_RETENTION_DAYS` | 3-365 | 7 | Days without activity before context rows are deleted |
+| `memory_context_retention_days` | `AICT_SYSTEM_MEMORY_CONTEXT_RETENTION_DAYS` | 0-36500 | 7 | Days without activity before context rows are deleted. 0 = deleted on every sweep |
 
-The sweep reads both at its start, so a change applies at the next sweep; nothing is deleted or extracted at save time. A value outside its range is clamped (WARNING in the log); an unreadable one falls back to the default. The minimum retention (3 days) is above the maximum flush (48 h), so the context of a pair is not expired before its pending turns are flushed.
+The sweep reads both at its start, so a change applies at the next sweep; nothing is deleted or extracted at save time. A value outside its range is clamped (WARNING in the log); an unreadable one falls back to the default. 36500 (100 years) is an internal technical cap, not a usable range — Postgres's `make_interval` (`int4` days) or the timestamp subtraction can overflow/fail above it. A retention lower than the idle flush hours loses the context of a pair before its pending turns are flushed; nothing stops that combination.
 
 #### Buffer sweep
 
-One background worker (`backend/services/memory_sweep_worker.py`, started in the app lifespan) sweeps the buffer at startup and then every `AICT_MEMORY_SWEEP_INTERVAL_SECONDS` (3600), counted from the end of the previous sweep. Granularity is therefore hourly: a 1 h flush can take about 2 h.
+The sweep (`backend/services/memory_sweep_worker.py`) is a DBOS schedule, `memory-buffer-sweep` (`backend/scheduling/memory_sweep.py`), not a loop in the uvicorn process: it does not run at startup, and it fires on the cron in `AICT_MEMORY_SWEEP_CRON` (default `0 * * * *`, hourly). With `DBOS_ENABLED=false` (e.g. tests) nothing sweeps at all — no retention, no idle flush; per-turn extraction keeps working.
 
 **Last activity** of a (conversation, memory) pair is the newest `create_date` of its buffer rows (pending, paused and context), on the database clock. There is no index: each phase runs one aggregate query.
 
@@ -211,9 +221,9 @@ Retention deletes in batches of 1000 (`FOR UPDATE SKIP LOCKED`), each in its own
 
 Every eligible pair is processed on every sweep, with no cap, grouped by conversation and oldest first. Each conversation runs the normal extraction with the threshold set to 1 for its eligible memories (the others keep N), one batch per pair and sweep.
 
-**Pool sharing.** Sweep extractions count toward `AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS`. With a bound above 1 the sweep always leaves one slot to turns; with 1 it uses the only slot when it is free. The sweep waits for a slot (a turn trigger still skips with `saturated`) and waits for its own extractions before releasing the lock, for 15 minutes at most in all. After that it starts no more extractions and releases the lock. This holds even if an LLM never answers: a provider that trickles bytes never hits the client's read timeout. Extractions still running keep their thread and their per-pair lease. The pairs it did not reach wait for the next sweep.
+**Pool sharing.** Sweep extractions count toward `AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS`. With a bound above 1 the sweep always leaves one slot to turns; with 1 it uses the only slot when it is free. The sweep waits for a slot (a turn trigger still skips with `saturated`) and waits for its own extractions to finish, for 15 minutes at most in all. After that it starts no more extractions and ends. This holds even if an LLM never answers: a provider that trickles bytes never hits the client's read timeout. Extractions still running keep their thread and their per-pair lease. The pairs it did not reach wait for the next sweep.
 
-**Lock.** A session advisory lock (`pg_try_advisory_lock`, dedicated connection, no open transaction) lets one replica or worker sweep at a time. PostgreSQL releases it if the process dies. The replica that sweeps uses 2 extra database connections while it sweeps (the lock and the sweep session); its extractions use the usual ones.
+**Concurrency.** The `memory-sweep` DBOS queue (`global_concurrency=1`) normally lets one sweep run at a time across every replica (not a strict mutex across a worker restart, see [Known limits](#known-limits)); per-(conversation, memory) extraction leases and the retention's `SKIP LOCKED` keep that safe regardless. There is no separate advisory lock for the sweep itself.
 
 **Logs.** One INFO line per sweep, `memory sweep: flushed=<conversations> expired_rows=<n> idle_flush_hours=<h> context_retention_days=<d> duration_ms=<n>` (the settings that sweep applied), and `trigger=turn|idle` on every `memory extraction:` line. A failed phase logs a WARNING with the exception class name only. Batches already committed still count in `expired_rows` if a later one fails.
 
@@ -235,13 +245,14 @@ Every eligible pair is processed on every sweep, with no cap, grouped by convers
 
 ## Known limits
 
-- Sweep granularity is hourly: a 1 h idle flush can take about 2 h.
+- The timers are only checked when the sweep runs: with the default hourly cron, a 1 h idle flush can take about 2 h.
 - A pair that always fails transiently is retried on every sweep (up to 2 LLM calls per pair and sweep; rows are capped at 200 and the batch is `max(N, 20)`). Setting `memory_idle_flush_hours` to 0 stops it, for every memory.
 - The timers are global: they cannot differ per memory or per agent.
 - A pair with a retired service is re-checked on every sweep (cheap, no LLM call).
 - Every sweep phase, and every retention batch, runs the buffer aggregate (no index, bounded table). Fine in steady state; a large first-deploy backlog of expired context takes many batches.
 - The first deploy flushes the backlog of every idle conversation with pending turns (an LLM cost, once).
-- The sweep holds its lock connection for the whole sweep, including the LLM-bound flush.
+- The `memory-sweep` queue's `global_concurrency=1` is not a strict mutex across a worker restart (DBOS can briefly re-enqueue a run that is still active elsewhere); per-pair leases and retention's `SKIP LOCKED` keep that safe, at the cost of some duplicated scan work.
+- A process killed mid-sweep, in a deployment that also changes `APP_VERSION` before it restarts, can leave an orphaned `PENDING` row on the `memory-sweep` queue that never clears (DBOS only recovers rows of the current app version), blocking every later sweep. Cancel it by hand (DBOS queue tooling) if this happens; this repo's own deployment does not set `APP_VERSION`, so it is not exposed to this.
 - With `AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS=1` the sweep and the turn trigger compete for the single slot.
 - A turn that arrives between the sweep query and the extraction can make a pair be extracted once below N (accepted).
 - On shutdown, queued extractions are dropped and running ones keep their thread until their LLM call returns.

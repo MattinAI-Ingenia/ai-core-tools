@@ -3770,6 +3770,10 @@
       "boolean": "Boolean",
       "integer": "Integer",
       "string": "String"
+    },
+    "descriptions": {
+      "memory_idle_flush_hours": "Hours without activity in a conversation before its pending turns are turned into memories, even if the memory's turn count hasn't been reached. Also retries extractions that were skipped or failed. 0 = disabled. Applied on the next sweep.",
+      "memory_context_retention_days": "Days without activity before the context turns kept for the next extraction are deleted. If this is lower than the idle flush hours, that context is lost first. 0 = deleted on every sweep. Applied on the next sweep."
     }
   },
   "systemStatsPage": {

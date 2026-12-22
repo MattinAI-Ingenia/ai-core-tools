@@ -184,9 +184,6 @@ async def lifespan(app: FastAPI):
         from services.hitl_expiry_worker import start_hitl_expiry_worker
         app.state.hitl_expiry_task = start_hitl_expiry_worker()
 
-        from services.memory_sweep_worker import start_memory_sweep_worker
-        app.state.memory_sweep_task = start_memory_sweep_worker()
-
         print("✅ Application startup complete")
     except Exception as e:
         logger.error(f"❌ Error during startup: {e}", exc_info=True)
@@ -221,12 +218,6 @@ async def lifespan(app: FastAPI):
                 await stop_file_cleanup_worker(file_cleanup_task)
         except Exception as exc:
             logger.warning("File cleanup worker shutdown failed: %s", exc, exc_info=True)
-
-        try:
-            from services.memory_sweep_worker import stop_memory_sweep_worker
-            await stop_memory_sweep_worker(getattr(app.state, 'memory_sweep_task', None))
-        except Exception as exc:
-            logger.warning("Memory sweep worker shutdown failed: %s", exc, exc_info=True)
 
         try:
             from services.memory_write_service import shutdown_extraction_executor

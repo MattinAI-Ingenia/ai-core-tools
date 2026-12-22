@@ -115,6 +115,12 @@ function SystemSettingsPage() {
     });
   }, []);
 
+  const settingDescription = useCallback(
+    (setting: SystemSetting) =>
+      t(`systemSettingsPage.descriptions.${setting.key}`, { defaultValue: setting.description || setting.key }),
+    [t],
+  );
+
   async function handleSaveSetting(setting: SystemSetting) {
     const newValue = editingValues[setting.key];
     if (!validateValue(newValue, setting.type)) {
@@ -172,7 +178,8 @@ function SystemSettingsPage() {
         <FormField
           id={setting.key}
           type="checkbox"
-          ariaLabel={setting.description || setting.key}
+          ariaLabel={setting.key}
+          ariaDescribedBy={`${setting.key}-desc`}
           checked={boolValue}
           onChange={(e) =>
             setEditingValues((prev) => ({
@@ -190,7 +197,8 @@ function SystemSettingsPage() {
         <FormField
           id={setting.key}
           type="number"
-          ariaLabel={setting.description || setting.key}
+          ariaLabel={setting.key}
+          ariaDescribedBy={`${setting.key}-desc`}
           value={currentValue}
           onChange={(e) =>
             setEditingValues((prev) => ({
@@ -208,7 +216,8 @@ function SystemSettingsPage() {
       <FormField
         id={setting.key}
         type="text"
-        ariaLabel={setting.description || setting.key}
+        ariaLabel={setting.key}
+        ariaDescribedBy={`${setting.key}-desc`}
         value={currentValue}
         onChange={(e) =>
           setEditingValues((prev) => ({
@@ -283,8 +292,8 @@ function SystemSettingsPage() {
                           {t(`systemSettingsPage.types.${setting.type}`, { defaultValue: setting.type })}
                         </span>
                       </div>
-                      <p className="mt-1.5 text-[13px] leading-relaxed text-fg-secondary dark:text-fg-secondary-dark">
-                        {setting.description || setting.key}
+                      <p id={`${setting.key}-desc`} className="mt-1.5 text-[13px] leading-relaxed text-fg-secondary dark:text-fg-secondary-dark">
+                        {settingDescription(setting)}
                       </p>
                     </div>
 
