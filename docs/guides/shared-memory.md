@@ -177,6 +177,16 @@ A memory **reset does not** delete them (deliberate): retention does, later.
 
 #### Buffer timers
 
+How often the sweep runs and what it does are configured in different places:
+
+| Question | Where | Takes effect |
+|---|---|---|
+| How often does the sweep run? | `AICT_MEMORY_SWEEP_CRON` (environment variable, UTC cron, default `0 * * * *`) | After recreating the backend |
+| Which idle conversations are extracted? | `memory_idle_flush_hours` (System settings page, stored in the database) | Next sweep, no restart |
+| Which context rows are deleted? | `memory_context_retention_days` (System settings page, stored in the database) | Next sweep, no restart |
+
+Example with the defaults: a sweep runs every hour on the hour, never at startup (backend started at 10:20 -> first sweep at 11:00). Each sweep extracts the pending turns of conversations idle for more than 1 hour and deletes the context rows of those idle for more than 7 days. It never deletes facts already stored in a memory.
+
 Two global system settings, the same for every memory and agent (they are buffer housekeeping, not agent behaviour). An omniadmin changes them on the **System settings** page (category "Agent memory"); an `AICT_SYSTEM_*` environment variable overrides the page, and `backend/system_defaults.yaml` holds the defaults.
 
 | System setting | Env override | Range | Default | Effect |
@@ -229,7 +239,7 @@ Every eligible pair is processed on every sweep, with no cap, grouped by convers
 
 ## Known limits
 
-- Sweep granularity is hourly: a 1 h idle flush can take about 2 h.
+- The timers are only checked when the sweep runs: with the default hourly cron, a 1 h idle flush can take about 2 h.
 - A pair that always fails transiently is retried on every sweep (up to 2 LLM calls per pair and sweep; rows are capped at 200 and the batch is `max(N, 20)`). Setting `memory_idle_flush_hours` to 0 stops it, for every memory.
 - The timers are global: they cannot differ per memory or per agent.
 - A pair with a retired service is re-checked on every sweep (cheap, no LLM call).
