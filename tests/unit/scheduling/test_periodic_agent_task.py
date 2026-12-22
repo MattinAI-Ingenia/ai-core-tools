@@ -183,7 +183,7 @@ async def test_initialize_dbos_does_nothing_when_disabled(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_initialize_dbos_registers_the_memory_sweep_queue_and_schedule(monkeypatch):
-    monkeypatch.setattr(module.initialize_dbos, "started", False)
+    monkeypatch.setattr(module.initialize_dbos, "started", False, raising=False)
     monkeypatch.setenv("DBOS_ENABLED", "true")
     monkeypatch.setenv("SQLALCHEMY_DATABASE_URI", "postgresql://app@db/app")
     monkeypatch.delenv("AICT_MEMORY_SWEEP_CRON", raising=False)
@@ -210,7 +210,7 @@ async def test_initialize_dbos_registers_the_memory_sweep_queue_and_schedule(mon
 async def test_initialize_dbos_falls_back_to_the_default_cron_when_dbos_rejects_it(monkeypatch):
     # tools.memory.settings.memory_sweep_cron()'s own check can still pass a value DBOS's stricter
     # validation rejects (e.g. a descending range); apply_schedules() must not take startup down with it.
-    monkeypatch.setattr(module.initialize_dbos, "started", False)
+    monkeypatch.setattr(module.initialize_dbos, "started", False, raising=False)
     monkeypatch.setenv("DBOS_ENABLED", "true")
     monkeypatch.setenv("SQLALCHEMY_DATABASE_URI", "postgresql://app@db/app")
     monkeypatch.setenv("AICT_MEMORY_SWEEP_CRON", "0 22-6 * * *")
