@@ -6,14 +6,13 @@ restricts the flush to the test's own conversations, so no other test's rows rea
 """
 import asyncio
 import logging
-import threading
 import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select
 
-from db.database import SessionLocal, engine
+from db.database import SessionLocal
 from models.agent import Agent
 from models.ai_service import AIService
 from models.conversation import Conversation
@@ -22,7 +21,6 @@ from models.system_setting import SystemSetting
 from repositories.memory_repository import MemoryRepository
 from services import memory_sweep_worker
 from services import memory_write_service as mws
-from services.memory_sweep_worker import SWEEP_LOCK_KEY
 from tests.integration.services.test_memory_write_service import (  # noqa: F401  (fixtures are used by name)
     SENTINEL, FakeLLM, _add, _context, _ctx, _propagate_logs, _resolved, _rows, _unprocessed, _update, fakes, world,
 )
@@ -135,7 +133,7 @@ def _clean_executor():
     mws.shutdown_extraction_executor()
 
 
-def test_sweep_queries_run_and_lock_is_released(test_engine, no_flush):
+def test_sweep_queries_run(test_engine, no_flush):
     s = SessionLocal()
     try:
         assert isinstance(MemoryRepository.list_idle_flush_candidates(s, 1), list)
@@ -146,10 +144,6 @@ def test_sweep_queries_run_and_lock_is_released(test_engine, no_flush):
         s.close()
 
     assert asyncio.run(memory_sweep_worker.sweep_once()) is True
-
-    lock = MemoryRepository.try_session_lock(engine, SWEEP_LOCK_KEY)
-    assert lock is not None
-    MemoryRepository.release_session_lock(lock, SWEEP_LOCK_KEY)
 
 
 # ---- retention ---------------------------------------------------------------------------------
@@ -370,64 +364,6 @@ def test_full_sweep_flushes_and_logs_one_line(world, fakes, kill_switch_on, monk
     assert fakes.store.all_facts() == ["likes tea"] and _unprocessed(w, w.m3) == []
     assert caplog.text.count("memory sweep: flushed=1") == 1 and caplog.text.count("memory sweep:") == 1
     assert "reason=written trigger=idle" in caplog.text
-
-
-# ---- sweep lock and shutdown ---------------------------------------------------------------------
-
-def test_sweep_does_nothing_while_another_process_holds_the_lock(world, no_flush, caplog):  # AC-7
-    w = world
-    _seed(w.conv, w.m3, ctx=2, age=10 * DAY)
-    lock = MemoryRepository.try_session_lock(engine, SWEEP_LOCK_KEY)
-    try:
-        assert lock is not None
-        with caplog.at_level(logging.INFO):
-            assert asyncio.run(memory_sweep_worker.sweep_once()) is False
-    finally:
-        if lock is not None:
-            MemoryRepository.release_session_lock(lock, SWEEP_LOCK_KEY)
-    assert len(_context(w, w.m3)) == 2 and "memory sweep:" not in caplog.text
-
-
-def test_lock_holder_is_idle_while_the_sweep_works(test_engine, no_flush, monkeypatch):  # AC-8
-    sql = text("SELECT a.state FROM pg_locks l JOIN pg_stat_activity a USING (pid) "
-               "WHERE l.locktype = 'advisory' AND l.classid = :hi AND l.objid = :lo AND l.objsubid = 1")
-    states = []
-
-    def peek(_days):
-        s = SessionLocal()
-        try:
-            states.extend(s.execute(sql, {"hi": SWEEP_LOCK_KEY >> 32, "lo": SWEEP_LOCK_KEY & 0xFFFFFFFF}).scalars())
-        finally:
-            s.close()
-        return 0
-
-    monkeypatch.setattr(memory_sweep_worker, "_expire_batch", peek)
-    assert asyncio.run(memory_sweep_worker.sweep_once()) is True
-    assert states == ["idle"]
-
-
-def test_stopping_the_worker_mid_sweep_releases_the_lock(test_engine, no_flush, monkeypatch):  # AC-9
-    started = threading.Event()
-
-    def slow_batch(_days):
-        started.set()
-        time.sleep(0.5)
-        return 0
-
-    monkeypatch.setattr(memory_sweep_worker, "_expire_batch", slow_batch)
-
-    async def go():
-        task = memory_sweep_worker.start_memory_sweep_worker()
-        assert await asyncio.to_thread(started.wait, 10)
-        await memory_sweep_worker.stop_memory_sweep_worker(task)
-        return await asyncio.to_thread(MemoryRepository.try_session_lock, engine, SWEEP_LOCK_KEY)
-
-    lock = asyncio.run(go())
-    try:
-        assert lock is not None
-    finally:
-        if lock is not None:
-            MemoryRepository.release_session_lock(lock, SWEEP_LOCK_KEY)
 
 
 # ---- 200-row cap ---------------------------------------------------------------------------------

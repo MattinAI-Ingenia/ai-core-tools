@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Optional
 
 import yaml
+from croniter import croniter
 
 from utils.logger import get_logger
 
@@ -73,9 +74,17 @@ def max_concurrent_extractions() -> int:
     return _env_int("AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS", 4)
 
 
-def memory_sweep_interval_seconds() -> int:
-    """AICT_MEMORY_SWEEP_INTERVAL_SECONDS (default 3600): pause between two buffer sweeps, counted from the end of the previous one."""
-    return _env_int("AICT_MEMORY_SWEEP_INTERVAL_SECONDS", 3600)
+def memory_sweep_cron() -> str:
+    """AICT_MEMORY_SWEEP_CRON (default hourly, "0 * * * *"): cron schedule of the memory buffer sweep DBOS workflow.
+    An invalid expression must not fail application startup: WARNING and the default."""
+    default = "0 * * * *"
+    raw = os.getenv("AICT_MEMORY_SWEEP_CRON", "").strip()
+    if not raw:
+        return default
+    if croniter.is_valid(raw):
+        return raw
+    logger.warning("memory settings: invalid AICT_MEMORY_SWEEP_CRON %r, using default %r", raw, default)
+    return default
 
 
 # Used only if system_defaults.yaml is unreadable.

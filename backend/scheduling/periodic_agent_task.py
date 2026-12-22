@@ -328,16 +328,30 @@ async def initialize_dbos() -> bool:
         global_concurrency=int(os.getenv("AICT_OUTPUT_DELIVERY_CONCURRENCY", "10")),
     )
     await DBOS.register_queue_async("output-delivery-reconciler", global_concurrency=1)
+    await DBOS.register_queue_async("memory-sweep", global_concurrency=1)
     from scheduling.output_delivery import output_delivery_reconciler
-    DBOS.apply_schedules([{
-        "schedule_name": "output-delivery-reconciler",
-        "workflow_fn": output_delivery_reconciler,
-        "schedule": "* * * * *",
-        "cron_timezone": "UTC",
-        "context": None,
-        "queue_name": "output-delivery-reconciler",
-    }])
+    from scheduling.memory_sweep import memory_sweep_workflow
+    from tools.memory.settings import memory_sweep_cron
+    DBOS.apply_schedules([
+        {
+            "schedule_name": "output-delivery-reconciler",
+            "workflow_fn": output_delivery_reconciler,
+            "schedule": "* * * * *",
+            "cron_timezone": "UTC",
+            "context": None,
+            "queue_name": "output-delivery-reconciler",
+        },
+        {
+            "schedule_name": "memory-buffer-sweep",
+            "workflow_fn": memory_sweep_workflow,
+            "schedule": memory_sweep_cron(),
+            "cron_timezone": "UTC",
+            "context": None,
+            "queue_name": "memory-sweep",
+        },
+    ])
     DBOS.resume_schedule("output-delivery-reconciler")
+    DBOS.resume_schedule("memory-buffer-sweep")
     # Reconcile application-active schedules with DBOS after a restart. DBOS
     # persists a paused state, while the application row can still be active.
     db = SessionLocal()

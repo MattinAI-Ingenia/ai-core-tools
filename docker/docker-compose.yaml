@@ -103,12 +103,13 @@ services:
       HITL_MAX_APPROVAL_TTL_SECONDS: ${HITL_MAX_APPROVAL_TTL_SECONDS:-604800}
       HITL_EXPIRY_SWEEP_SECONDS: ${HITL_EXPIRY_SWEEP_SECONDS:-60}
       # Shared agent memory: kill switch, facts and chars per fact, simultaneous background extractions,
-      # seconds between buffer sweeps (inactive context deletion + idle extraction).
+      # cron of the buffer sweep (inactive context deletion + idle extraction) -- a DBOS schedule, not a
+      # loop: no sweep at startup, none at all with DBOS_ENABLED=false.
       AICT_AGENT_MEMORY_ENABLED: ${AICT_AGENT_MEMORY_ENABLED:-true}
       AICT_MEMORY_MAX_FACTS_PER_EXTRACTION: ${AICT_MEMORY_MAX_FACTS_PER_EXTRACTION:-20}
       AICT_MEMORY_MAX_CHARS_PER_FACT: ${AICT_MEMORY_MAX_CHARS_PER_FACT:-500}
       AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS: ${AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS:-4}
-      AICT_MEMORY_SWEEP_INTERVAL_SECONDS: ${AICT_MEMORY_SWEEP_INTERVAL_SECONDS:-3600}
+      AICT_MEMORY_SWEEP_CRON: "${AICT_MEMORY_SWEEP_CRON:-0 * * * *}"
 
       # ----------------------------------------------------------------------
       # Pool de procesos uvicorn (ver docker/.env.example para la explicación

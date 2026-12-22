@@ -182,13 +182,13 @@ Two global system settings, the same for every memory and agent (they are buffer
 | System setting | Env override | Range | Default | Effect |
 |---|---|---|---|---|
 | `memory_idle_flush_hours` | `AICT_SYSTEM_MEMORY_IDLE_FLUSH_HOURS` | 0-48 | 1 | Hours without activity before pending turns are extracted. 0 = off |
-| `memory_context_retention_days` | `AICT_SYSTEM_MEMORY_CONTEXT_RETENTION_DAYS` | 3-365 | 7 | Days without activity before context rows are deleted |
+| `memory_context_retention_days` | `AICT_SYSTEM_MEMORY_CONTEXT_RETENTION_DAYS` | 0-36500 | 7 | Days without activity before context rows are deleted. 0 = deleted on every sweep |
 
-The sweep reads both at its start, so a change applies at the next sweep; nothing is deleted or extracted at save time. A value outside its range is clamped (WARNING in the log); an unreadable one falls back to the default. The minimum retention (3 days) is above the maximum flush (48 h), so the context of a pair is not expired before its pending turns are flushed.
+The sweep reads both at its start, so a change applies at the next sweep; nothing is deleted or extracted at save time. A value outside its range is clamped (WARNING in the log); an unreadable one falls back to the default. 36500 (100 years) is an internal technical cap, not a usable range — Postgres's `make_interval` (`int4` days) or the timestamp subtraction can overflow/fail above it. A retention lower than the idle flush hours loses the context of a pair before its pending turns are flushed; nothing stops that combination.
 
 #### Buffer sweep
 
-One background worker (`backend/services/memory_sweep_worker.py`, started in the app lifespan) sweeps the buffer at startup and then every `AICT_MEMORY_SWEEP_INTERVAL_SECONDS` (3600), counted from the end of the previous sweep. Granularity is therefore hourly: a 1 h flush can take about 2 h.
+The sweep (`backend/services/memory_sweep_worker.py`) is a DBOS schedule, `memory-buffer-sweep` (`backend/scheduling/memory_sweep.py`), not a loop in the uvicorn process: it does not run at startup, and it fires on the cron in `AICT_MEMORY_SWEEP_CRON` (default `0 * * * *`, hourly). With `DBOS_ENABLED=false` (e.g. tests) nothing sweeps at all — no retention, no idle flush; per-turn extraction keeps working.
 
 **Last activity** of a (conversation, memory) pair is the newest `create_date` of its buffer rows (pending, paused and context), on the database clock. There is no index: each phase runs one aggregate query.
 
@@ -209,9 +209,9 @@ Retention deletes in batches of 1000 (`FOR UPDATE SKIP LOCKED`), each in its own
 
 Every eligible pair is processed on every sweep, with no cap, grouped by conversation and oldest first. Each conversation runs the normal extraction with the threshold set to 1 for its eligible memories (the others keep N), one batch per pair and sweep.
 
-**Pool sharing.** Sweep extractions count toward `AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS`. With a bound above 1 the sweep always leaves one slot to turns; with 1 it uses the only slot when it is free. The sweep waits for a slot (a turn trigger still skips with `saturated`) and waits for its own extractions before releasing the lock, for 15 minutes at most in all. After that it starts no more extractions and releases the lock. This holds even if an LLM never answers: a provider that trickles bytes never hits the client's read timeout. Extractions still running keep their thread and their per-pair lease. The pairs it did not reach wait for the next sweep.
+**Pool sharing.** Sweep extractions count toward `AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS`. With a bound above 1 the sweep always leaves one slot to turns; with 1 it uses the only slot when it is free. The sweep waits for a slot (a turn trigger still skips with `saturated`) and waits for its own extractions to finish, for 15 minutes at most in all. After that it starts no more extractions and ends. This holds even if an LLM never answers: a provider that trickles bytes never hits the client's read timeout. Extractions still running keep their thread and their per-pair lease. The pairs it did not reach wait for the next sweep.
 
-**Lock.** A session advisory lock (`pg_try_advisory_lock`, dedicated connection, no open transaction) lets one replica or worker sweep at a time. PostgreSQL releases it if the process dies. The replica that sweeps uses 2 extra database connections while it sweeps (the lock and the sweep session); its extractions use the usual ones.
+**Concurrency.** The `memory-sweep` DBOS queue (`global_concurrency=1`) lets one sweep run at a time across every replica; per-(conversation, memory) extraction leases and the retention's `SKIP LOCKED` cover the rest. There is no separate advisory lock for the sweep itself.
 
 **Logs.** One INFO line per sweep, `memory sweep: flushed=<conversations> expired_rows=<n> idle_flush_hours=<h> context_retention_days=<d> duration_ms=<n>` (the settings that sweep applied), and `trigger=turn|idle` on every `memory extraction:` line. A failed phase logs a WARNING with the exception class name only. Batches already committed still count in `expired_rows` if a later one fails.
 

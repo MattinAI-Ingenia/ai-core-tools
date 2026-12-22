@@ -62,19 +62,20 @@ def test_effective_access_table(access, default, effective, read, write):
     assert settings.can_write(got) is write
 
 
-def test_sweep_interval_default_and_invalid(monkeypatch, caplog):  # AC-9 (settings)
+def test_sweep_cron_default_and_custom(monkeypatch):
+    monkeypatch.delenv("AICT_MEMORY_SWEEP_CRON", raising=False)
+    assert settings.memory_sweep_cron() == "0 * * * *"
+    monkeypatch.setenv("AICT_MEMORY_SWEEP_CRON", "*/15 * * * *")
+    assert settings.memory_sweep_cron() == "*/15 * * * *"
+
+
+def test_sweep_cron_invalid_falls_back_to_default_with_a_warning(monkeypatch, caplog):
     import logging
     monkeypatch.setattr(logging.getLogger("tools.memory.settings"), "propagate", True)
-    monkeypatch.delenv("AICT_MEMORY_SWEEP_INTERVAL_SECONDS", raising=False)
-    assert settings.memory_sweep_interval_seconds() == 3600
-    monkeypatch.setenv("AICT_MEMORY_SWEEP_INTERVAL_SECONDS", "120")
-    assert settings.memory_sweep_interval_seconds() == 120
-    for bad in ("abc", "0"):
-        caplog.clear()
-        monkeypatch.setenv("AICT_MEMORY_SWEEP_INTERVAL_SECONDS", bad)
-        with caplog.at_level(logging.WARNING, logger="tools.memory.settings"):
-            assert settings.memory_sweep_interval_seconds() == 3600
-        assert "AICT_MEMORY_SWEEP_INTERVAL_SECONDS" in caplog.text
+    monkeypatch.setenv("AICT_MEMORY_SWEEP_CRON", "not a cron")
+    with caplog.at_level(logging.WARNING, logger="tools.memory.settings"):
+        assert settings.memory_sweep_cron() == "0 * * * *"
+    assert "AICT_MEMORY_SWEEP_CRON" in caplog.text
 
 
 def test_write_access_values():
