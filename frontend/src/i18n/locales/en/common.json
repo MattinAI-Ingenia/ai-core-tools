@@ -681,12 +681,12 @@
     "capStrategies": {
       "oldest": "Delete the oldest",
       "least_useful": "Delete the least useful",
-      "least_recalled": "Delete the least useful and least recalled"
+      "least_recalled": "Delete the least useful and least consulted"
     },
     "capStrategyHelp": {
-      "oldest": "Deletes the memories said or confirmed longest ago. No extra model call.",
-      "least_useful": "Deletes the memories with the lowest usefulness first and, among equals, the oldest. The model scores each memory when it extracts it, with no extra calls.",
-      "least_recalled": "Deletes the memories with the lowest usefulness first and, among equals, the ones agents have recalled the fewest times. Only what the recall tools return counts."
+      "oldest": "Deletes the memories that have gone longest without being mentioned or confirmed. Never deletes the ones that just came in.",
+      "least_useful": "The model gives each memory a usefulness score from 1 to 5 based on this memory's description. Deletes the lowest scores first and, on a tie, the oldest. A new memory with a low score can be deleted too.",
+      "least_recalled": "Deletes the lowest usefulness scores first. On a tie, the ones agents have consulted the fewest times, then the oldest. Memories that just came in are not deleted by that same write."
     },
     "capAdminOnly": "Only an administrator can turn on or lower the memory limit.",
     "immutableHelp": "This cannot be changed after the memory is created.",

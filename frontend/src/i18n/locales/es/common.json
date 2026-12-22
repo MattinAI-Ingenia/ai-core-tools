@@ -681,12 +681,12 @@
     "capStrategies": {
       "oldest": "Borrar los más antiguos",
       "least_useful": "Borrar los menos útiles",
-      "least_recalled": "Borrar los menos útiles y menos recuperados"
+      "least_recalled": "Borrar los menos útiles y menos consultados"
     },
     "capStrategyHelp": {
-      "oldest": "Borra los recuerdos dichos o confirmados hace más tiempo. Sin llamadas extra al modelo.",
-      "least_useful": "Borra primero los recuerdos de menor utilidad y, a igual utilidad, los más antiguos. La puntuación la pone el modelo al extraer, sin llamadas extra.",
-      "least_recalled": "Borra primero los recuerdos de menor utilidad y, a igual utilidad, los que menos veces ha recuperado un agente. Solo cuenta lo que devuelven las herramientas de recall."
+      "oldest": "Borra los recuerdos que llevan más tiempo sin mencionarse ni confirmarse. Nunca borra los que acaban de entrar.",
+      "least_useful": "El modelo da a cada recuerdo una nota de utilidad del 1 al 5 según la descripción de esta memoria. Borra primero los de nota más baja y, si empatan, los más antiguos. Un recuerdo nuevo con nota baja también puede borrarse.",
+      "least_recalled": "Borra primero los de nota de utilidad más baja. Si empatan, los que los agentes han consultado menos veces, y después los más antiguos. Los recuerdos recién entrados no se borran en esa misma escritura."
     },
     "capAdminOnly": "Solo un administrador puede activar o bajar el límite de recuerdos.",
     "immutableHelp": "No se puede cambiar una vez creada la memoria.",
