@@ -9,15 +9,19 @@ Each active memory carries the effective access of its agent link (``access``; N
 ``Memory.default_access``). Only memories with effective read get ``recall_<slug>`` and appear in the prompt hint;
 those with effective write are the ones the turn buffer of the write path uses.
 
+Each ``recall_*`` call adds 1 to ``metadata.recall_count`` of the facts it returns, in the background and
+fail-soft, via ``MemorySiloService.add_recalls`` (own session, dedicated 2-thread executor).
+
 Logs carry only ids, durations and a closed ``reason`` set: never queries, facts, external ids or hashes.
 """
 import asyncio
 import re
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
@@ -237,6 +241,83 @@ def _format_notes(contents: List[str]) -> str:
     )
 
 
+_MAX_PENDING_COUNTS = 16  # queued + running recall_count increments; a full set skips the increment (WARNING)
+_count_tasks: set = set()  # strong references (asyncio keeps only weak ones)
+_count_pool: Optional[ThreadPoolExecutor] = None
+_LOG_EVERY_S = 60.0
+_log_state: Dict[str, List[float]] = {}  # kind -> [last log time (monotonic), suppressed count]
+
+
+def _count_executor() -> ThreadPoolExecutor:
+    """Dedicated bulkhead (like memory_write_service): at most 2 counter threads, so a slow store never starves the
+    default executor the recall tools use."""
+    global _count_pool
+    if _count_pool is None:
+        _count_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="memory-recall-count")
+    return _count_pool
+
+
+def shutdown_count_executor() -> None:
+    """App lifespan shutdown: drop queued increments without waiting."""
+    global _count_pool
+    pool, _count_pool = _count_pool, None
+    if pool is not None:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _warn_limited(kind: str, memory_id: int, message: str) -> None:
+    """WARNING at most once per ``_LOG_EVERY_S`` per ``kind``, with the count of the suppressed ones (no ids/texts)."""
+    now = time.monotonic()
+    last, suppressed = _log_state.get(kind, [None, 0])
+    if last is not None and now - last < _LOG_EVERY_S:
+        _log_state[kind] = [last, suppressed + 1]
+        return
+    _log_state[kind] = [now, 0]
+    logger.warning("recall tool memory_id=%s %s %s=%d", memory_id, message, kind, suppressed + 1)
+
+
+def _doc_id(doc: Any) -> Optional[str]:
+    """Point id of a retrieved fact: ``Document.id`` (PGVector), else ``metadata["_id"]`` (Qdrant). Never derived."""
+    doc_id = getattr(doc, "id", None)
+    if isinstance(doc_id, str) and doc_id:
+        return doc_id
+    raw = (getattr(doc, "metadata", None) or {}).get("_id")
+    return str(raw) if raw else None
+
+
+async def _count_recalls(memory_id: int, silo_id: int, vector_db_type: Optional[str], ids: List[str]) -> None:
+    """Background ``recall_count`` increment: own session on the dedicated executor, bounded by ``RECALL_TIMEOUT_S``
+    (a queued item is cancelled on timeout, a running thread ends within its DB/Qdrant timeouts), fail-soft."""
+    def _sync() -> None:
+        from db.database import SessionLocal  # noqa: PLC0415
+        db = SessionLocal()
+        try:
+            MemorySiloService.add_recalls(db, memory_id, silo_id, vector_db_type, ids)
+        finally:
+            db.close()
+
+    try:
+        await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(_count_executor(), _sync), RECALL_TIMEOUT_S)
+    except Exception as exc:
+        _warn_limited("failed", memory_id, f"count failed: {type(exc).__name__}")
+
+
+def _schedule_count(memory_id: int, silo_id: int, vector_db_type: Optional[str], docs: List[Any]) -> None:
+    """Fire the increment for the returned facts (once per id) without awaiting it; skipped when saturated."""
+    try:
+        ids = list(dict.fromkeys(i for i in map(_doc_id, docs) if i))
+        if not ids:
+            return
+        if len(_count_tasks) >= _MAX_PENDING_COUNTS:
+            _warn_limited("skipped", memory_id, "count skipped: saturated")
+            return
+        task = asyncio.get_running_loop().create_task(_count_recalls(memory_id, silo_id, vector_db_type, ids))
+        _count_tasks.add(task)
+        task.add_done_callback(_count_tasks.discard)
+    except Exception as exc:
+        _warn_limited("failed", memory_id, f"count failed: {type(exc).__name__}")
+
+
 def build_recall_tool(resolved: ResolvedMemory, tool_name: Optional[str] = None,
                       taken_names: Iterable[str] = ()) -> StructuredTool:
     """Build ``recall_<slug>`` for one active memory; the silo is looked up per call, the retriever built once."""
@@ -245,21 +326,22 @@ def build_recall_tool(resolved: ResolvedMemory, tool_name: Optional[str] = None,
     state = {"tripped": False}  # after one timeout/error the tool answers "no memories" for the rest of the turn
     lock = asyncio.Lock()
 
-    def _find_silo_id() -> Optional[int]:
+    def _find_silo() -> Optional[Tuple[int, Optional[str]]]:
         from db.database import SessionLocal  # noqa: PLC0415
         db = SessionLocal()
         try:
             set_local_timeouts(db, _LOCK_TIMEOUT_MS, _STATEMENT_TIMEOUT_MS)
             silo = MemorySiloService.get_silo_for_key(db, resolved.memory_id, resolved.app_id, resolved.key)
-            return silo.silo_id if silo is not None else None
+            return (silo.silo_id, silo.vector_db_type) if silo is not None else None
         finally:
             db.close()
 
     async def _body(query: str) -> str:
-        silo_id = await asyncio.to_thread(_find_silo_id)
-        if silo_id is None:
+        found = await asyncio.to_thread(_find_silo)
+        if found is None:
             _log_inactive("not_materialized", None, resolved.memory_id)
             return NO_MEMORIES_MSG
+        silo_id, vector_db_type = found
         async with lock:
             if holder.get("silo_id") != silo_id:
                 holder["retriever"] = await asyncio.to_thread(
@@ -267,8 +349,10 @@ def build_recall_tool(resolved: ResolvedMemory, tool_name: Optional[str] = None,
                 holder["silo_id"] = silo_id
         if holder["retriever"] is None:
             return NO_MEMORIES_MSG
-        docs = await holder["retriever"].ainvoke((query or "")[:_MAX_QUERY_CHARS])
-        return _format_notes([d.page_content for d in docs][:resolved.recall_k])
+        docs = list(await holder["retriever"].ainvoke((query or "")[:_MAX_QUERY_CHARS]))[:resolved.recall_k]
+        out = _format_notes([d.page_content for d in docs])
+        _schedule_count(resolved.memory_id, silo_id, vector_db_type, docs)  # never awaited: no await before return
+        return out
 
     async def _recall(query: str) -> str:
         if state["tripped"]:

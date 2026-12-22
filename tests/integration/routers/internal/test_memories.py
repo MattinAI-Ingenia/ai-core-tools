@@ -340,3 +340,115 @@ def test_update_lock_timeout_is_503(client, db, fake_app, owner_headers, emb, mo
     db.flush()
     r = client.put(url(fake_app.app_id, f"/{memory.memory_id}"), json={"default_access": "read"}, headers=owner_headers)
     assert r.status_code == 503 and r.headers["Retry-After"] == "5"
+
+
+# ---- per-memory fact cap (step_007) ----------------------------------------------------------------------------
+
+def _cap_of(client, a, mid, headers):
+    b = client.get(url(a, f"/{mid}"), headers=headers).json()
+    return b["max_facts"], b["cap_strategy"]
+
+
+def test_create_cap_fields(client, db, fake_app, owner_headers, emb):  # AC-4
+    a = url(fake_app.app_id, "/")
+    r = client.post(a, json=payload(emb), headers=owner_headers)
+    assert r.status_code == 201 and (r.json()["max_facts"], r.json()["cap_strategy"]) == (None, "oldest")
+    r = client.post(a, json=payload(emb, name="Capped", max_facts=10, cap_strategy="least_recalled"), headers=owner_headers)
+    assert r.status_code == 201 and (r.json()["max_facts"], r.json()["cap_strategy"]) == (10, "least_recalled")
+    r = client.post(a, json=payload(emb, name="Useful", max_facts=100, cap_strategy="least_useful"), headers=owner_headers)
+    assert r.status_code == 201 and (r.json()["max_facts"], r.json()["cap_strategy"]) == (100, "least_useful")
+    before = client.get(a, headers=owner_headers).json()
+    for i, bad in enumerate(({"max_facts": 9}, {"max_facts": 1001}, {"cap_strategy": "lru"},
+                                {"cap_strategy": "merge_oldest"}, {"cap_strategy": "llm_forget"})):
+        r = client.post(a, json=payload(emb, name=f"Bad{i}", **bad), headers=owner_headers)
+        assert r.status_code == 422
+    assert client.get(a, headers=owner_headers).json() == before
+    by_name = {m["name"]: m for m in before}
+    assert (by_name["Capped"]["max_facts"], by_name["Capped"]["cap_strategy"]) == (10, "least_recalled")
+    assert (by_name["Prefs"]["max_facts"], by_name["Prefs"]["cap_strategy"]) == (None, "oldest")
+    mid = by_name["Capped"]["memory_id"]
+    assert _cap_of(client, fake_app.app_id, mid, owner_headers) == (10, "least_recalled")
+
+
+def test_update_cap_fields(client, db, fake_app, owner_headers, emb):  # AC-5
+    a = fake_app.app_id
+    mid = client.post(url(a, "/"), json=payload(emb, max_facts=50, cap_strategy="least_useful"),
+                      headers=owner_headers).json()["memory_id"]
+    put = lambda body: client.put(url(a, f"/{mid}"), json=body, headers=owner_headers)  # noqa: E731
+    assert put({"recall_k": 7}).status_code == 200 and _cap_of(client, a, mid, owner_headers) == (50, "least_useful")
+    assert put({"cap_strategy": None}).status_code == 200 and _cap_of(client, a, mid, owner_headers) == (50, "least_useful")
+    assert put({"max_facts": 1001}).status_code == 422 and _cap_of(client, a, mid, owner_headers) == (50, "least_useful")
+    for old in ("merge_oldest", "llm_forget"):
+        assert put({"cap_strategy": old}).status_code == 422 and _cap_of(client, a, mid, owner_headers) == (50, "least_useful")
+    r = put({"max_facts": None})
+    assert r.status_code == 200 and (r.json()["max_facts"], r.json()["cap_strategy"]) == (None, "least_useful")
+    assert _cap_of(client, a, mid, owner_headers) == (None, "least_useful")
+
+
+CAP_MSG = "Only administrators can enable or lower the fact cap"
+
+
+def _create_ids(client, a, headers):
+    return [m["memory_id"] for m in client.get(url(a, "/"), headers=headers).json()]
+
+
+def test_create_with_cap_roles(client, db, fake_app, emb, request, owner_headers, admin_headers):  # AC-22
+    a = fake_app.app_id
+    editor = request.getfixturevalue("app_editor_headers")
+    admin = request.getfixturevalue("app_admin_headers")
+    for i, extra in enumerate(({"max_facts": None}, {}, {"max_facts": None, "cap_strategy": "least_useful"})):
+        r = client.post(url(a, "/"), json=payload(emb, name=f"E{i}", **extra), headers=editor)
+        assert r.status_code == 201, r.text
+    before = _create_ids(client, a, owner_headers)
+    r = client.post(url(a, "/"), json=payload(emb, name="Capped", max_facts=100), headers=editor)
+    assert r.status_code == 403 and r.json()["detail"] == CAP_MSG
+    assert _create_ids(client, a, owner_headers) == before
+    for i, h in enumerate((admin, owner_headers)):
+        r = client.post(url(a, "/"), json=payload(emb, name=f"C{i}", max_facts=100, cap_strategy="least_useful"), headers=h)
+        assert r.status_code == 201 and (r.json()["max_facts"], r.json()["cap_strategy"]) == (100, "least_useful"), r.text
+    # a non-member OMNIADMIN gets no App role on any memory route (no bypass)
+    r = client.post(url(a, "/"), json=payload(emb, name="Omni", max_facts=100), headers=admin_headers)
+    assert r.status_code == 403
+
+
+@pytest.mark.parametrize("role,stored,body,status", [
+    ("editor", None, {"max_facts": 100}, 403),
+    ("editor", 100, {"max_facts": 50}, 403),
+    ("editor", 100, {"max_facts": 100}, 200),
+    ("editor", 100, {"max_facts": 200}, 200),
+    ("editor", 100, {"max_facts": None}, 200),
+    ("editor", None, {"max_facts": None}, 200),
+    ("editor", 100, {"recall_k": 7}, 200),
+    ("editor", 100, {"cap_strategy": "least_recalled"}, 200),
+    ("editor", 100, {"max_facts": 100, "recall_k": 6}, 200),
+    ("admin", None, {"max_facts": 100}, 200),
+    ("admin", 100, {"max_facts": 50}, 200),
+    ("viewer", 100, {"max_facts": 200}, 403),
+])  # AC-23
+def test_update_cap_roles(client, db, fake_app, emb, request, owner_headers, role, stored, body, status):
+    a = fake_app.app_id
+    mid = client.post(url(a, "/"), json=payload(emb, max_facts=stored), headers=owner_headers).json()["memory_id"]
+    before = client.get(url(a, f"/{mid}"), headers=owner_headers).json()
+    h = request.getfixturevalue(f"app_{role}_headers")
+    r = client.put(url(a, f"/{mid}"), json=body, headers=h)
+    assert r.status_code == status, r.text
+    after = client.get(url(a, f"/{mid}"), headers=owner_headers).json()
+    if status == 403:
+        assert after == before
+        if role != "viewer":
+            assert r.json()["detail"] == CAP_MSG
+    else:
+        for k, v in body.items():
+            assert after[k] == v
+
+
+def test_update_cap_denied_is_atomic_and_404_comes_first(client, db, fake_app, emb, owner_headers,
+                                                         app_editor_headers):  # AC-24
+    a = fake_app.app_id
+    mid = client.post(url(a, "/"), json=payload(emb, max_facts=100), headers=owner_headers).json()["memory_id"]
+    r = client.put(url(a, f"/{mid}"), json={"name": "nuevo", "max_facts": 50}, headers=app_editor_headers)
+    assert r.status_code == 403
+    after = client.get(url(a, f"/{mid}"), headers=owner_headers).json()
+    assert (after["name"], after["max_facts"]) == ("Prefs", 100)
+    r = client.put(url(a, "/999999"), json={"max_facts": 100}, headers=app_editor_headers)
+    assert r.status_code == 404

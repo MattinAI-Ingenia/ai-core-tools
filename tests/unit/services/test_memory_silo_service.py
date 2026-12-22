@@ -290,3 +290,27 @@ def test_budget_exhausted_moves_remaining_silos_to_failed():
         res = MemorySiloService.purge_silos(MagicMock(), [silo(1), silo(2)])
     drop.assert_not_called()
     assert res.failed_ids == [1, 2] and not res.complete
+
+
+def test_add_recalls_pgvector_dispatch():
+    db = MagicMock()
+    with patch(f"{SVC}.set_local_timeouts") as lt, \
+            patch(f"{SVC}.MemoryRepository.add_pgvector_recalls", return_value=2) as repo:
+        assert MemorySiloService.add_recalls(db, 1, 9, "PGVECTOR", ("b", "a", "b")) == 2
+    lt.assert_called_once_with(db, 250, 5000)
+    repo.assert_called_once_with(db, 9, ["a", "b"])
+    db.commit.assert_called_once()
+    with patch(f"{SVC}.set_local_timeouts"), \
+            patch(f"{SVC}.MemoryRepository.add_pgvector_recalls", side_effect=RuntimeError("x")):
+        with pytest.raises(RuntimeError):
+            MemorySiloService.add_recalls(db, 1, 9, "PGVECTOR", ["a"])
+    db.rollback.assert_called_once()
+
+
+def test_add_recalls_qdrant_dispatch_does_not_touch_db():
+    db = MagicMock()
+    with patch(f"{SVC}._get_vector_store") as gvs:
+        gvs.return_value.add_recalls.return_value = 1
+        assert MemorySiloService.add_recalls(db, 1, 9, "QDRANT", ["a"]) == 1
+    gvs.return_value.add_recalls.assert_called_once_with("memory_1", ["a"], "9")
+    assert db.method_calls == []

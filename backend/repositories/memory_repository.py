@@ -1,6 +1,9 @@
 from typing import Dict, List, Optional, Tuple
 
-from sqlalchemy import and_, column, delete, func, select, table, text, update
+from sqlalchemy import (
+    Integer, Numeric, Text, and_, case, cast, column, delete, func, literal, select, table, text, update,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 
@@ -9,11 +12,16 @@ from models.conversation import Conversation
 from models.memory import AgentMemory, Memory, MemoryPendingTurn
 from models.silo import Silo
 from repositories.internal_chat_repository import set_local_timeouts
+from tools.memory.fact_cap import DEFAULT_SCORE
 from tools.memory.settings import WRITE_ACCESS
 
 
 # Namespace (first int4 key) of the per-silo advisory lock shared by purge/reset and the memory writer.
 MEMORY_SILO_LOCK_NS = 0x4D454D53
+# Namespace of the per-silo advisory lock of the fact cap: EXCLUSIVE for writers that insert into a capped memory,
+# SHARED for inserting writers without a cap and for manual fact edits/deletes. Separate from MEMORY_SILO_LOCK_NS:
+# upgrading that shared lock to exclusive would deadlock two writers holding it.
+MEMORY_CAP_LOCK_NS = 0x4D454D43  # "MEMC"
 
 # k nearest facts of a PGVector collection for several precomputed vectors, in ONE statement. MATERIALIZED makes the
 # collection's rows be scanned once even though the LATERAL runs per vector: the WHERE rides the collection_id B-tree
@@ -350,6 +358,119 @@ class MemoryRepository:
         return (table("langchain_pg_collection", column("uuid"), column("name")),
                 table("langchain_pg_embedding", column("id"), column("collection_id"),
                       column("document"), column("cmetadata"), column("embedding")))
+
+    @staticmethod
+    def lock_silo_cap(db: Session, silo_id: int, timeout_ms: int, shared: bool = False) -> None:
+        """Take the transaction-scoped advisory lock of the fact cap of a memory silo: EXCLUSIVE (a capped write) or
+        ``shared`` (an uncapped inserting write, a manual fact edit/delete: they never block each other, only a
+        capped write).
+
+        Taken after the shared silo lock (``lock_silo_shared``) and before the first write to the store.
+        Bounded by a transaction-local ``lock_timeout``.
+        """
+        db.execute(select(func.set_config("lock_timeout", str(int(timeout_ms)), True)))
+        lock = func.pg_advisory_xact_lock_shared if shared else func.pg_advisory_xact_lock
+        db.execute(select(lock(MEMORY_CAP_LOCK_NS, silo_id)))
+
+    @staticmethod
+    def _effective_score(md):
+        """SQL of ``fact_cap.valid_score`` over a JSONB metadata column: int 1-5, else ``DEFAULT_SCORE``."""
+        return case((and_(func.jsonb_typeof(md.op("->")("score")) == "number",
+                          md.op("->>")("score").in_(("1", "2", "3", "4", "5"))),
+                     cast(md.op("->>")("score"), Integer)), else_=DEFAULT_SCORE)
+
+    @staticmethod
+    def _effective_recalls(md):
+        """SQL of ``fact_cap.valid_recall_count`` over a JSONB metadata column: int >= 0 (NUMERIC), else 0."""
+        return case((and_(func.jsonb_typeof(md.op("->")("recall_count")) == "number",
+                          md.op("->>")("recall_count").op("~")("^[0-9]+$")),
+                     cast(md.op("->>")("recall_count"), Numeric)), else_=0)
+
+    @staticmethod
+    def _pg_scope(db: Session, silo_id: int):
+        """``(emb, collection filter)`` of ``silo_<id>``, or ``None`` while the langchain tables do not exist."""
+        tables = MemoryRepository._pgvector_tables(db)
+        if tables is None:
+            return None
+        coll, emb = tables
+        return emb, emb.c.collection_id.in_(select(coll.c.uuid).where(coll.c.name == _pg_collection_name(silo_id)))
+
+    @staticmethod
+    def count_pgvector_facts(db: Session, silo_id: int) -> int:
+        """Number of embeddings of collection ``silo_<id>``. No commit."""
+        scope = MemoryRepository._pg_scope(db, silo_id)
+        if scope is None:
+            return 0
+        emb, in_coll = scope
+        return int(db.execute(select(func.count()).select_from(emb).where(in_coll)).scalar() or 0)
+
+    @staticmethod
+    def list_pgvector_facts_for_eviction(db: Session, silo_id: int, strategy: str,
+                                         limit: Optional[int] = None) -> List[Tuple[str, Optional[str], int, int]]:
+        """``(id, age, effective score, effective recall count)`` of ``silo_<id>``, first to evict first.
+
+        Same order as ``tools.memory.fact_cap.eviction_order`` (``COLLATE "C"``; malformed score / recall_count
+        values count as 3 / 0 and never fail the query). Ids and metadata only: no document, no embedding.
+
+        Raises:
+            ValueError: unknown ``strategy``.
+        """
+        scope = MemoryRepository._pg_scope(db, silo_id)
+        if scope is None:
+            return []
+        emb, in_coll = scope
+        md = emb.c.cmetadata
+        score, recalls = MemoryRepository._effective_score(md), MemoryRepository._effective_recalls(md)
+        age = func.coalesce(md.op("->>")("last_seen_at"), md.op("->>")("created_at"))
+        age_key = (age.collate("C").asc().nulls_first(), emb.c.id.collate("C"))
+        orders = {"oldest": age_key, "least_useful": (score.asc(), *age_key),
+                  "least_recalled": (score.asc(), recalls.asc(), *age_key)}
+        if strategy not in orders:
+            raise ValueError(f"unknown cap strategy: {strategy!r}")
+        stmt = select(emb.c.id, age, score, recalls).where(in_coll).order_by(*orders[strategy])
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        return [(r[0], r[1], int(r[2]), int(r[3])) for r in db.execute(stmt).all()]
+
+    @staticmethod
+    def touch_pgvector_facts(db: Session, silo_id: int, ids: List[str], seen_at: str) -> int:
+        """Set ``cmetadata.last_seen_at`` on existing embeddings ``ids`` of ``silo_<id>``; never inserts. Rowcount."""
+        scope = MemoryRepository._pg_scope(db, silo_id)
+        if scope is None or not ids:
+            return 0
+        emb, in_coll = scope
+        patch = cast({"last_seen_at": seen_at}, JSONB)  # a dict: JSONB serializes the bound value itself
+        result = db.execute(update(emb).where(emb.c.id.in_(ids), in_coll).values(
+            cmetadata=func.coalesce(emb.c.cmetadata, cast({}, JSONB)).op("||")(patch)))
+        return result.rowcount or 0
+
+    @staticmethod
+    def add_pgvector_recalls(db: Session, silo_id: int, ids: List[str]) -> int:
+        """Add 1 to ``cmetadata.recall_count`` of existing embeddings ``ids`` of ``silo_<id>`` in one atomic UPDATE.
+
+        Uses the eviction's effective counter (malformed -> 0), keeps the other keys, never inserts, takes no cap
+        lock (the row lock suffices). Rowcount; no commit.
+        """
+        scope = MemoryRepository._pg_scope(db, silo_id)
+        if scope is None or not ids:
+            return 0
+        emb, in_coll = scope
+        recalls = MemoryRepository._effective_recalls(emb.c.cmetadata)
+        result = db.execute(update(emb).where(
+            emb.c.id.in_(ids), in_coll,
+            func.jsonb_typeof(func.coalesce(emb.c.cmetadata, cast({}, JSONB))) == "object").values(
+            cmetadata=func.jsonb_set(func.coalesce(emb.c.cmetadata, cast({}, JSONB)),
+                                     literal(["recall_count"], ARRAY(Text)), func.to_jsonb(recalls + 1))))
+        return result.rowcount or 0
+
+    @staticmethod
+    def delete_pgvector_facts(db: Session, silo_id: int, ids: List[str]) -> int:
+        """Delete embeddings ``ids`` of ``silo_<id>`` in one statement. Rowcount (unknown ids: no-op); no commit."""
+        scope = MemoryRepository._pg_scope(db, silo_id)
+        if scope is None or not ids:
+            return 0
+        emb, in_coll = scope
+        return db.execute(delete(emb).where(emb.c.id.in_(ids), in_coll)).rowcount or 0
 
     @staticmethod
     def list_pgvector_facts(db: Session, silo_id: int, limit: int,

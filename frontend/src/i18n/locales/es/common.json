@@ -632,6 +632,8 @@
       "text": "Recuerdo",
       "date": "Último guardado",
       "agent": "Agente",
+      "score": "Utilidad",
+      "recallCount": "Recuperado",
       "actions": "Acciones"
     },
     "loadMore": "Cargar más",
@@ -669,6 +671,24 @@
     "writeEvery": "Extraer cada N turnos",
     "contextTurns": "Turnos de contexto",
     "contextTurnsHelp": "Últimos turnos ya extraídos que se envían en la siguiente extracción para dar continuidad (0 = ninguno). Más turnos dan más contexto, pero menos texto por turno.",
+    "capEnabled": "Limitar el número de recuerdos",
+    "maxFacts": "Máximo de recuerdos",
+    "maxFactsHelp": {
+      "user": "Por usuario: cada usuario guarda como mucho este número de recuerdos.",
+      "open": "En total: la memoria compartida guarda como mucho este número de recuerdos."
+    },
+    "capStrategy": "Al superar el límite",
+    "capStrategies": {
+      "oldest": "Borrar los más antiguos",
+      "least_useful": "Borrar los menos útiles",
+      "least_recalled": "Borrar los menos útiles y menos consultados"
+    },
+    "capStrategyHelp": {
+      "oldest": "Borra los recuerdos que llevan más tiempo sin mencionarse ni confirmarse. Nunca borra los que acaban de entrar.",
+      "least_useful": "El modelo da a cada recuerdo una nota de utilidad del 1 al 5 según la descripción de esta memoria. Borra primero los de nota más baja y, si empatan, los más antiguos. Un recuerdo nuevo con nota baja también puede borrarse.",
+      "least_recalled": "Borra primero los de nota de utilidad más baja. Si empatan, los que los agentes han consultado menos veces, y después los más antiguos. Los recuerdos recién entrados no se borran en esa misma escritura."
+    },
+    "capAdminOnly": "Solo un administrador puede activar o bajar el límite de recuerdos.",
     "immutableHelp": "No se puede cambiar una vez creada la memoria.",
     "scopeHelp": {
       "user": "Cada usuario tiene sus propios recuerdos privados.",
@@ -681,7 +701,9 @@
       "promptInvalid": "El prompt de extracción es obligatorio y de hasta 10.000 caracteres.",
       "recallK": "Debe ser un entero entre 1 y 20.",
       "writeEvery": "Debe ser un entero entre 1 y 100.",
-      "contextTurns": "Debe ser un entero entre 0 y 10."
+      "contextTurns": "Debe ser un entero entre 0 y 10.",
+      "maxFacts": "Debe ser un entero entre 10 y 1000.",
+      "maxFactsBelowSaved": "Debe ser al menos {{min}}: solo un administrador puede bajar el límite."
     },
     "defaultAccess": "Acceso por defecto",
     "defaultAccessHelp": "Los agentes vinculados lo heredan salvo que su vínculo lo sobrescriba. La escritura requiere que el agente tenga memoria de conversación.",

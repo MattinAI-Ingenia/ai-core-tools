@@ -10,8 +10,8 @@ import MemoryFactsTab from '../../src/components/memories/MemoryFactsTab';
 import { apiError, apiMock } from './apiMock';
 import { tr } from './testUtils';
 
-function fact(id: string, text: string) {
-  return { id, text, created_at: '2026-03-01T10:00:00', agent_id: 5, agent_name: 'Helper' };
+function fact(id: string, text: string, score: number | null = null, recall_count: number | null = null) {
+  return { id, text, created_at: '2026-03-01T10:00:00', agent_id: 5, agent_name: 'Helper', score, recall_count };
 }
 
 function page(items: ReturnType<typeof fact>[], overrides: Record<string, unknown> = {}) {
@@ -222,5 +222,31 @@ describe('Memory facts tab', () => {
     await user.click(screen.getByRole('button', { name: tr('save') }));
     expect(await screen.findByText(tr('memoryFacts.editRetry'))).toBeInTheDocument();
     expect(screen.getByText('First fact')).toBeInTheDocument();
+  });
+
+  it('shows the usefulness and recall columns, read-only, and keeps them after an edit (AC-29)', async () => {
+    apiMock.getMemoryFacts.mockResolvedValue(
+      page([fact('a', 'Scored fact', 4, 7), fact('b', 'Unscored fact')], { can_edit: true }),
+    );
+    apiMock.updateMemoryFact.mockResolvedValue({ id: 'a', text: 'new text' } as never);
+    const { user } = setup();
+    await screen.findByText('Scored fact');
+    expect(screen.getByRole('columnheader', { name: tr('memoryFacts.columns.score') })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: tr('memoryFacts.columns.recallCount') })).toBeInTheDocument();
+    const scored = within(rowFor('Scored fact')).getAllByRole('cell').map((c) => c.textContent);
+    expect(scored).toEqual(expect.arrayContaining(['4', '7']));
+    const unscored = within(rowFor('Unscored fact')).getAllByRole('cell').map((c) => c.textContent);
+    expect(unscored.filter((c) => c === '-')).toHaveLength(2);
+
+    await user.click(within(rowFor('Scored fact')).getByRole('button', {
+      name: tr('memoryFacts.editFact', { row: 1, text: 'Scored fact' }),
+    }));
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+    await user.clear(screen.getByRole('textbox'));
+    await user.type(screen.getByRole('textbox'), 'new text');
+    await user.click(screen.getByRole('button', { name: tr('save') }));
+    await screen.findByText('new text');
+    const after = within(rowFor('new text')).getAllByRole('cell').map((c) => c.textContent);
+    expect(after).toEqual(expect.arrayContaining(['4', '7']));
   });
 });

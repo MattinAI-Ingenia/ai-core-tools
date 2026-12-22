@@ -469,3 +469,33 @@ def test_qdrant_edit_re_retrieves_and_upserts_under_lock(client, db, world, monk
     store.get_point.side_effect = RuntimeError("qdrant-secret")
     r = client.put(u + f"/{fid}", json={"text": "boom"}, headers=world.owner)
     assert r.status_code == 503 and r.headers["Retry-After"] and "qdrant-secret" not in r.text
+
+
+def _meta(db, fid):
+    return db.execute(text("SELECT cmetadata FROM langchain_pg_embedding WHERE id = :i"), {"i": fid}).scalar()
+
+
+def test_facts_expose_valid_score_and_recall_count_or_null(client, db, world):  # AC-25
+    sid = world.silo(world.mu, user_id=world.owner_id)
+    ids = dict(zip(("good", "bare", "bad"), world.seed(sid, world.mu, ["good", "bare", "bad"])))
+    db.execute(text("UPDATE langchain_pg_embedding SET cmetadata = jsonb_set(jsonb_set(cmetadata, '{score}', "
+                    "'5'::jsonb), '{recall_count}', '2'::jsonb) WHERE id = :i"), {"i": ids["good"]})
+    db.execute(text("UPDATE langchain_pg_embedding SET cmetadata = cmetadata - 'score' - 'recall_count' "
+                    "WHERE id = :i"), {"i": ids["bare"]})
+    db.execute(text("UPDATE langchain_pg_embedding SET cmetadata = jsonb_set(jsonb_set(cmetadata, '{score}', "
+                    "'\"x\"'::jsonb), '{recall_count}', '-1'::jsonb) WHERE id = :i"), {"i": ids["bad"]})
+    items = client.get(url(world.app.app_id, world.mu.memory_id), headers=world.owner).json()["items"]
+    got = {i["text"]: (i["score"], i["recall_count"]) for i in items}
+    assert got == {"good": (5, 2), "bare": (None, None), "bad": (None, None)}
+
+
+def test_edit_fact_cannot_set_score_or_recall_count(client, db, world):  # AC-25 PUT, AC-13
+    sid = world.silo(world.mu, user_id=world.owner_id)
+    (fid,) = world.seed(sid, world.mu, ["old"])
+    db.execute(text("UPDATE langchain_pg_embedding SET cmetadata = jsonb_set(jsonb_set(cmetadata, '{score}', "
+                    "'5'::jsonb), '{recall_count}', '2'::jsonb) WHERE id = :i"), {"i": fid})
+    r = client.put(url(world.app.app_id, world.mu.memory_id) + f"/{fid}",
+                   json={"text": "nuevo", "score": 1, "recall_count": 99}, headers=world.owner)
+    assert r.status_code == 200 and r.json()["text"] == "nuevo"
+    meta = _meta(db, fid)
+    assert (meta["score"], meta["recall_count"]) == (5, 2)

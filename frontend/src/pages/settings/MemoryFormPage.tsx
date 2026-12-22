@@ -250,6 +250,7 @@ function MemoryFormPage() {
           onCancel={() => void requestLeave()}
           onDirtyChange={handleDirtyChange}
           readOnly={!canEdit}
+          capAdmin={canAdmin}
         />
         {isEditing && memory && (
           <CardApp titulo={t('memoriesPage.agents.title')}>

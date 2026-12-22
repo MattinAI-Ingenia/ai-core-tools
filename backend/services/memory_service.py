@@ -2,7 +2,9 @@
 
 Anything that purges vector collections (``delete_memory``, ``reset_memory``) can take minutes: purge work
 ALWAYS runs on its own ``SessionLocal`` (never the request session) and callers must run these methods off the
-event loop (sync ``def`` endpoint or ``asyncio.to_thread``). Role checks belong to the router.
+event loop (sync ``def`` endpoint or ``asyncio.to_thread``). Role checks belong to the router; ADMINISTRATOR-only rules
+that depend on stored state (open-scope fact edit/delete, enabling or lowering the fact cap) take a ``can_admin``
+flag the router computes with ``has_min_role``.
 """
 import time
 import unicodedata
@@ -19,6 +21,7 @@ from repositories.ai_service_repository import AIServiceRepository
 from repositories.embedding_service_repository import EmbeddingServiceRepository
 from repositories.internal_chat_repository import set_local_timeouts
 from repositories.memory_repository import MemoryRepository
+from tools.memory.fact_cap import valid_recall_count, valid_score
 from tools.memory.settings import can_read, can_write, effective_access, effective_description
 from schemas.memory_schemas import (
     MemoryAgentRefSchema,
@@ -79,6 +82,14 @@ def _parse_created_at(value: object) -> Optional[datetime]:
     except (TypeError, ValueError):
         return None
     return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+
+
+_CAP_ADMIN_MSG = "Only administrators can enable or lower the fact cap"
+
+
+def _cap_needs_admin(stored: Optional[int], new: Optional[int]) -> bool:
+    """DT-8: enabling (stored NULL -> a value) or lowering (a value below the stored one) the fact cap."""
+    return new is not None and (stored is None or new < stored)
 
 
 class MemoryService:
@@ -193,7 +204,8 @@ class MemoryService:
             agent_id = _int_or_none(meta.get('agent_id'))
             page.items.append(MemoryFactSchema(
                 id=fact_id, text=text, created_at=_parse_created_at(meta.get('created_at')),
-                agent_id=agent_id, agent_name=names.get(agent_id)))
+                agent_id=agent_id, agent_name=names.get(agent_id),
+                score=valid_score(meta.get('score')), recall_count=valid_recall_count(meta.get('recall_count'))))
         logger.info("memory facts listed memory_id=%s silo_id=%s count=%d", memory_id, silo_id, len(page.items))
         return page
 
@@ -313,13 +325,17 @@ class MemoryService:
     # ---- writes ----
 
     @staticmethod
-    def create_memory(db: Session, app_id: int, data: MemoryCreateSchema) -> MemoryDetailSchema:
+    def create_memory(db: Session, app_id: int, data: MemoryCreateSchema,
+                      can_admin: bool = False) -> MemoryDetailSchema:
         """Create a memory.
 
         Raises:
+            AuthorizationError: a fact cap is set and the caller is not ADMINISTRATOR+.
             ValidationError: embedding/AI service missing, foreign, or retired (not selectable).
             MemoryConflictError: name already used in the app (case-insensitive).
         """
+        if not can_admin and _cap_needs_admin(None, data.max_facts):
+            raise AuthorizationError(_CAP_ADMIN_MSG)
         MemoryService._check_embedding_service(db, app_id, data.embedding_service_id)
         if data.ai_service_id is not None:
             MemoryService._check_ai_service(db, app_id, data.ai_service_id, None)
@@ -337,13 +353,14 @@ class MemoryService:
 
     @staticmethod
     def update_memory(db: Session, app_id: int, memory_id: int,
-                      data: MemoryUpdateSchema) -> Optional[MemoryDetailSchema]:
+                      data: MemoryUpdateSchema, can_admin: bool = False) -> Optional[MemoryDetailSchema]:
         """Update a memory; nothing changes when validation fails.
 
         Returns:
             The updated memory, or None if it does not exist in the app.
 
         Raises:
+            AuthorizationError: enabling or lowering the fact cap without ADMINISTRATOR+ (nothing changes).
             ValidationError: scope / vector_db_type / embedding_service_id differ from the current value,
                 or the AI service is missing, foreign or newly selected while retired.
             MemoryConflictError: name already used.
@@ -356,6 +373,10 @@ class MemoryService:
         if memory is None:
             return None
         changes = data.model_dump(exclude_unset=True)
+        # ponytail: unlocked read; an admin raise committed between this read and the commit can be overwritten by
+        # an editor's value >= the one read (last writer wins, like every other field). FOR NO KEY UPDATE if it matters.
+        if not can_admin and _cap_needs_admin(memory.max_facts, changes.get('max_facts')):
+            raise AuthorizationError(_CAP_ADMIN_MSG)
 
         # Immutable whether or not silos exist (AD-11); sending the same value is accepted.
         assert_vector_db_type_immutable(memory.vector_db_type, changes.get('vector_db_type'), "memory")
@@ -382,9 +403,10 @@ class MemoryService:
         if changes.get('name') is not None and MemoryService._name_taken(db, app_id, changes['name'], memory_id):
             raise MemoryConflictError(_DUPLICATE_NAME_MSG)
 
-        # NOT NULL columns ignore explicit nulls; description and ai_service_id may be cleared.
+        # NOT NULL columns ignore explicit nulls (cap_strategy included); description, ai_service_id and
+        # max_facts may be cleared (a null max_facts turns the cap off).
         for field, value in changes.items():
-            if value is not None or field in ('description', 'ai_service_id'):
+            if value is not None or field in ('description', 'ai_service_id', 'max_facts'):
                 setattr(memory, field, value)
         try:
             if lost_write:  # same transaction as the change, bounded like the unlink purge

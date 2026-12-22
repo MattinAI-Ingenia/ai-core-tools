@@ -1,5 +1,8 @@
 """Unit tests for tools.memory_tools: per-turn resolution, recall tools, prompt-injection wrapping, channels."""
+import asyncio
+import logging
 import pathlib
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -180,9 +183,26 @@ async def test_retriever_not_built_until_called():
     get_ret.assert_not_called()
 
 
+@pytest.fixture(autouse=True)
+def add_recalls():
+    """Patched ``MemorySiloService.add_recalls`` (exposed); the pending background tasks are drained around it."""
+    memory_tools._count_tasks.clear()
+    memory_tools._log_state.clear()
+    with patch("services.memory_silo_service.MemorySiloService.add_recalls", MagicMock(return_value=1)) as m:
+        yield m
+    for t in list(memory_tools._count_tasks):
+        t.cancel()  # no "Task was destroyed but pending" warnings
+    memory_tools._count_tasks.clear()
+    memory_tools.shutdown_count_executor()
+
+
+async def _drain():
+    await asyncio.gather(*memory_tools._count_tasks)
+
+
 def _recall_patches(retriever):
     return (patch("services.memory_silo_service.MemorySiloService.get_silo_for_key",
-                  return_value=SimpleNamespace(silo_id=99)),
+                  return_value=SimpleNamespace(silo_id=99, vector_db_type="PGVECTOR")),
             patch("db.database.SessionLocal", MagicMock()),
             patch("services.silo_service.SiloService.get_silo_retriever", return_value=retriever))
 
@@ -221,6 +241,103 @@ async def test_recall_timeout_is_fail_soft(monkeypatch):
     p1, p2, p3 = _recall_patches(MagicMock(ainvoke=slow))
     with p1, p2, p3:
         assert await memory_tools.build_recall_tool(_rm()).ainvoke({"query": "q"}) == NO_MEMORIES_MSG
+
+
+# ---- recall_count increment (step_005) ----
+
+def _doc(content="fact", id=None, md=None):
+    return SimpleNamespace(page_content=content, id=id, metadata=md or {})
+
+
+async def _recall(docs, rm=None):
+    retriever = MagicMock(ainvoke=AsyncMock(return_value=docs))
+    p1, p2, p3 = _recall_patches(retriever)
+    with p1, p2, p3:
+        out = await memory_tools.build_recall_tool(rm or _rm()).ainvoke({"query": "q"})
+        await _drain()
+    return out
+
+
+@pytest.mark.asyncio
+async def test_recall_counts_unique_ids_of_returned_docs(add_recalls):
+    docs = [_doc("a", "p1"), _doc("b", "p1"), _doc("c"), _doc("d", None, {"_id": "q1"}), _doc("e", "p9")]
+    await _recall(docs)  # recall_k=4: "e" is never returned
+    add_recalls.assert_called_once()
+    args = add_recalls.call_args.args
+    assert args[1:] == (3, 99, "PGVECTOR", ["p1", "q1"])
+
+
+@pytest.mark.asyncio
+async def test_count_failure_does_not_change_output_nor_leak(add_recalls, caplog, monkeypatch):
+    monkeypatch.setattr(memory_tools.logger, "propagate", True)
+    docs = [_doc("a", "SECRET-ID")]
+    ok = await _recall(docs)
+    add_recalls.side_effect = RuntimeError("SECRET-ID")
+    with caplog.at_level(logging.WARNING):
+        failed = await _recall(docs)
+    assert ok == failed
+    assert "recall tool memory_id=3 count failed: RuntimeError" in caplog.text
+    assert "SECRET-ID" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_recall_returns_before_count_finishes(add_recalls):
+    release = threading.Event()
+    add_recalls.side_effect = lambda *a: release.wait(5)
+    retriever = MagicMock(ainvoke=AsyncMock(return_value=[_doc("a", "p1")]))
+    p1, p2, p3 = _recall_patches(retriever)
+    with p1, p2, p3:
+        out = await memory_tools.build_recall_tool(_rm()).ainvoke({"query": "q"})
+        assert out != NO_MEMORIES_MSG and not release.is_set()
+        release.set()
+        await _drain()
+    add_recalls.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_no_count_when_tripped_timeout_or_error(add_recalls, monkeypatch):
+    retriever = MagicMock(ainvoke=AsyncMock(side_effect=RuntimeError("down")))
+    p1, p2, p3 = _recall_patches(retriever)
+    with p1, p2, p3:
+        tool = memory_tools.build_recall_tool(_rm())
+        await tool.ainvoke({"query": "q"})  # error trips it
+        retriever.ainvoke = AsyncMock(return_value=[_doc("a", "p1")])
+        await tool.ainvoke({"query": "q"})  # tripped
+    monkeypatch.setattr(memory_tools, "RECALL_TIMEOUT_S", 0.05)
+
+    async def slow(_q):
+        await asyncio.sleep(1)
+
+    p1, p2, p3 = _recall_patches(MagicMock(ainvoke=slow))
+    with p1, p2, p3:
+        await memory_tools.build_recall_tool(_rm()).ainvoke({"query": "q"})
+    await _drain()
+    add_recalls.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_count_skipped_when_saturated(add_recalls, monkeypatch, caplog):
+    monkeypatch.setattr(memory_tools.logger, "propagate", True)
+    monkeypatch.setattr(memory_tools, "_MAX_PENDING_COUNTS", 0)
+    with caplog.at_level(logging.WARNING):
+        out = await _recall([_doc("a", "p1")])
+    assert out != NO_MEMORIES_MSG and "count skipped: saturated" in caplog.text
+    add_recalls.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_recall_output_ignores_score_and_recall_count():
+    plain = await _recall([_doc("fact", "p1")])
+    rich = await _recall([_doc("fact", "p1", {"score": 5, "recall_count": 9})])
+    assert plain == rich and "score" not in rich and "recall_count" not in rich
+
+
+def test_recall_count_only_used_by_the_recall_tool():
+    backend = pathlib.Path(__file__).resolve().parents[3] / "backend"
+    users = {p.relative_to(backend).as_posix() for p in backend.rglob("*.py")
+             if "add_recalls" in (t := p.read_text(encoding="utf-8")) or "add_pgvector_recalls" in t}
+    assert users == {"tools/memory_tools.py", "services/memory_silo_service.py",
+                     "repositories/memory_repository.py", "tools/vector_stores/qdrant_store.py"}, users
 
 
 # ---- AC-34: only the playground and the public API may set memory_identity ----
@@ -375,3 +492,13 @@ def test_exclusion_commit_failure_still_returns_requested():
 
 def test_effective_description_is_capped_at_1000():
     assert len(memory_tools.effective_description("", "x" * 2000)) == 1000
+
+
+@pytest.mark.asyncio
+async def test_count_warnings_are_rate_limited(add_recalls, caplog, monkeypatch):
+    monkeypatch.setattr(memory_tools.logger, "propagate", True)
+    add_recalls.side_effect = RuntimeError("x")
+    with caplog.at_level(logging.WARNING):
+        for _ in range(3):
+            await _recall([_doc("a", "p1")])
+    assert caplog.text.count("count failed: RuntimeError") == 1 and "failed=1" in caplog.text

@@ -231,6 +231,7 @@ class MemorySiloService:
             try:
                 set_local_timeouts(db, 2000, 5000)
                 MemoryRepository.lock_silo_shared(db, silo_id, 2000)
+                MemoryRepository.lock_silo_cap(db, silo_id, 2000, shared=True)
                 if not MemoryRepository.silo_exists(db, silo_id):
                     db.rollback()
                     return False
@@ -242,6 +243,28 @@ class MemorySiloService:
         if n > 0:
             _invalidate_cache(silo_id)
         return n > 0
+
+    @staticmethod
+    def add_recalls(db: Session, memory_id: int, silo_id: int, vector_db_type: Optional[str],
+                    ids: List[str]) -> int:
+        """Add 1 to ``metadata.recall_count`` of the existing facts ``ids`` of a silo (``recall_*`` only).
+
+        PGVector: one atomic UPDATE, no cap lock. Qdrant: tenant-filtered batch on the raw client, ``db`` untouched.
+        Unknown ids are skipped. Returns how many facts were counted.
+        """
+        if _is_qdrant(vector_db_type):
+            collection, tenant = memory_qdrant_target(memory_id, silo_id)
+            return _get_vector_store(vector_db_type=vector_db_type).add_recalls(collection, list(ids), tenant)
+        try:
+            # best effort: a lock wait (250 ms) far below deadlock_timeout (1 s) means the counter always loses a
+            # lock conflict (the plan, not the id order, decides which rows it locks first)
+            set_local_timeouts(db, 250, 5000)
+            n = MemoryRepository.add_pgvector_recalls(db, silo_id, sorted(set(ids)))
+            db.commit()
+            return n
+        except Exception:
+            db.rollback()
+            raise
 
     @staticmethod
     def get_fact(db: Session, memory_id: int, silo_id: int, vector_db_type: Optional[str],
@@ -296,6 +319,7 @@ class MemorySiloService:
                 name, tenant = memory_qdrant_target(memory_id, silo_id)
                 set_local_timeouts(db, 2000, 5000)
                 MemoryRepository.lock_silo_shared(db, silo_id, 2000)
+                MemoryRepository.lock_silo_cap(db, silo_id, 2000, shared=True)
                 if not MemoryRepository.silo_exists(db, silo_id):
                     db.rollback()
                     return False
@@ -314,6 +338,7 @@ class MemorySiloService:
             try:
                 set_local_timeouts(db, 2000, 5000)
                 MemoryRepository.lock_silo_shared(db, silo_id, 2000)
+                MemoryRepository.lock_silo_cap(db, silo_id, 2000, shared=True)
                 if not MemoryRepository.silo_exists(db, silo_id):
                     db.rollback()
                     return False

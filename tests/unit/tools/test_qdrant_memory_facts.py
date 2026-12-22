@@ -37,6 +37,22 @@ def test_scroll_page_paginates_without_repeats(store):
     assert seen == ids
 
 
+def test_scroll_page_payload_keys_skip_page_content(store):
+    _seed(store, 2)
+    docs, _ = store.scroll_page("silo_1", 10, payload_keys=["metadata"])
+    assert all(d.page_content == "" and d.metadata["agent_id"] == 3 for d in docs)
+
+
+def test_scroll_page_tolerates_malformed_payloads(store):
+    store.client = MagicMock()
+    pt = lambda i, payload: MagicMock(id=i, payload=payload)  # noqa: E731
+    store.client.scroll.return_value = ([pt("a", {"page_content": None, "metadata": "x"}),
+                                         pt("b", {"page_content": 5, "metadata": [1]}), pt("c", None)], None)
+    docs, nxt = store.scroll_page("silo_1", 10, payload_keys=["metadata"])
+    assert [(d.id, d.page_content, d.metadata) for d in docs] == [("a", "", {}), ("b", "5", {}), ("c", "", {})]
+    assert store.client.scroll.call_args.kwargs["with_payload"] == ["metadata"]
+
+
 def test_delete_ids_counts_existing_then_zero(store):
     ids = _seed(store, 2)
     assert store.delete_ids("silo_1", [ids[0]]) == 1
@@ -215,3 +231,21 @@ def test_recall_retriever_targets_the_memory_collection_with_a_tenant_filter():
         "silo_12", {"k": 3})
     assert _retriever_kwargs(MagicMock(memory_id=None, vector_db_type="QDRANT"), {"k": 3})[0::2] == (
         "silo_12", {"k": 3})
+
+
+def test_update_fact_qdrant_keeps_score_and_recall_count():  # DT-14
+    meta = {"agent_id": 1, "score": 5, "recall_count": 2}
+    qs = MagicMock()
+    qs.get_point.return_value = Document(id="fid", page_content="old", metadata=dict(meta))
+    silo = MagicMock(silo_id=7, memory_id=4, vector_db_type="QDRANT")
+    db = MagicMock()
+    with patch("services.memory_silo_service._get_vector_store", return_value=qs), \
+            patch("services.memory_silo_service.MemoryRepository") as repo, \
+            patch("services.memory_silo_service.get_embeddings_model") as emb, \
+            patch("services.memory_silo_service.set_local_timeouts"), \
+            patch.object(MemorySiloService, "get_fact", return_value=("fid", "old", dict(meta))):
+        emb.return_value.embed_query.return_value = [0.1]
+        repo.silo_exists.return_value = True
+        assert MemorySiloService.update_fact(db, silo, "fid", "new") is True
+    doc = qs.index_precomputed.call_args.args[1][0]
+    assert doc.page_content == "new" and doc.metadata == meta

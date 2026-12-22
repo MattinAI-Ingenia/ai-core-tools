@@ -20,6 +20,7 @@ if not DATABASE_URL:
 # (1) and the worker session uses one more in each short transaction (2); during a write the silo writer
 # (get_or_create_silo) and the vector store engine add up to 2 more (4). Total: up to 4 x
 # AICT_MEMORY_MAX_CONCURRENT_EXTRACTIONS, on top of the request pool.
+# Recall counter (tools/memory_tools.py): up to 2 sync connections (dedicated 2-thread executor).
 DB_POOL_SIZE = int(os.getenv('DB_POOL_SIZE', '20'))
 DB_MAX_OVERFLOW = int(os.getenv('DB_MAX_OVERFLOW', '10'))
 # The async engine only serves the A2A store and async pgvector calls.

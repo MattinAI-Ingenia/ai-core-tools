@@ -13,6 +13,7 @@ from typing import List, Optional, Dict, Any, Tuple
 from langchain_core.documents import Document
 from langchain_core.vectorstores.base import VectorStoreRetriever
 
+from tools.memory.fact_cap import fact_from_metadata
 from tools.vector_stores.vector_store_interface import VectorStoreInterface
 from tools.embeddingTools import get_embeddings_model
 
@@ -246,15 +247,18 @@ class QdrantStore(VectorStoreInterface):
                            points_selector=FilterSelector(filter=self._tenant_filter(tenant)))
 
     def scroll_page(self, collection_name: str, limit: int, offset: Optional[str] = None,
-                    tenant: Optional[str] = None) -> Tuple[List[Document], Optional[str]]:
+                    tenant: Optional[str] = None,
+                    payload_keys: Optional[List[str]] = None) -> Tuple[List[Document], Optional[str]]:
         """One page of points by ascending id (raw client, no embeddings): ``(documents, next offset or None)``.
+
+        ``payload_keys`` fetches only those payload keys (e.g. ``["metadata"]``: ``page_content`` comes back empty).
 
         A missing collection is an empty page; any other error propagates.
         """
         try:
             points, nxt = self.client.scroll(collection_name=collection_name, limit=limit, offset=offset,
                                              scroll_filter=self._tenant_filter(tenant),
-                                             with_payload=True, with_vectors=False,
+                                             with_payload=payload_keys or True, with_vectors=False,
                                              timeout=self._PRECOMPUTED_TIMEOUT_S)
         except Exception as exc:
             if is_qdrant_not_found(exc):
@@ -263,8 +267,9 @@ class QdrantStore(VectorStoreInterface):
         docs = []
         for p in points:
             payload = p.payload or {}
-            docs.append(Document(id=str(p.id), page_content=payload.get("page_content", ""),
-                                 metadata=payload.get("metadata") or {}))
+            md = payload.get("metadata")
+            docs.append(Document(id=str(p.id), page_content=str(payload.get("page_content") or ""),
+                                 metadata=md if isinstance(md, dict) else {}))
         return docs, (str(nxt) if nxt is not None else None)
 
     def search_by_vector(self, collection_name: str, vector: List[float], k: int,
@@ -299,6 +304,67 @@ class QdrantStore(VectorStoreInterface):
                 return 0
             self.client.delete(collection_name=collection_name, wait=True, timeout=self._PRECOMPUTED_TIMEOUT_S,
                                points_selector=PointIdsList(points=[p.id for p in found]))
+        except Exception as exc:
+            if is_qdrant_not_found(exc):
+                return 0
+            raise
+        return len(found)
+
+    def count_tenant(self, collection_name: str, tenant: str) -> int:
+        """Exact number of points of ``tenant``. Missing collection -> 0."""
+        try:
+            return self.client.count(collection_name=collection_name, count_filter=self._tenant_filter(tenant),
+                                     exact=True, timeout=self._PRECOMPUTED_TIMEOUT_S).count
+        except Exception as exc:
+            if is_qdrant_not_found(exc):
+                return 0
+            raise
+
+    def touch_ids(self, collection_name: str, ids: List[str], seen_at: str, tenant: str) -> int:
+        """Set ``metadata.last_seen_at`` on the existing points ``ids`` of ``tenant``; returns how many.
+
+        Only existing points of the tenant are touched and ``set_payload`` never creates points. ``key="metadata"``
+        merges into ``metadata``, keeping ``silo_key``, ``created_at``, etc. Missing collection -> 0.
+        """
+        from qdrant_client.models import Filter, HasIdCondition
+        try:
+            found = self.client.retrieve(collection_name=collection_name, ids=ids, with_payload=True,
+                                         with_vectors=False, timeout=self._PRECOMPUTED_TIMEOUT_S)
+            found = [p.id for p in found if self._owned(p, tenant)]
+            if not found:
+                return 0
+            self.client.set_payload(collection_name=collection_name, payload={"last_seen_at": seen_at},
+                                    key="metadata", wait=True, timeout=self._PRECOMPUTED_TIMEOUT_S,
+                                    points=Filter(must=[HasIdCondition(has_id=found),
+                                                        *self._tenant_filter(tenant).must]))
+        except Exception as exc:
+            if is_qdrant_not_found(exc):
+                return 0
+            raise
+        return len(found)
+
+    def add_recalls(self, collection_name: str, ids: List[str], tenant: str) -> int:
+        """Add 1 to ``metadata.recall_count`` of the existing points ``ids`` of ``tenant``; returns how many.
+
+        Never creates points and never leaves the tenant (every call carries the tenant filter); other payload keys
+        are untouched. Two simultaneous recalls can lose one increment (accepted). Missing collection -> 0.
+        """
+        from qdrant_client.models import Filter, HasIdCondition, SetPayload, SetPayloadOperation
+        try:
+            found = self.client.retrieve(collection_name=collection_name, ids=ids, with_payload=True,
+                                         with_vectors=False, timeout=self._PRECOMPUTED_TIMEOUT_S)
+            found = [p for p in found if isinstance((p.payload or {}).get("metadata") or {}, dict)
+                     and self._owned(p, tenant)]  # malformed metadata is skipped, never fails the batch
+            if not found:
+                return 0
+            self.client.batch_update_points(
+                collection_name=collection_name, wait=True, timeout=self._PRECOMPUTED_TIMEOUT_S,
+                update_operations=[SetPayloadOperation(set_payload=SetPayload(
+                    payload={"recall_count": fact_from_metadata(
+                        p.id, (p.payload or {}).get("metadata")).recalls + 1},
+                    key="metadata",
+                    filter=Filter(must=[HasIdCondition(has_id=[p.id]), *self._tenant_filter(tenant).must])))
+                    for p in found])
         except Exception as exc:
             if is_qdrant_not_found(exc):
                 return 0
